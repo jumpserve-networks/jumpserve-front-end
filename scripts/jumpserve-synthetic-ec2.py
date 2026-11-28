@@ -303,6 +303,7 @@ def worker_driver(stage, role, auth, volume, terminal=False):
             pass
         time.sleep(5)
     else:
+        (stage / "worker-readiness-failure").write_text("ssm_not_ready")
         raise RuntimeError(f"EC2 {role} worker {instance_id} did not become ready over Session Manager.")
 
     if auth == "worker-chatgpt":
