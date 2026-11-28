@@ -197,6 +197,16 @@ async function readGrade(review, preflight) {
   }
   let corrected = false;
   if (preflight.pdf_bytes_checked === true) {
+    if (grade && typeof grade === 'object' && !Array.isArray(grade)) {
+      for (const field of ['paper_sha256', 'answer_key_sha256', 'assessment_sha256']) {
+        // The independent preflight already matched the exact inputs. A supplied
+        // value still has to pass the schema and input-identity checks.
+        if (!Object.hasOwn(grade, field)) {
+          grade[field] = preflight[field];
+          corrected = true;
+        }
+      }
+    }
     // These flags duplicate the successful trusted preflight and are kept in the raw output.
     if (grade?.evidence_integrity?.pdf_bytes_checked === true) {
       delete grade.evidence_integrity.pdf_bytes_checked;
