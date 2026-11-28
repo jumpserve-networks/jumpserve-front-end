@@ -708,10 +708,13 @@ if (role === 'verifier') writeFileSync(join(stage, 'retrieved/case/preflight.jso
 mkdirSync(join(stage, 'aws-lease'));
 const fixture = require('node:path').basename(require('node:path').dirname(stage));
 const leasePath = join(stage, 'aws-lease/state.json');
-if (fixture.startsWith('failed-')) {
+const readinessFailed = fixture === 'retry-readiness-always' || fixture === 'failed-readiness-unconfirmed' ||
+  (fixture === 'retry-readiness-once' && !existsSync(stage + '-provisioning-attempt-1'));
+if (readinessFailed) writeFileSync(join(stage, 'worker-readiness-failure'), 'ssm_not_ready');
+if (fixture.startsWith('failed-') || readinessFailed) {
   writeFileSync(leasePath, JSON.stringify({
     assessment_id: fixture === 'failed-other-lease' ? 'another-assessment' : arg('--assessment-id'),
-    stacks: [{ cleaned: fixture !== 'failed-unconfirmed' }],
+    stacks: [{ cleaned: !fixture.endsWith('-unconfirmed') }],
   }));
   process.stderr.write('Fixture worker timeout.');
   process.exitCode = 1;
@@ -739,7 +742,8 @@ if (fixture.startsWith('failed-')) {
     await assert.rejects(readFile(join(stage, 'payload/job.json')), { code: 'ENOENT' });
   }
 
-  for (const [fixture, expectedPaperError] of [['failed-cleaned', true], ['failed-unconfirmed', false], ['failed-other-lease', false]]) {
+  for (const [fixture, expectedPaperError] of [['failed-cleaned', true], ['failed-unconfirmed', false],
+    ['failed-other-lease', false], ['failed-readiness-unconfirmed', false]]) {
     const failedOutput = join(root, fixture, 'generator');
     await mkdir(failedOutput, { recursive: true });
     await assert.rejects(workers.generate({ assessmentId, paper, output: failedOutput, paperSha256: lab.cases[0].paperSha256,
@@ -748,6 +752,23 @@ if (fixture.startsWith('failed-')) {
       assert.equal(error instanceof PaperAssessmentError, expectedPaperError);
       return true;
     });
+    await assert.rejects(readFile(join(root, fixture, 'ec2-generator-provisioning-attempt-1/aws-lease/state.json')), { code: 'ENOENT' });
+  }
+
+  for (const fixture of ['retry-readiness-once', 'retry-readiness-always']) {
+    const retryOutput = join(root, fixture, 'generator');
+    await mkdir(retryOutput, { recursive: true });
+    const generate = () => workers.generate({ assessmentId, paper, output: retryOutput, paperSha256: lab.cases[0].paperSha256,
+      guidance: lab.guidance.generator });
+    if (fixture === 'retry-readiness-once') {
+      await generate();
+      assert.deepEqual(JSON.parse(await readFile(join(retryOutput, 'retained.json'), 'utf8')), { role: 'generator' });
+    } else {
+      await assert.rejects(generate(), PaperAssessmentError);
+      assert.equal(await readFile(join(root, fixture, 'ec2-generator/worker-readiness-failure'), 'utf8'), 'ssm_not_ready');
+    }
+    const firstLease = JSON.parse(await readFile(join(root, fixture, 'ec2-generator-provisioning-attempt-1/aws-lease/state.json'), 'utf8'));
+    assert.deepEqual(firstLease, { assessment_id: assessmentId, stacks: [{ cleaned: true }] });
   }
 
   const chatgptDirectory = join(root, 'chatgpt-case');

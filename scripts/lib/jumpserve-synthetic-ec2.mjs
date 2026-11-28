@@ -10,6 +10,8 @@ import { containerCodexSession } from './jumpserve-synthetic-containers.mjs';
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const launcher = join(scripts, 'jumpserve-synthetic-ec2.py');
 
+class WorkerReadinessError extends PaperAssessmentError {}
+
 function awsOptions({ profile, region, instanceProfile, instanceType }) {
   return ['--profile', profile, '--region', region, '--instance-profile', instanceProfile, '--instance-type', instanceType];
 }
@@ -64,7 +66,11 @@ async function executeStage(args, apiKey, terminal, { signal: cancellation, stag
     if (status !== 0 || (interrupted && !cancellation)) {
       cancellation?.throwIfAborted();
       const message = `EC2 stage ${interrupted ? 'interrupted' : `exited with ${status ?? signal}`}. ${diagnostic.trim()}`;
-      if (!interrupted && await stageCleanupVerified(stageDirectory, assessmentId)) throw new PaperAssessmentError(message);
+      if (!interrupted && await stageCleanupVerified(stageDirectory, assessmentId)) {
+        const readiness = await readFile(join(stageDirectory, 'worker-readiness-failure'), 'utf8').catch(() => null);
+        if (readiness === 'ssm_not_ready') throw new WorkerReadinessError(message);
+        throw new PaperAssessmentError(message);
+      }
       throw new Error(message);
     }
   } finally {
@@ -79,11 +85,10 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
   const workerAuth = settings.workerAuthVolume;
   const authMode = workerAuth ? 'worker-chatgpt' : apiKey === undefined ? 'chatgpt' : 'api-key';
   const live = Boolean(openTerminal && workerAuth);
-  async function stage(role, input) {
+  async function stage(role, input, stageDirectory) {
     input.signal?.throwIfAborted();
-    const caseDirectory = dirname(input.output);
+    const caseDirectory = dirname(stageDirectory);
     const paperId = basename(caseDirectory);
-    const stageDirectory = join(caseDirectory, `ec2-${role}`);
     const payload = join(stageDirectory, 'payload');
     const staged = batchCasePaths(join(payload, 'case'));
     const isVerifier = role === 'verifier';
@@ -166,5 +171,17 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
     }
   }
 
-  return { generate: input => stage('generator', input), reviewOnInstance: input => stage('verifier', input) };
+  async function runStage(role, input) {
+    const stageDirectory = join(dirname(input.output), `ec2-${role}`);
+    try {
+      return await stage(role, input, stageDirectory);
+    } catch (error) {
+      if (!(error instanceof WorkerReadinessError)) throw error;
+      input.signal?.throwIfAborted();
+      await rename(stageDirectory, `${stageDirectory}-provisioning-attempt-1`);
+      return stage(role, input, stageDirectory);
+    }
+  }
+
+  return { generate: input => runStage('generator', input), reviewOnInstance: input => runStage('verifier', input) };
 }
