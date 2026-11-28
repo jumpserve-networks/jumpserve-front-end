@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import Ajv from "ajv";
 import { canonicalJson, checkAssessmentText, prepareAssessmentBundle, SKILL_INSTRUCTION_SCHEMA, type AssessmentBundle, type SkillInstructionProvenance } from "@/lib/jumpserve-assessment-bundle";
+import { VERIFIER_EVIDENCE_REFERENCE_LIMIT } from "@/scripts/lib/jumpserve-synthetic-worker-inputs.mjs";
 
 const hash = { type: "string", pattern: "^[a-f0-9]{64}$" } as const;
 const identifier = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" } as const;
@@ -37,7 +38,7 @@ export const VERIFIER_SCORECARD_SCHEMA = object({
   claims: { type: "array", maxItems: 50, items: object({
     key_claim_id: identifier, assessment_claim_id: nullable(identifier), reported_outcome: nullable(outcome),
     supported_outcome: nullable(outcome), assessment: { enum: ["correct", "incorrect", "unscored"] },
-    evidence: strings(24, 400), finding: text(4000),
+    evidence: strings(VERIFIER_EVIDENCE_REFERENCE_LIMIT, 400), finding: text(4000),
   }) },
   rubric: { type: "array", maxItems: 50, items: object({
     criterion: text(160), earned: nullable(points), maximum: points, reason: text(2000),
