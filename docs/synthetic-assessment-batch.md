@@ -47,7 +47,7 @@ that permission with:
 codex mcp login jumpserve --no-browser --scopes assessments:share,assessments:read-source,training-batches:start
 ```
 
-Open the printed link yourself and approve the connection. After requesting a run, call
+Open the printed link yourself and approve the connection. When the owner requests a run, call
 `start_training_batch` with a freshly generated `request_id` UUID. It returns
 the numeric ID and detail URL. Reuse that UUID if the response is lost or the
 start is unconfirmed. The UUID maps to the same batch, and the coordinator guards

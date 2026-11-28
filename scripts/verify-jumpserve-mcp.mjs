@@ -467,7 +467,9 @@ try {
   });
   await mkdir('.test-artifacts', { recursive: true });
   workspace = await mkdtemp(resolve('.test-artifacts/jumpserve-mcp-site-'));
-  const files = ['app', 'lib', 'public', 'skills', 'proxy.ts', 'next.config.ts', 'package.json', 'postcss.config.mjs', 'tsconfig.json'];
+  await mkdir(join(workspace, 'scripts/lib'), { recursive: true });
+  const files = ['app', 'lib', 'public', 'skills', 'proxy.ts', 'next.config.ts', 'package.json', 'postcss.config.mjs', 'tsconfig.json',
+    'scripts/lib/jumpserve-synthetic-activity-schema.json'];
   await Promise.all(files.map(file => cp(file, join(workspace, file), { recursive: true })));
   const next = resolve('node_modules/next/dist/bin/next');
   const options = {
@@ -498,6 +500,7 @@ try {
   const metadata = await metadataResponse.json();
   assert.equal(metadata.resource, resource);
   assert.deepEqual(metadata.authorization_servers, [origin]);
+  assert.ok(metadata.scopes_supported.includes('training-batches:start'));
   const authResponse = await fetch(metadata.authorization_servers[0] + '/.well-known/oauth-authorization-server');
   assert.equal(authResponse.status, 200, "Authorization server metadata");
   const auth = await authResponse.json();
