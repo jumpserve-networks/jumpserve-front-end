@@ -27,7 +27,8 @@ export function verifierPrompt({ skillDirectory, workflow, caseDirectory, paper,
     `Use the skill's evidence preflight with the supplied PDF. Record its status and verified_runs in evidence_integrity.\n` +
     `If you include a note, use the singular field evidence_integrity.detail and set it to a string.\n` +
     `Use these exact rubric criteria and maxima: ${JSON.stringify(rubric)}. The parent runner confirms private saving.\n` +
-    `Return the skill's scorecard JSON as your final response.`;
+    `Return the scorecard JSON with your grading decisions as your final response. Omit paper_sha256, answer_key_sha256, ` +
+    `and assessment_sha256. The runner attaches those three fingerprints from the verified preflight when it assembles the scorecard.`;
 }
 
 export function requireReviewPreflight(result, expected) {

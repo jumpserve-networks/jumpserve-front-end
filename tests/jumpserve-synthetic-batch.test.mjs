@@ -959,6 +959,7 @@ test('case-relative Verifier citations pass validation and save privately from a
       assert.ok(prompt.includes(`Use ${input.caseDirectory} as the base directory for every path in claims[].evidence.`));
       assert.match(prompt, /Use this base regardless of your working directory/);
       assert.match(prompt, /precise page, line, or row selectors/);
+      assert.match(prompt, /Omit paper_sha256, answer_key_sha256, and assessment_sha256/);
       assert.equal(await readFile(join(input.caseDirectory, trace), 'utf8'), 'trial,count\n1,42\n');
       await lab.score(input, 2, { claims: [correctClaim(citations)] });
     },
@@ -1063,4 +1064,28 @@ test('only redundant successful preflight metadata can be omitted from a scoreca
     { preflight: { exit_code: 0, pdf_bytes_checked: true, extra_failure: 'unrecognized evidence problem' } }) });
   assert.equal(rejected.status, 'completed');
   assert.ok(rejected.cases.every(item => item.status === 'verification_error' && item.score === undefined));
+});
+
+test('the batch binds omitted fingerprints to preflight and rejects supplied conflicts', async t => {
+  const lab = await fixture(t);
+  const fields = ['paper_sha256', 'answer_key_sha256', 'assessment_sha256'];
+  const result = await runSyntheticBatch({ ...lab, verify: async input => {
+    const id = basename(input.caseDirectory);
+    const identity = id === 'A' ? Object.fromEntries(fields.map(field => [field, undefined]))
+      : { answer_key_sha256: id === 'B' ? 'a'.repeat(54) : '0'.repeat(64) };
+    return lab.score(input, 2, identity);
+  } });
+  assert.deepEqual(result.cases.map(item => item.status), ['passed', 'verification_error', 'verification_error']);
+  const output = join(lab.output, 'A', 'verifier');
+  const original = JSON.parse(await readFile(join(output, 'scorecard.json'), 'utf8'));
+  const validated = JSON.parse(await readFile(join(output, 'scorecard.validated.json'), 'utf8'));
+  assert.ok(fields.every(field => !Object.hasOwn(original, field)));
+  assert.deepEqual(fields.map(field => validated[field]), [
+    lab.cases[0].paperSha256, lab.cases[0].keySha256,
+    sha256(await readFile(join(lab.output, 'A', 'generator', 'jumpserve-assessment.json'))),
+  ]);
+  assert.deepEqual(validated.rubric, original.rubric);
+  assert.deepEqual(validated.claims, original.claims);
+  assert.match(result.cases[1].verification_error, /\/answer_key_sha256/);
+  assert.match(result.cases[2].verification_error, /pinned paper, key, or evidence preflight/);
 });
