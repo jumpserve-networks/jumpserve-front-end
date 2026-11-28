@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import contextmanager, nullcontext, suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
@@ -258,8 +258,16 @@ def run_chatgpt_stage(argv, build, stage, role, remaining):
                     with process_group([*command, "-"], cwd=cwd, env=env, stdin=subprocess.PIPE,
                                        stdout=log, stderr=log) as codex:
                         timeout = min(remaining(), session["timeoutMs"] / 1000)
+                        prompt = session["prompt"]
+                        if role == "generator":
+                            deadline = datetime.now(timezone.utc) + timedelta(seconds=timeout)
+                            prompt += (
+                                f"\nThe worker ends the Codex session at {deadline.isoformat(timespec='seconds')}. "
+                                "Check the UTC clock before starting long work. Reserve time to validate and hand off "
+                                "the bundle, and preserve available evidence if acquisition cannot finish."
+                            )
                         try:
-                            codex.communicate(input=session["prompt"].encode(), timeout=timeout)
+                            codex.communicate(input=prompt.encode(), timeout=timeout)
                         except subprocess.TimeoutExpired:
                             log.write(b"\nThe controller Codex session timed out.\n")
                             return 124
