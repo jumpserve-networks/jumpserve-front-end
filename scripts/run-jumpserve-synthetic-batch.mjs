@@ -63,13 +63,16 @@ async function main() {
   if (!isVerifierVersion(verifierVersion)) throw new Error('Could not verify the snapshotted Verifier skill version.');
 
   console.log(`Batch results: ${output}`);
-  const timeoutMinutes = 30;
-  const runtime = { ...ec2, model: null, codex_auth: 'worker-chatgpt', timeout_minutes: timeoutMinutes,
+  const verifierTimeoutMinutes = 30;
+  const generatorTimeoutMinutes = 40;
+  const runtime = { ...ec2, model: null, codex_auth: 'worker-chatgpt', timeout_minutes: verifierTimeoutMinutes,
+    generator_timeout_minutes: generatorTimeoutMinutes,
     parallel_papers: workerCount,
     skill_snapshot: snapshot, verifier_skill_version: verifierVersion, results_origin: results.origin };
   const openTerminal = createTerminalPublisher({ batchId: parseTrainingBatchId(basename(output)) });
   const workerPool = volumes.slice(0, workerCount).map(workerAuthVolume => createEc2Workers({
-    snapshot, workflowFiles, timeoutMs: timeoutMinutes * 60_000, settings: { ...settings, workerAuthVolume }, openTerminal,
+    snapshot, workflowFiles, timeoutMs: verifierTimeoutMinutes * 60_000, generatorTimeoutMs: generatorTimeoutMinutes * 60_000,
+    settings: { ...settings, workerAuthVolume }, openTerminal,
   }));
   const progress = createBatchProgressReporter(guidance, process.stdout, undefined, { parallel: workerCount > 1 });
   const state = await runSyntheticBatch({ output, cases, guidance, runtime, workerPool, signal,
