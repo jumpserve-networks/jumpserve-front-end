@@ -1,0 +1,73 @@
+name: Release the JumpServe training runtime
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: jumpserve-training-runtime-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'jumpserve-networks/jumpserve-front-end' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    env:
+      TRAINING_BUCKET: ${{ vars.JUMPSERVE_TRAINING_BATCH_BUCKET }}
+      TRAINING_COORDINATOR: ${{ vars.JUMPSERVE_TRAINING_COORDINATOR_INSTANCE }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Package the reviewed runtime
+        shell: bash
+        run: |
+          [[ "$TRAINING_BUCKET" =~ ^[a-z0-9-]{3,63}$ ]]
+          [[ "$TRAINING_COORDINATOR" =~ ^i-[a-f0-9]{17}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')" = "$GITHUB_SHA"
+          git archive --format=tar "$GITHUB_SHA" -- scripts lib skills package.json package-lock.json \
+            | gzip -n > "$RUNNER_TEMP/training-release.tar.gz"
+          test "$(wc -c < "$RUNNER_TEMP/training-release.tar.gz")" -le 16777216
+      - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
+        with:
+          role-to-assume: arn:aws:iam::395567831870:role/JumpServeTrainingRelease
+          role-session-name: training-release-${{ github.run_id }}
+          aws-region: us-east-1
+          allowed-account-ids: '395567831870'
+          role-duration-seconds: 900
+          unset-current-credentials: true
+      - name: Install and verify the same archive on the idle coordinator
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/training-release.tar.gz"
+          digest=$(sha256sum "$archive" | cut -d ' ' -f 1)
+          archive_key="runtime/archives/$digest.tar.gz"
+          if ! aws s3api put-object --bucket "$TRAINING_BUCKET" --key "$archive_key" \
+              --body "$archive" --if-none-match '*' >/dev/null; then
+            aws s3api get-object --bucket "$TRAINING_BUCKET" --key "$archive_key" "$RUNNER_TEMP/existing.tar.gz" >/dev/null
+            cmp "$archive" "$RUNNER_TEMP/existing.tar.gz"
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')" = "$GITHUB_SHA"
+          request="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          parameters=$(jq -cn --arg request "$request" --arg sha "$digest" --arg revision "$GITHUB_SHA" \
+            '{RequestId:[$request],ArchiveSha:[$sha],Revision:[$revision]}')
+          aws ssm send-command --instance-ids "$TRAINING_COORDINATOR" --document-name JumpServeInstallTrainingRelease \
+            --timeout-seconds 60 --parameters "$parameters" --query Command.CommandId --output text
+          for attempt in {1..60}; do
+            if aws s3api get-object --bucket "$TRAINING_BUCKET" --key "runtime/receipts/$request.json" \
+                "$RUNNER_TEMP/receipt.json" >/dev/null 2>&1; then
+              cat "$RUNNER_TEMP/receipt.json"
+              jq -e --arg sha "$digest" --arg revision "$GITHUB_SHA" --arg request "$request" \
+                '.status == "ok" and .sha256 == $sha and .revision == $revision and .requestId == $request' \
+                "$RUNNER_TEMP/receipt.json" >/dev/null
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "The coordinator did not confirm this release. Check its receipt before dispatching again." >&2
+          exit 1
