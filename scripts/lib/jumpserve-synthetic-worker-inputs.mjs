@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 export const BATCH_SKILLS = { generator: 'jumpserve-paper-assessment', verifier: 'jumpserve-assessment-verifier' };
+export const VERIFIER_EVIDENCE_REFERENCE_LIMIT = 32;
 
 export class PaperAssessmentError extends Error {}
 
@@ -23,6 +24,7 @@ export function verifierPrompt({ skillDirectory, workflow, caseDirectory, paper,
     `Use ${caseDirectory} as the base directory for every path in claims[].evidence. ` +
     `Cite files relative to that directory with precise page, line, or row selectors where applicable. ` +
     `For example, use "paper.pdf pp. 1–2" or "generator/evidence/trace.jsonl lines 2–5". ` +
+    `Use at most ${VERIFIER_EVIDENCE_REFERENCE_LIMIT} evidence references per claim. Group adjacent pages or rows into ranges when they support the same finding. ` +
     `Use this base regardless of your working directory. Omit absolute paths and parent directory segments (..).\n` +
     `Use the skill's evidence preflight with the supplied PDF. Record its status and verified_runs in evidence_integrity.\n` +
     `If you include a note, use the singular field evidence_integrity.detail and set it to a string.\n` +

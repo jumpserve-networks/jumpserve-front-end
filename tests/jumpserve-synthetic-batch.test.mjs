@@ -959,6 +959,7 @@ test('case-relative Verifier citations pass validation and save privately from a
       assert.ok(prompt.includes(`Use ${input.caseDirectory} as the base directory for every path in claims[].evidence.`));
       assert.match(prompt, /Use this base regardless of your working directory/);
       assert.match(prompt, /precise page, line, or row selectors/);
+      assert.match(prompt, /at most 32 evidence references per claim/);
       assert.match(prompt, /Omit paper_sha256, answer_key_sha256, and assessment_sha256/);
       assert.equal(await readFile(join(input.caseDirectory, trace), 'utf8'), 'trial,count\n1,42\n');
       await lab.score(input, 2, { claims: [correctClaim(citations)] });

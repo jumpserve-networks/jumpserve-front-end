@@ -469,7 +469,7 @@ try {
   workspace = await mkdtemp(resolve('.test-artifacts/jumpserve-mcp-site-'));
   await mkdir(join(workspace, 'scripts/lib'), { recursive: true });
   const files = ['app', 'lib', 'public', 'skills', 'proxy.ts', 'next.config.ts', 'package.json', 'postcss.config.mjs', 'tsconfig.json',
-    'scripts/lib/jumpserve-synthetic-activity-schema.json'];
+    'scripts/lib/jumpserve-synthetic-activity-schema.json', 'scripts/lib/jumpserve-synthetic-worker-inputs.mjs'];
   await Promise.all(files.map(file => cp(file, join(workspace, file), { recursive: true })));
   const next = resolve('node_modules/next/dist/bin/next');
   const options = {

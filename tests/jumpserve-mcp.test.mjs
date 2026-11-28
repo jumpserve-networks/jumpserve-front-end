@@ -92,6 +92,19 @@ test('scorecard ingestion repairs only a string details alias on a copy', () => 
   assert.throws(() => prepareVerifierResult(raw, invalidTotal), /Score totals/);
 });
 
+test('scorecards retain all validated evidence citations within the per-claim limit', () => {
+  const raw = JSON.stringify(fixture());
+  const grade = scorecard(raw);
+  const citations = Array.from({ length: 32 }, (_, index) => `evidence/trace.csv row ${index + 1}`);
+  const withCitations = evidence => ({ ...grade, claims: [{ ...grade.claims[0], evidence }] });
+  for (const count of [26, 32]) {
+    const evidence = citations.slice(0, count);
+    assert.deepEqual(prepareVerifierResult(raw, withCitations(evidence)).scorecard.claims[0].evidence, evidence);
+  }
+  assert.throws(() => prepareVerifierResult(raw, withCitations([...citations, 'evidence/trace.csv row 33'])),
+    /\/claims\/0\/evidence/);
+});
+
 test('synthetic replay scorecards bind to an analysis artifact without experiment runs', () => {
   const analysis = { version: 'jumpserve-replay-analysis-v1', paper: { sha256: hash }, skill_instructions: provenance,
     scenario: 'synthetic_decision_fixture', claims: [{ id: 'c1', claim: 'A synthetic comparison.',
