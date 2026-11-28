@@ -64,7 +64,8 @@ async function main() {
 
   console.log(`Batch results: ${output}`);
   const verifierTimeoutMinutes = 30;
-  const generatorTimeoutMinutes = 40;
+  // Leave time to validate and save evidence after long prescribed acquisitions.
+  const generatorTimeoutMinutes = 50;
   const runtime = { ...ec2, model: null, codex_auth: 'worker-chatgpt', timeout_minutes: verifierTimeoutMinutes,
     generator_timeout_minutes: generatorTimeoutMinutes,
     parallel_papers: workerCount,
