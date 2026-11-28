@@ -677,7 +677,9 @@ const payload = join(stage, 'payload');
 const job = JSON.parse(readFileSync(join(payload, 'job.json'), 'utf8'));
 assert.equal(process.argv[4], 'run');
 assert.equal(role, job.role);
-assert.equal(arg('--ttl-minutes'), '50');
+const timeoutMinutes = auth === 'worker-chatgpt' && role === 'generator' ? 40 : 30;
+assert.equal(job.timeoutMs, timeoutMinutes * 60_000);
+assert.equal(arg('--ttl-minutes'), String(timeoutMinutes + 20));
 assert.equal(arg('--assessment-id'), '6386345c-e930-4232-b510-c68da072ffd0');
 assert.equal(readFileSync(0, 'utf8').trim(), auth === 'api-key' ? 'fixture-model-key' : '');
 assert.equal(process.env.JUMPSERVE_BATCH_CODEX_API_KEY, undefined);
@@ -768,7 +770,7 @@ if (fixture.startsWith('failed-')) {
     const worker = createEc2Workers({ settings: { profile: 'fixture', region: 'us-east-1',
       instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: 't3.medium', workerZone: 'us-east-1a', workerAuthVolume,
       workerSubnet: 'subnet-00000000000000001', workerSecurityGroup: 'sg-00000000000000001' }, snapshot, workflowFiles: {},
-    timeoutMs: 30 * 60_000 });
+    timeoutMs: 30 * 60_000, generatorTimeoutMs: 40 * 60_000 });
     const generator = join(root, id, 'generator');
     const verifier = join(root, id, 'verifier');
     await mkdir(generator, { recursive: true });

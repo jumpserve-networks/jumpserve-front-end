@@ -74,7 +74,8 @@ async function executeStage(args, apiKey, terminal, { signal: cancellation, stag
   }
 }
 
-export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model, apiKey, openTerminal }) {
+export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, generatorTimeoutMs = timeoutMs,
+  model, apiKey, openTerminal }) {
   const workerAuth = settings.workerAuthVolume;
   const authMode = workerAuth ? 'worker-chatgpt' : apiKey === undefined ? 'chatgpt' : 'api-key';
   const live = Boolean(openTerminal && workerAuth);
@@ -86,6 +87,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
     const payload = join(stageDirectory, 'payload');
     const staged = batchCasePaths(join(payload, 'case'));
     const isVerifier = role === 'verifier';
+    const stageTimeoutMs = isVerifier ? timeoutMs : generatorTimeoutMs;
     await mkdir(stageDirectory, { mode: 0o700 });
     await mkdir(isVerifier ? staged.output : staged.artifactDirectory, { recursive: true, mode: 0o700 });
     await mkdir(join(payload, 'lib'), { mode: 0o700 });
@@ -112,19 +114,19 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         'jumpserve-synthetic-activity.mjs', 'jumpserve-synthetic-activity-schema.json', 'jumpserve-synthetic-terminal-proxy.mjs']) {
         await copyFile(join(scripts, 'lib', file), join(payload, 'lib', file));
       }
-      await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs, workflowFiles, terminal: live,
+      await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
         ...(isVerifier ? { expected: input.expected, rubric: input.rubric } : { paperSha256: input.paperSha256 }) }),
       { flag: 'wx', mode: 0o600 });
       if (authMode === 'chatgpt') {
         const session = containerCodexSession(role, input, workflowFiles, model);
-        await writeFile(join(stageDirectory, 'session.json'), JSON.stringify({ ...session, timeoutMs }), { flag: 'wx', mode: 0o600 });
+        await writeFile(join(stageDirectory, 'session.json'), JSON.stringify({ ...session, timeoutMs: stageTimeoutMs }), { flag: 'wx', mode: 0o600 });
       }
 
       input.signal?.throwIfAborted();
       const terminal = live ? openTerminal(paperId, role) : undefined;
       try {
         await executeStage([...awsOptions(settings), '--role', role, '--stage', stageDirectory,
-          '--assessment-id', input.assessmentId, '--ttl-minutes', String(Math.ceil(timeoutMs / 60_000) + 20),
+          '--assessment-id', input.assessmentId, '--ttl-minutes', String(Math.ceil(stageTimeoutMs / 60_000) + 20),
           '--codex-auth', authMode, ...(workerAuth ? ['--worker-auth-volume', workerAuth, '--worker-zone', settings.workerZone] : []),
           ...(settings.workerSubnet ? ['--worker-subnet', settings.workerSubnet, '--worker-security-group', settings.workerSecurityGroup] : []),
           ...(terminal ? ['--terminal'] : [])], apiKey, terminal,
