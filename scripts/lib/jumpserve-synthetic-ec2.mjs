@@ -110,6 +110,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         }
       }
       await copyFile(join(scripts, 'jumpserve-synthetic-ec2-worker.mjs'), join(payload, 'worker.mjs'));
+      await copyFile(join(scripts, 'jumpserve-collect-worker-output.py'), join(payload, 'collect-worker-output.py'));
       for (const file of ['jumpserve-synthetic-containers.mjs', 'jumpserve-synthetic-worker-inputs.mjs',
         'jumpserve-synthetic-activity.mjs', 'jumpserve-synthetic-activity-schema.json', 'jumpserve-synthetic-terminal-proxy.mjs']) {
         await copyFile(join(scripts, 'lib', file), join(payload, 'lib', file));
