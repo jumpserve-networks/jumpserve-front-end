@@ -1,4 +1,4 @@
-import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
+import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
 import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment } from "@/lib/jumpserve-mcp-store";
 import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
 import { MAX_VERIFIER_REQUEST_BYTES } from "@/lib/jumpserve-verification";
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
     }
     try {
       if (!await connectorMayStartTraining(token, config.resource)) return new Response(null, { status: 403, headers: {
-        "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${config.metadata}", scope="${MCP_DOWNLOAD_SCOPE} ${MCP_TRAINING_SCOPE}"`,
+        "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${config.metadata}", scope="${MCP_SCOPE} ${MCP_TRAINING_SCOPE}"`,
         "Cache-Control": "no-store",
       } });
     } catch {
