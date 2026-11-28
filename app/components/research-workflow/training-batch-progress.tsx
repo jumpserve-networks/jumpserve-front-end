@@ -20,6 +20,7 @@ import {
 } from "@/lib/training-batch";
 import { TrainingBatchActivityDialog } from "./training-batch-activity-dialog";
 import { TrainingBatchLaunchGraphic } from "./training-batch-launch-graphic";
+import { TrainingBatchOutcomeSquares } from "./training-batch-outcomes";
 
 const paperLabels: Record<TrainingBatchPaper["status"], string> = {
   pending: "Pending",
@@ -209,7 +210,7 @@ export function TrainingBatchProgress({ id, initial }: { id: number; initial?: T
         {batch.canStop && stopRequest?.status === "requested" ? <p role="status" className="text-sm">Stop requested. Waiting for the coordinator to report progress.</p> : null}
         {batch.canStop && stopRequest?.status === "error" ? <p role="alert" className="text-sm">{stopRequest.message}</p> : null}
         {batchActive && batch.status !== "running" ? <TrainingBatchLaunchGraphic /> : null}
-        {paperCount ? <progress aria-label="Papers completed" className="h-2 w-full accent-primary" value={completed} max={paperCount} /> : null}
+        {paperCount ? <TrainingBatchOutcomeSquares batchId={id} papers={batch.papers} fullWidth /> : null}
         {batch.status === "unconfirmed" ? <p className="text-sm">JumpServe is waiting for the first progress report from AWS.</p> : null}
         {batch.stale ? <p role="alert" className="text-sm">The last progress report is over a minute old.</p> : null}
         {batch.stopPhase ? <p className="text-sm">Stopped during {stopLabels[batch.stopPhase].toLowerCase()}.</p> : null}

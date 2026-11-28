@@ -185,6 +185,8 @@ test('training batch progress reports saved assessments and stops polling at a t
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(final));
   render(React.createElement(TrainingBatchProgress, { id: batchId, initial: first }));
   assert.ok(screen.getByText('Verifying'));
+  const outcomes = within(screen.getByRole('list', { name: 'Paper outcomes for batch 12' }));
+  assert.equal(outcomes.getByRole('listitem').title, 'paper.pdf · Verifying');
   assert.equal(screen.getByRole('link', { name: 'paper.pdf' }).getAttribute('href'), `/research-verification/assessment/${id}`);
   assert.ok(screen.getByRole('columnheader', { name: 'Assessment ID' }));
   assert.ok(screen.getByRole('cell', { name: id }));
@@ -198,7 +200,8 @@ test('training batch progress reports saved assessments and stops polling at a t
   assert.ok(screen.getByText('9 / 10'));
   assert.ok(screen.getByText('1 of 1 papers completed · 1 imperfect score'));
   assert.equal(screen.queryByText(/earned full credit/), null);
-  assert.equal(screen.getByRole('progressbar', { name: 'Papers completed' }).value, 1);
+  assert.equal(screen.queryByRole('progressbar'), null);
+  assert.equal(outcomes.getByRole('listitem').title, 'paper.pdf · Imperfect');
   assert.ok(within(verifier).getByText('Completed'));
   assert.ok(within(verifier).getByText('2 minutes 1 second'));
   await act(async () => { t.mock.timers.tick(30_000); });
@@ -219,6 +222,11 @@ test('the batch summary counts passed papers, imperfect scores, and verification
     ],
   } }));
   assert.ok(screen.getByText('14 of 15 papers completed · 10 passed · 4 imperfect scores · 1 verification error'));
+  const outcomes = screen.getByRole('list', { name: 'Paper outcomes for batch 12' });
+  const squares = Array.from(outcomes.querySelectorAll('[aria-hidden="true"]'));
+  assert.deepEqual(squares.map(square => square.textContent), [...Array(10).fill('✓'), ...Array(4).fill('•'), '×']);
+  assert.ok(squares.every(square => square.classList.contains('aspect-square') &&
+    square.classList.contains('w-full') && square.parentElement.classList.contains('flex-1')));
 });
 
 test('training batch viewers can read saved assessment IDs and see which papers are pending', () => {
