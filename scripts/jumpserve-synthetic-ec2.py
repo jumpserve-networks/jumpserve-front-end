@@ -345,10 +345,8 @@ def worker_driver(stage, role, auth, volume, terminal=False):
         report_activity(stage, "results_collecting")
     retrieved = stage / "retrieved"
     retrieved.mkdir(mode=0o700)
-    targets = f"build.log worker.log case/{role} case/{role}.log"
-    if role == "verifier":
-        targets += " case/preflight.log case/preflight.json"
-    archive_cmd = f"cd {REMOTE} && set --; for path in {targets}; do if test -e \"$path\"; then set -- \"$@\" \"$path\"; fi; done; tar -czf - -- \"$@\""
+    collect = shlex.join(["python3", "-B", "collect-worker-output.py", role, str(ARCHIVE_LIMIT), str(MAX_FILES)])
+    archive_cmd = f"cd {REMOTE} && {collect}"
     with process_group([*argv, archive_cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL) as process:
         extract_outputs(process.stdout, retrieved, role)

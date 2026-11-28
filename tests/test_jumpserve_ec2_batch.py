@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 from contextlib import contextmanager
 from io import BytesIO
@@ -101,6 +102,30 @@ class Ec2BatchTest(unittest.TestCase):
                                ("case/generator/link", tarfile.SYMTYPE), ("case/generator/link", tarfile.LNKTYPE)):
                 with self.subTest(name=name, kind=kind), self.assertRaisesRegex(ValueError, "unsafe stage artifact"):
                     batch.extract_outputs(archive_stream(name, kind=kind), staging, "generator")
+
+    def test_output_collection_preserves_evidence_alongside_runtime_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            staging = Path(directory)
+            generator = staging / "case" / "generator"
+            generator.mkdir(parents=True)
+            (generator / "trace.csv").write_bytes(b"observed data")
+            os.link(generator / "trace.csv", generator / "trace-copy.csv")
+            (generator / "link").symlink_to(staging / "private.txt")
+            os.mkfifo(generator / "control-pipe")
+            (staging / "private.txt").write_bytes(b"outside requested outputs")
+            (staging / "case" / "preflight.json").write_bytes(b"{}")
+            with socket.socket(socket.AF_UNIX) as control:
+                control.bind(str(generator / "socket"))
+                result = subprocess.run([batch.sys.executable, "-B", str(ROOT / "scripts/jumpserve-collect-worker-output.py"),
+                                         "generator", "1024", "20"], cwd=staging, check=True, capture_output=True)
+            output = staging / "returned"
+            output.mkdir()
+            batch.extract_outputs(BytesIO(result.stdout), output, "generator")
+            transferred = output / "case" / "generator"
+            self.assertEqual(sorted(path.name for path in transferred.iterdir()), ["trace-copy.csv", "trace.csv"])
+            self.assertEqual((transferred / "trace.csv").read_bytes(), b"observed data")
+            self.assertEqual((transferred / "trace-copy.csv").read_bytes(), b"observed data")
+            self.assertFalse((output / "case" / "preflight.json").exists())
 
     def test_chatgpt_runs_codex_on_the_controller_and_sends_no_auth_to_ssh(self):
         launches = []
