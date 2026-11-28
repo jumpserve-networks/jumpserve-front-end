@@ -33,6 +33,27 @@ names and exit codes. Prompts, command arguments and raw Codex logs remain
 with the private evidence. The WebSocket registry stores only expiring
 connection metadata. The live relay sends terminal output directly to viewers.
 
+## Start and monitor batches from Codex
+
+Use the JumpServe MCP connection. Any signed-in viewer can call
+`get_training_batch` with the integer `batch_id` to read paper status, scores,
+assessment IDs, pinned skill versions and step timings.
+
+The configured owner grants the connector `training-batches:start` permission
+on the JumpServe consent screen. For an existing Codex CLI connection, request
+that permission with:
+
+```sh
+codex mcp login jumpserve --no-browser --scopes assessments:share,assessments:read-source,training-batches:start
+```
+
+Open the printed link yourself and approve the connection. After requesting a run, call
+`start_training_batch` with a freshly generated `request_id` UUID. It returns
+the numeric ID and detail URL. Reuse that UUID if the response is lost or the
+start is unconfirmed. The UUID maps to the same batch, and the coordinator guards
+against running that batch twice. Use the numeric ID for subsequent progress
+checks. Both tools run without a browser session.
+
 ## What a batch runs
 
 The coordinator reads `pdfs/synthetic_papers` in filename order and binds each

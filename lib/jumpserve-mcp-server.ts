@@ -7,18 +7,22 @@ import { isResearchId } from "@/lib/research-experiment-queue";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { COACH_REPORT_SCHEMA, prepareCoachReport } from "@/lib/jumpserve-coach";
 import { isSkillRole, SKILL_ROLES, type PublishedSkillInstructions, type SkillRole } from "@/lib/jumpserve-skill-instructions";
+import { TRAINING_BATCH_PATH } from "@/lib/test-modules";
+import { isTrainingBatchId, type TrainingBatch } from "@/lib/training-batch";
 
 export const DOWNLOAD_ASSESSMENT_PDF_TOOL = "download_assessment_pdf";
 export const SAVE_VERIFIER_RESULT_TOOL = "save_verifier_result";
 const completionReply = "On success, send only the exact completion message below as plain text. End the reply immediately after the URL.";
 const GET_SKILL_INSTRUCTIONS_TOOL = "get_skill_instructions";
+const GET_TRAINING_BATCH_TOOL = "get_training_batch";
+const START_TRAINING_BATCH_TOOL = "start_training_batch";
 const completionMessage = `Your research paper assessment is finished!
 
 View the assessment online using the JumpServe app at the following URL:
 
 {assessmentUrlHere}`;
 
-const result = (value: Record<string, string | number>) => ({
+const result = (value: Record<string, unknown>) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value) }], structuredContent: value,
 });
 
@@ -32,6 +36,11 @@ export function isVerifierSaveRequest(body: unknown) {
   return request.success && request.data.params.name === SAVE_VERIFIER_RESULT_TOOL;
 }
 
+export function isTrainingBatchStartRequest(body: unknown) {
+  const request = CallToolRequestSchema.safeParse(body);
+  return request.success && request.data.params.name === START_TRAINING_BATCH_TOOL;
+}
+
 export async function serveJumpServeTools(request: Request, body: unknown, origin: string, tools: {
   getInstructions: (role: SkillRole, versionId?: string) => Promise<PublishedSkillInstructions | null>;
   download: (id: string) => Promise<Record<string, string | number> | null>;
@@ -40,6 +49,8 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   saveVerifier: (data: ReturnType<typeof prepareVerifierResult>, assessmentId: string, verifierVersion: string) => Promise<string>;
   saveCoach: (data: ReturnType<typeof prepareCoachReport>) => Promise<string>;
   submit: (id: string) => Promise<string>;
+  getTrainingBatch: (id: number) => Promise<TrainingBatch | null>;
+  startTrainingBatch: (requestId: string) => Promise<number>;
 }) {
   const server = new Server({ name: "JumpServe", version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -93,12 +104,38 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
         } },
         annotations: { title: "Read published skill instructions", readOnlyHint: true },
       },
+      {
+        name: GET_TRAINING_BATCH_TOOL,
+        description: "Read a synthetic training batch by its integer ID. Returns its status, pinned skill versions, per-paper scores, assessment IDs, and Generator and Verifier progress and timing.",
+        inputSchema: { type: "object", additionalProperties: false, required: ["batch_id"], properties: {
+          batch_id: { type: "integer", minimum: 1, maximum: 2147483647 },
+        } },
+        annotations: { title: "Read training batch progress", readOnlyHint: true },
+      },
+      {
+        name: START_TRAINING_BATCH_TOOL,
+        description: "Start a synthetic training batch on AWS after the owner requests it. Generate a UUID once for this start and reuse it on any retry. Returns the numeric batch ID and its JumpServe link. Use get_training_batch with that ID to check progress.",
+        inputSchema: { type: "object", additionalProperties: false, required: ["request_id"], properties: {
+          request_id: { type: "string", format: "uuid" },
+        } },
+        annotations: { title: "Start synthetic training batch", destructiveHint: false, idempotentHint: true },
+      },
     ],
   }));
   const assessmentUrl = (id: string) => new URL(researchAssessmentPath(id), origin).href;
+  const trainingBatchUrl = (id: number) => new URL(`${TRAINING_BATCH_PATH}/${id}`, origin).href;
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments;
     try {
+      if (params.name === GET_TRAINING_BATCH_TOOL && args && Object.keys(args).length === 1 && isTrainingBatchId(args.batch_id)) {
+        const batch = await tools.getTrainingBatch(args.batch_id);
+        if (!batch) throw new Error("This training batch was not found.");
+        return result({ ...batch, batch_url: trainingBatchUrl(batch.id) });
+      }
+      if (params.name === START_TRAINING_BATCH_TOOL && args && Object.keys(args).length === 1 && isResearchId(args.request_id)) {
+        const id = await tools.startTrainingBatch(args.request_id);
+        return result({ batch_id: id, batch_url: trainingBatchUrl(id) });
+      }
       if (params.name === GET_SKILL_INSTRUCTIONS_TOOL && args && isSkillRole(args.role) &&
           Object.keys(args).every(key => key === "role" || key === "version_id") &&
           (args.version_id === undefined || isResearchId(args.version_id))) {

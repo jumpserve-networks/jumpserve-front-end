@@ -243,6 +243,9 @@ test('OAuth requests require a registered loopback callback, PKCE and the JumpSe
     const expanded = new URLSearchParams(values);
     expanded.set('scope', 'assessments:share assessments:read-source');
     assert.equal(parseAuthorizationRequest(expanded, resource)?.readSources, true);
+    assert.equal(parseAuthorizationRequest(expanded, resource)?.startTraining, false);
+    expanded.set('scope', 'training-batches:start assessments:read-source assessments:share');
+    assert.equal(parseAuthorizationRequest(expanded, resource)?.startTraining, true);
     assert.equal(parseAuthorizationRequest(values, origin + '/different'), null);
     for (const url of [callback + '/extra', 'https://attacker.example.test/callback', 'http://localhost:1/callback']) {
       const copy = new URLSearchParams(values); copy.set('redirect_uri', url);
@@ -299,6 +302,8 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
   let generatorResult;
   let verifierResult;
   let coachResult;
+  const startRequests = [];
+  const batch = { id: 12, status: 'running', versions: { generator: 18, verifier: 2 }, papers: [] };
   const activeGuidance = { role: 'generator', version_id: id, version_number: 2, sha256: hash, instructions: 'Include a description of the fixture.\n' };
   const pinnedGuidance = { ...activeGuidance, version_id: 'acdfb426-0c96-4a48-b593-5b27f44b5069', version_number: 1 };
   const transport = new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
@@ -312,6 +317,8 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
         saveGenerator: async (prepared, assessmentId) => { assert.equal(assessmentId, id); generatorResult = prepared; return id; },
         saveVerifier: async (prepared, assessmentId, version) => { assert.equal(assessmentId, id); assert.equal(version, '1.0.0'); verifierResult = prepared; return id; },
         saveCoach: async prepared => { coachResult = prepared; return id; },
+        getTrainingBatch: async value => value === batch.id ? batch : null,
+        startTrainingBatch: async requestId => { startRequests.push(requestId); return batch.id; },
         submit: async value => {
           assert.equal(value, id);
           if (!approved) throw new Error('Owner approval is required.');
@@ -324,8 +331,21 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(tool => tool.name), ['download_assessment_pdf', 'preview_assessment', 'submit_assessment', 'save_generator_result', 'save_verifier_result', 'save_coach_report', 'get_skill_instructions']);
-    const guidanceTool = tools.at(-1);
+    assert.deepEqual(tools.map(tool => tool.name), ['download_assessment_pdf', 'preview_assessment', 'submit_assessment', 'save_generator_result', 'save_verifier_result', 'save_coach_report', 'get_skill_instructions', 'get_training_batch', 'start_training_batch']);
+    const guidanceTool = tools.find(tool => tool.name === 'get_skill_instructions');
+    const [readBatch, startBatch] = tools.slice(-2);
+    assert.equal(readBatch.annotations.readOnlyHint, true);
+    assert.equal(startBatch.annotations.idempotentHint, true);
+    const batchUrl = origin + '/research-verification/training-batch/12';
+    assert.deepEqual((await client.callTool({ name: readBatch.name, arguments: { batch_id: 12 } })).structuredContent,
+      { ...batch, batch_url: batchUrl });
+    for (const batchId of [0, '12', 13, 2147483648]) {
+      assert.equal((await client.callTool({ name: readBatch.name, arguments: { batch_id: batchId } })).isError, true);
+    }
+    assert.equal((await client.callTool({ name: startBatch.name, arguments: { request_id: id, workers: 20 } })).isError, true);
+    assert.deepEqual((await client.callTool({ name: startBatch.name, arguments: { request_id: id } })).structuredContent,
+      { batch_id: 12, batch_url: batchUrl });
+    assert.deepEqual(startRequests, [id]);
     assert.equal(guidanceTool.annotations.readOnlyHint, true);
     const guidance = args => client.callTool({ name: guidanceTool.name, arguments: args });
     assert.deepEqual((await guidance({ role: 'generator' })).structuredContent, activeGuidance);
@@ -429,7 +449,10 @@ test('the connector reads one published guidance version and validates the retur
 test('the HTTP route challenges missing tokens and rejects untrusted origins and oversized bodies', async () => {
   const scope = registerHooks({ resolve(name, context, next) {
     if (name === '@/lib/jumpserve-mcp-store') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
-      'export async function connectorActor(){return "fixture-owner"}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}'
+      'export async function connectorActor(token){return token.startsWith("n") ? "other-viewer" : "fixture-owner"}; export async function connectorMayStartTraining(token){return token.startsWith("s")}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}'
+    ) };
+    if (name === '@/lib/synthetic-batch-server') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
+      'export const getSyntheticBatchConfiguration = () => ({ ownerId: "fixture-owner" }); export const getTrainingBatchHistorySource = () => ({ kind: "s3" }); export async function readTrainingBatch(source,id,actor){return {id,status:actor === "other-viewer" ? "running" : "completed"}}; export async function requestSyntheticBatchStart(config,requestId){if(config.ownerId !== "fixture-owner" || !requestId) throw Error("wrong request"); return 12;}'
     ) };
     return next(name, context);
   } });
@@ -456,6 +479,20 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
     }));
     assert.equal(shareOnly.status, 403);
     assert.match(shareOnly.headers.get('www-authenticate'), /insufficient_scope.*assessments:read-source/);
+    const batchCall = (token, name, args) => call({ authorization: 'Bearer ' + token.repeat(43), 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream' }, JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    }));
+    const viewer = await batchCall('n', 'get_training_batch', { batch_id: 12 });
+    assert.equal(viewer.status, 200);
+    assert.equal((await viewer.json()).result.structuredContent.status, 'running');
+    assert.equal((await batchCall('n', 'start_training_batch', { request_id: id })).status, 403);
+    const denied = await batchCall('a', 'start_training_batch', { request_id: id });
+    assert.equal(denied.status, 403);
+    assert.match(denied.headers.get('www-authenticate'), /insufficient_scope.*training-batches:start/);
+    const allowed = await batchCall('s', 'start_training_batch', { request_id: id });
+    assert.equal(allowed.status, 200);
+    assert.equal((await allowed.json()).result.structuredContent.batch_id, 12);
   } finally {
     scope.deregister();
     for (const key of ['JUMPSERVE_MCP_ENABLED', 'NEXT_PUBLIC_SITE_URL']) {

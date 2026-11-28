@@ -13,7 +13,8 @@ const localProfile = process.env.NODE_ENV === "development"
 const s3 = new S3Client({ region: "us-east-1", profile: localProfile });
 
 type BatchConfiguration = { ownerId: string; instanceId: string; bucket: string };
-type BatchRequest = { ownerId: string; requestedAt: string; dispatch: "requested" | "unconfirmed" };
+type BatchRequest = { ownerId: string; requestedAt: string; dispatch: "requested" | "unconfirmed" | "accepted" };
+type ReservedBatch = { id: number; requestedAt: string };
 type BatchHistorySource = { kind: "s3"; bucket: string } | { kind: "local"; directory: string };
 
 function getTrainingBatchBucket() {
@@ -42,6 +43,10 @@ const requestPrefix = "requests/";
 const requestKey = (id: number) => `${requestPrefix}${id}.json`;
 const sequenceKey = "batch-sequence.json";
 
+function isWriteConflict(error: unknown) {
+  return error instanceof Error && ["PreconditionFailed", "ConditionalRequestConflict"].includes(error.name);
+}
+
 async function reserveBatchId(bucket: string) {
   const abortSignal = AbortSignal.timeout(5_000);
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -58,24 +63,52 @@ async function reserveBatchId(bucket: string) {
       }), { abortSignal });
       return id;
     } catch (error) {
-      if (!(error instanceof Error) || !["PreconditionFailed", "ConditionalRequestConflict"].includes(error.name)) throw error;
+      if (!isWriteConflict(error)) throw error;
     }
   }
   throw new Error("Could not reserve a training batch ID.");
 }
 
-async function putRequest(bucket: string, id: number, request: BatchRequest, create: boolean) {
-  await s3.send(new PutObjectCommand({
-    Bucket: bucket, Key: requestKey(id), Body: JSON.stringify(request), ContentType: "application/json",
-    ...(create ? { IfNoneMatch: "*" } : {}),
+function putRecord(bucket: string, key: string, value: unknown, condition?: { IfMatch: string } | { IfNoneMatch: "*" }) {
+  return s3.send(new PutObjectCommand({
+    Bucket: bucket, Key: key, Body: JSON.stringify(value), ContentType: "application/json", ...condition,
   }), { abortSignal: AbortSignal.timeout(5_000) });
 }
 
-export async function requestSyntheticBatchStart(configuration: BatchConfiguration) {
+async function reserveBatchRequest(bucket: string, ownerId: string, requestId?: string): Promise<ReservedBatch> {
+  if (requestId === undefined) return { id: await reserveBatchId(bucket), requestedAt: new Date().toISOString() };
+  if (!isResearchId(requestId)) throw new Error("Invalid training batch request ID.");
+  const key = `${requestPrefix}idempotency/${ownerId}/${requestId.toLowerCase()}.json`;
+  const current = await getRecord<ReservedBatch>(bucket, key);
+  if (current) return current.value;
+  const reservation = { id: await reserveBatchId(bucket), requestedAt: new Date().toISOString() };
+  try {
+    await putRecord(bucket, key, reservation, { IfNoneMatch: "*" });
+    return reservation;
+  } catch (error) {
+    if (!isWriteConflict(error)) throw error;
+    const winner = await getRecord<ReservedBatch>(bucket, key);
+    if (winner) return winner.value;
+    throw error;
+  }
+}
+
+export async function requestSyntheticBatchStart(configuration: BatchConfiguration, requestId?: string) {
   const { bucket, ownerId, instanceId } = configuration;
-  const id = await reserveBatchId(bucket);
-  const request = { ownerId, requestedAt: new Date().toISOString(), dispatch: "requested" } as const;
-  await putRequest(bucket, id, request, true);
+  const { id, requestedAt } = await reserveBatchRequest(bucket, ownerId, requestId);
+  if (!isTrainingBatchId(id) || !Number.isFinite(Date.parse(requestedAt))) throw new Error("Invalid training batch reservation.");
+  const key = requestKey(id);
+  const request = { ownerId, requestedAt, dispatch: "requested" } as const;
+  let etag;
+  try {
+    etag = (await putRecord(bucket, key, request, { IfNoneMatch: "*" })).ETag;
+  } catch (error) {
+    if (requestId === undefined || !isWriteConflict(error)) throw error;
+    const existing = await getRecord<BatchRequest>(bucket, key);
+    if (!existing || existing.value.ownerId !== ownerId || existing.value.requestedAt !== requestedAt) throw error;
+    if (existing.value.dispatch === "accepted" || await getRecord<TrainingBatchSnapshot>(bucket, `progress/${id}.json`)) return id;
+    etag = existing.etag;
+  }
   try {
     const { Command } = await ssm.send(new SendCommandCommand({
       DocumentName: "JumpServeStartTrainingBatchById",
@@ -87,8 +120,13 @@ export async function requestSyntheticBatchStart(configuration: BatchConfigurati
     if (!Command?.CommandId) throw new Error("AWS did not return a batch start receipt.");
   } catch {
     // A command can have reached the coordinator even when its receipt was lost.
-    await putRequest(bucket, id, { ...request, dispatch: "unconfirmed" }, false).catch(() => {});
+    if (requestId === undefined || etag) {
+      await putRecord(bucket, key, { ...request, dispatch: "unconfirmed" }, etag ? { IfMatch: etag } : undefined).catch(() => {});
+    }
+    return id;
   }
+  // Concurrent deliveries of this numeric ID share the coordinator's durable request guard.
+  if (requestId !== undefined) await putRecord(bucket, key, { ...request, dispatch: "accepted" }).catch(() => {});
   return id;
 }
 

@@ -1,7 +1,8 @@
-import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, connectorMayDownloadSource, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment } from "@/lib/jumpserve-mcp-store";
-import { isAssessmentPdfDownloadRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
+import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
+import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment } from "@/lib/jumpserve-mcp-store";
+import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
 import { MAX_VERIFIER_REQUEST_BYTES } from "@/lib/jumpserve-verification";
+import { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, readTrainingBatch, requestSyntheticBatchStart } from "@/lib/synthetic-batch-server";
 
 export const runtime = "nodejs";
 
@@ -51,6 +52,22 @@ export async function POST(request: Request) {
       return new Response(null, { status: 503 });
     }
   }
+  let trainingConfiguration = null;
+  if (isTrainingBatchStartRequest(body)) {
+    trainingConfiguration = getSyntheticBatchConfiguration();
+    if (!trainingConfiguration || trainingConfiguration.ownerId !== actor) {
+      return Response.json({ error: "Only the configured batch owner can start training batches." },
+        { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    try {
+      if (!await connectorMayStartTraining(token, config.resource)) return new Response(null, { status: 403, headers: {
+        "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${config.metadata}", scope="${MCP_DOWNLOAD_SCOPE} ${MCP_TRAINING_SCOPE}"`,
+        "Cache-Control": "no-store",
+      } });
+    } catch {
+      return new Response(null, { status: 503 });
+    }
+  }
   const response = await serveJumpServeTools(request, body, config.issuer, {
     getInstructions: getSkillInstructions,
     download: async id => {
@@ -62,6 +79,23 @@ export async function POST(request: Request) {
     saveVerifier: (data, assessmentId, version) => saveVerifierResult(actor, assessmentId, version, data),
     saveCoach: data => saveCoachReport(actor, data),
     submit: id => submitAssessment(actor, id),
+    getTrainingBatch: async id => {
+      const source = getTrainingBatchHistorySource();
+      if (!source) throw new Error("Training batch history is unavailable.");
+      try {
+        return await readTrainingBatch(source, id, actor);
+      } catch {
+        throw new Error("Training batch progress could not be loaded.");
+      }
+    },
+    startTrainingBatch: async requestId => {
+      if (!trainingConfiguration) throw new Error("Training batch start is unavailable.");
+      try {
+        return await requestSyntheticBatchStart(trainingConfiguration, requestId);
+      } catch {
+        throw new Error("The training batch request could not be confirmed. Retry with the same request_id.");
+      }
+    },
   });
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");

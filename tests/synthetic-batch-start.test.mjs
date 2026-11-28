@@ -18,7 +18,7 @@ const { POST } = await import('../app/(modules)/research-verification/api/synthe
 const { GET } = await import('../app/(modules)/research-verification/api/synthetic-batch/[id]/route.ts');
 const { GET: ACTIVITY } = await import('../app/(modules)/research-verification/api/synthetic-batch/[id]/activity/route.ts');
 const { POST: STOP } = await import('../app/(modules)/research-verification/api/synthetic-batch/[id]/stop/route.ts');
-const { getTrainingBatchHistorySource, listTrainingBatches } = await import('../lib/synthetic-batch-server.ts');
+const { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, listTrainingBatches, requestSyntheticBatchStart } = await import('../lib/synthetic-batch-server.ts');
 hook.deregister();
 
 const origin = 'https://jumpserve.example';
@@ -62,7 +62,7 @@ function mockStorage(t, listings = {}) {
         throw Object.assign(new Error('Version mismatch'), { name: 'PreconditionFailed' });
       }
       records.set(key, JSON.parse(command.input.Body));
-      return {};
+      return { ETag: etag(key) };
     }
     assert.ok(command instanceof GetObjectCommand);
     if (!records.has(key)) throw Object.assign(new Error('missing'), { name: 'NoSuchKey' });
@@ -188,6 +188,29 @@ test('concurrent starts reserve distinct integer IDs and preserve each request',
   assert.equal(records.get('batch-sequence.json'), 3);
   for (const id of ids) assert.equal(records.get(`requests/${id}.json`).ownerId, ownerId);
   assert.equal(send.mock.callCount(), 3);
+});
+
+test('MCP start retries keep the same ID through concurrent calls and a lost dispatch receipt', async t => {
+  const { records } = mockStorage(t);
+  let reachable = false;
+  const dispatch = t.mock.method(SSMClient.prototype, 'send', async command => {
+    assert.equal(command.input.DocumentName, 'JumpServeStartTrainingBatchById');
+    if (!reachable) throw new Error('receipt lost');
+    return { Command: { CommandId: 'accepted' } };
+  });
+  const configuration = getSyntheticBatchConfiguration();
+  const start = () => requestSyntheticBatchStart(configuration, assessmentId);
+  const [id, retry] = await Promise.all([start(), start()]);
+  assert.equal(retry, id);
+  assert.equal((await (await status(id)).json()).status, 'unconfirmed');
+  assert.ok(dispatch.mock.calls.every(call => call.arguments[0].input.Parameters.BatchId[0] === String(id)));
+  reachable = true;
+  assert.equal(await start(), id);
+  assert.equal(records.get(`requests/${id}.json`).dispatch, 'accepted');
+  const commandCount = dispatch.mock.callCount();
+  assert.equal(await start(), id);
+  assert.equal(dispatch.mock.callCount(), commandCount);
+  assert.equal([...records.keys()].filter(key => /^requests\/\d+\.json$/.test(key)).length, 1);
 });
 
 test('unauthenticated, other-account, cross-origin, parameterized and disabled starts send no command', async t => {
