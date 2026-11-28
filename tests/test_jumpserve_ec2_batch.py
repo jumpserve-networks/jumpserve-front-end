@@ -171,6 +171,44 @@ class Ec2BatchTest(unittest.TestCase):
         self.assertNotIn("CODEX_ACCESS_TOKEN", codex[1]["env"])
         stop.assert_called_once_with(["ssh", "lease"], f'docker rm -f {endpoint["name"]}', 20)
 
+    def test_chatgpt_generator_prompt_reports_the_effective_session_deadline(self):
+        now = batch.datetime(2026, 11, 28, 22, 0, tzinfo=batch.timezone.utc)
+        endpoint = {"name": "jumpserve-batch-00000000-0000-4000-8000-000000000000-executor", "port": 30123}
+        messages = []
+
+        @contextmanager
+        def capture(argv, **_options):
+            class Child:
+                returncode = 0
+
+                def communicate(child, input=None, timeout=None):
+                    if argv[0] == "ssh":
+                        return json.dumps(endpoint).encode(), None
+                    messages.append((input.decode(), timeout))
+                    return None, None
+
+            yield Child()
+
+        for lease_seconds, expected_timeout in ((30, 30), (100, 60)):
+            with self.subTest(lease_seconds=lease_seconds), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory)
+                (stage / "session.json").write_text(json.dumps({
+                    "command": ["codex", "exec"], "prompt": "fixture prompt", "timeoutMs": 60_000,
+                }))
+                with patch.object(batch, "process_group", capture), patch.object(batch, "wait_for_forward"), \
+                        patch.object(batch.socket, "socket") as socket, \
+                        patch.object(batch, "ssh_command", return_value=0), patch.object(batch, "datetime") as clock:
+                    socket.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 40123)
+                    clock.now.return_value = now
+                    result = batch.run_chatgpt_stage(["ssh", "lease"], "docker build", stage, "generator",
+                                                     lambda: lease_seconds)
+                prompt, timeout = messages[-1]
+                deadline = now + batch.timedelta(seconds=expected_timeout)
+                self.assertEqual(result, 0)
+                self.assertEqual(timeout, expected_timeout)
+                self.assertTrue(prompt.startswith("fixture prompt\n"))
+                self.assertIn(deadline.isoformat(timespec="seconds"), prompt)
+
 
 class TrainingBatchTest(unittest.TestCase):
     batch_id = "12"
