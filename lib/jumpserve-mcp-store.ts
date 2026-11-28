@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
-import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
+import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
 import { localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource } from "@/lib/local-assessment-source";
 import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
@@ -144,7 +144,9 @@ async function attachStepOnePdf(db: ServiceDatabase, owner: string, id: string, 
   }
 }
 
-export async function createAuthorizationCode(owner: string, request: { clientId: string; redirectUri: string; challenge: string; readSources: boolean }, resource: string) {
+export async function createAuthorizationCode(owner: string, request: {
+  clientId: string; redirectUri: string; challenge: string; readSources: boolean; startTraining: boolean;
+}, resource: string) {
   const db = await serviceDatabase();
   const { error: cleanup } = await db.from("jumpserve_mcp_codes").delete().eq("owner_id", owner).lt("expires_at", new Date().toISOString());
   if (cleanup) throw new Error("Could not prepare connector sign-in.");
@@ -152,6 +154,7 @@ export async function createAuthorizationCode(owner: string, request: { clientId
   const { error } = await db.from("jumpserve_mcp_codes").insert({
     code_hash: credentialHash(code), owner_id: owner, client_id: request.clientId,
     redirect_uri: request.redirectUri, resource, challenge: request.challenge, read_sources: request.readSources,
+    start_training: request.startTraining,
   });
   if (error) throw new Error("Could not prepare connector sign-in.");
   return code;
@@ -160,19 +163,25 @@ export async function createAuthorizationCode(owner: string, request: { clientId
 export async function exchangeGrant(input: {
   grant: "authorization_code" | "refresh_token"; proof: string; client: string;
   resource: string; redirect: string | null; challenge: string | null; readSources: boolean | null;
+  startTraining: boolean | null;
 }) {
   const db = await serviceDatabase();
   const access = opaqueCredential();
   const refresh = opaqueCredential();
-  const { data, error } = await db.rpc("jumpserve_mcp_exchange_scoped", {
+  const { data, error } = await db.rpc("jumpserve_mcp_exchange_training", {
     p_grant: input.grant, p_proof_hash: credentialHash(input.proof), p_client: input.client,
     p_resource: input.resource, p_access: credentialHash(access), p_refresh: credentialHash(refresh),
     p_redirect: input.redirect, p_challenge: input.challenge, p_read_sources: input.readSources,
+    p_start_training: input.startTraining,
   });
   if (error) throw new Error("Could not verify connector sign-in.");
-  return data === "share" || data === "source"
-    ? { access_token: access, refresh_token: refresh, scope: data === "source" ? MCP_DOWNLOAD_SCOPE : MCP_SCOPE }
-    : null;
+  const scopes = {
+    share: MCP_SCOPE, source: MCP_DOWNLOAD_SCOPE,
+    share_training: `${MCP_SCOPE} ${MCP_TRAINING_SCOPE}`,
+    source_training: `${MCP_DOWNLOAD_SCOPE} ${MCP_TRAINING_SCOPE}`,
+  };
+  const scope = typeof data === "string" && Object.hasOwn(scopes, data) ? scopes[data as keyof typeof scopes] : undefined;
+  return scope ? { access_token: access, refresh_token: refresh, scope } : null;
 }
 
 export async function connectorActor(token: string, resource: string) {
@@ -186,6 +195,13 @@ export async function connectorMayDownloadSource(token: string, resource: string
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("jumpserve_mcp_can_read_sources", { p_access: credentialHash(token), p_resource: resource });
   if (error) throw new Error("Could not verify the connector’s PDF download permission.");
+  return data === true;
+}
+
+export async function connectorMayStartTraining(token: string, resource: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("jumpserve_mcp_can_start_training", { p_access: credentialHash(token), p_resource: resource });
+  if (error) throw new Error("Could not verify the connector’s batch start permission.");
   return data === true;
 }
 

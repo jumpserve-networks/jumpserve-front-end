@@ -1,5 +1,5 @@
 import {
-  cliClientScope, connectorResource, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, parseMcpScope, readBoundedBody,
+  cliClientScope, connectorResource, isOpaqueCredential, mcpConfig, MCP_SOURCE_SCOPE, MCP_TRAINING_SCOPE, parseMcpScope, readBoundedBody,
   registeredRedirect, verifierChallenge,
 } from "@/lib/jumpserve-mcp-oauth";
 import { exchangeGrant, resolveMcpClient } from "@/lib/jumpserve-mcp-store";
@@ -46,7 +46,8 @@ export async function POST(request: Request) {
     const tokens = await exchangeGrant({
       grant, proof, client, resource,
       redirect, challenge: verifier ? verifierChallenge(verifier) : null,
-      readSources: scope ? scope === MCP_DOWNLOAD_SCOPE : null,
+      readSources: scope ? scope.split(" ").includes(MCP_SOURCE_SCOPE) : null,
+      startTraining: scope ? scope.split(" ").includes(MCP_TRAINING_SCOPE) : null,
     });
     return tokens
       ? Response.json({ ...tokens, scope: cli ?? tokens.scope, token_type: "Bearer", expires_in: 3600 }, { headers })

@@ -52,6 +52,7 @@ export default async function AuthorizePage({ searchParams }: {
     <h1 className="text-2xl font-semibold">Connect {details.clientName} to JumpServe</h1>
     <p>{description}</p>
     {details.readSources ? <p>It can also download private research PDFs you uploaded to Step 1 when you give the client the assessment ID.</p> : null}
+    {details.startTraining ? <p>It can start synthetic training batches for the configured batch owner. Running a batch uses AWS workers.</p> : null}
     <form className="flex gap-3" action={authorize.bind(null, values)}>
       <Button type="submit" name="decision" value="allow">Connect</Button>
       <Button type="submit" name="decision" value="deny" variant="outline">Decline</Button>

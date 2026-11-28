@@ -4,8 +4,9 @@ import { getConfiguredSiteUrl } from "@/lib/site-url";
 
 export const MCP_SCOPE = "assessments:share";
 export const MCP_SOURCE_SCOPE = "assessments:read-source";
+export const MCP_TRAINING_SCOPE = "training-batches:start";
 export const MCP_DOWNLOAD_SCOPE = `${MCP_SCOPE} ${MCP_SOURCE_SCOPE}`;
-export const MCP_SCOPES = [MCP_SCOPE, MCP_SOURCE_SCOPE];
+export const MCP_SCOPES = [MCP_SCOPE, MCP_SOURCE_SCOPE, MCP_TRAINING_SCOPE];
 export const CLI_CLIENT_ID = "jumpserve-cli";
 export const CLI_SCOPE = "assessments:start";
 export const CLI_RESULTS_CLIENT_ID = "jumpserve-cli-results";
@@ -17,9 +18,11 @@ export function cliClientScope(client: string | null) {
 }
 
 export function parseMcpScope(value: unknown) {
-  if (value === MCP_SCOPE) return MCP_SCOPE;
-  if (value === MCP_DOWNLOAD_SCOPE || value === `${MCP_SOURCE_SCOPE} ${MCP_SCOPE}`) return MCP_DOWNLOAD_SCOPE;
-  return null;
+  if (typeof value !== "string") return null;
+  const requested = value.split(" ");
+  if (!requested.includes(MCP_SCOPE) || requested.some(scope => !MCP_SCOPES.includes(scope)) ||
+      new Set(requested).size !== requested.length) return null;
+  return MCP_SCOPES.filter(scope => requested.includes(scope)).join(" ");
 }
 export const MCP_AUTHORIZE_PATH = "/oauth/jumpserve/authorize";
 export const MCP_TOKEN_PATH = "/oauth/jumpserve/token";
@@ -118,7 +121,9 @@ export function parseAuthorizationRequest(query: URLSearchParams, resource: stri
       !challenge || !/^[A-Za-z0-9_-]{43}$/.test(challenge) || !state || state.length > 512 ||
       !scope ||
       ((cli || resourceIndicator !== null) && resourceIndicator !== resource)) return null;
-  return { clientId, clientName: client.name, redirectUri, challenge, state, readSources: scope === MCP_DOWNLOAD_SCOPE };
+  const scopes = scope.split(" ");
+  return { clientId, clientName: client.name, redirectUri, challenge, state,
+    readSources: scopes.includes(MCP_SOURCE_SCOPE), startTraining: scopes.includes(MCP_TRAINING_SCOPE) };
 }
 
 export function opaqueCredential() {

@@ -212,19 +212,21 @@ const fixture = createServer(async (req, res) => {
     if (req.method === 'POST') codes.set(input.code_hash, input);
     return send(200, null);
   }
-  if (path === 'rpc/jumpserve_mcp_exchange_scoped') {
+  if (path === 'rpc/jumpserve_mcp_exchange_training') {
     const refresh = input.p_grant === 'refresh_token';
     const previous = refresh && [...tokens].find(([, value]) => value.refresh_hash === input.p_proof_hash);
     const grant = refresh ? previous?.[1] : codes.get(input.p_proof_hash);
     if (!grant || grant.client_id !== input.p_client || grant.resource !== input.p_resource ||
         (!refresh && (grant.redirect_uri !== input.p_redirect || grant.challenge !== input.p_challenge)) ||
-        (input.p_read_sources === true && !grant.read_sources)) return send(200, null);
+        (input.p_read_sources === true && !grant.read_sources) ||
+        (input.p_start_training === true && !grant.start_training)) return send(200, null);
     if (refresh) tokens.delete(previous[0]);
     else codes.delete(input.p_proof_hash);
     const read_sources = grant.read_sources && input.p_read_sources !== false;
+    const start_training = grant.start_training && input.p_start_training !== false;
     tokens.set(input.p_access, { owner_id: grant.owner_id, client_id: input.p_client, resource: input.p_resource,
-      refresh_hash: input.p_refresh, read_sources });
-    return send(200, read_sources ? 'source' : 'share');
+      refresh_hash: input.p_refresh, read_sources, start_training });
+    return send(200, (read_sources ? 'source' : 'share') + (start_training ? '_training' : ''));
   }
   if (path === 'rpc/jumpserve_mcp_actor' || path === 'rpc/jumpserve_mcp_can_read_sources') {
     const session = tokens.get(input.p_access);
@@ -465,7 +467,9 @@ try {
   });
   await mkdir('.test-artifacts', { recursive: true });
   workspace = await mkdtemp(resolve('.test-artifacts/jumpserve-mcp-site-'));
-  const files = ['app', 'lib', 'public', 'skills', 'proxy.ts', 'next.config.ts', 'package.json', 'postcss.config.mjs', 'tsconfig.json'];
+  await mkdir(join(workspace, 'scripts/lib'), { recursive: true });
+  const files = ['app', 'lib', 'public', 'skills', 'proxy.ts', 'next.config.ts', 'package.json', 'postcss.config.mjs', 'tsconfig.json',
+    'scripts/lib/jumpserve-synthetic-activity-schema.json'];
   await Promise.all(files.map(file => cp(file, join(workspace, file), { recursive: true })));
   const next = resolve('node_modules/next/dist/bin/next');
   const options = {
@@ -496,6 +500,7 @@ try {
   const metadata = await metadataResponse.json();
   assert.equal(metadata.resource, resource);
   assert.deepEqual(metadata.authorization_servers, [origin]);
+  assert.ok(metadata.scopes_supported.includes('training-batches:start'));
   const authResponse = await fetch(metadata.authorization_servers[0] + '/.well-known/oauth-authorization-server');
   assert.equal(authResponse.status, 200, "Authorization server metadata");
   const auth = await authResponse.json();
