@@ -146,13 +146,13 @@ export async function readUploadedAssessmentStatus(owner: string, assessmentId: 
   return data?.status ?? null;
 }
 
-export async function queueUploadedAssessment(owner: string, assessmentId: string) {
+export async function queueUploadedAssessment(owner: string, assessmentId: string): Promise<UploadedAssessmentStatus | null> {
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("research_queue_uploaded_assessment", {
     p_owner: owner, p_assessment: assessmentId,
-  }).overrideTypes<UploadedAssessmentStatus, { merge: false }>();
+  });
   if (error) throw new Error("JumpServe could not queue the assessment.");
-  return data;
+  return data === "queued" || data === "running" || data === "completed" || data === "failed" ? data : null;
 }
 
 export async function failUploadedAssessment(assessmentId: string, lease: string) {

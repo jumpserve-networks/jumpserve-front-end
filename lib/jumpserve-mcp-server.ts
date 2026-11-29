@@ -9,6 +9,8 @@ import { COACH_REPORT_SCHEMA, prepareCoachReport } from "@/lib/jumpserve-coach";
 import { isSkillRole, SKILL_ROLES, type PublishedSkillInstructions, type SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { TRAINING_BATCH_PATH } from "@/lib/test-modules";
 import { DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingSetId, trainingSetLabels, type TrainingBatch, type TrainingSetId } from "@/lib/training-batch";
+import { isPaperSha256, localAssessmentSourcePage, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 
 export const DOWNLOAD_ASSESSMENT_PDF_TOOL = "download_assessment_pdf";
 export const SAVE_VERIFIER_RESULT_TOOL = "save_verifier_result";
@@ -16,6 +18,10 @@ const completionReply = "On success, send only the exact completion message belo
 const GET_SKILL_INSTRUCTIONS_TOOL = "get_skill_instructions";
 const GET_TRAINING_BATCH_TOOL = "get_training_batch";
 const START_TRAINING_BATCH_TOOL = "start_training_batch";
+const PREPARE_UPLOADED_ASSESSMENT_TOOL = "prepare_uploaded_assessment";
+const START_UPLOADED_ASSESSMENT_TOOL = "start_uploaded_assessment";
+const GET_UPLOADED_ASSESSMENT_TOOL = "get_uploaded_assessment";
+const assessmentIdSchema = { type: "string", format: "uuid" } as const;
 const completionMessage = `Your research paper assessment is finished!
 
 View the assessment online using the JumpServe app at the following URL:
@@ -41,6 +47,12 @@ export function isTrainingBatchStartRequest(body: unknown) {
   return request.success && request.data.params.name === START_TRAINING_BATCH_TOOL;
 }
 
+export function isUploadedAssessmentWriteRequest(body: unknown) {
+  const request = CallToolRequestSchema.safeParse(body);
+  return request.success && (request.data.params.name === PREPARE_UPLOADED_ASSESSMENT_TOOL ||
+    request.data.params.name === START_UPLOADED_ASSESSMENT_TOOL);
+}
+
 export async function serveJumpServeTools(request: Request, body: unknown, origin: string, tools: {
   getInstructions: (role: SkillRole, versionId?: string) => Promise<PublishedSkillInstructions | null>;
   download: (id: string) => Promise<Record<string, string | number> | null>;
@@ -51,6 +63,11 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   submit: (id: string) => Promise<string>;
   getTrainingBatch: (id: number) => Promise<TrainingBatch | null>;
   startTrainingBatch: (requestId: string, trainingSet: TrainingSetId) => Promise<number>;
+  uploadedAssessments?: {
+    prepare: (id: string, source: LocalAssessmentSource) => Promise<{ status: "stored" } | { status: "pending"; upload_url: string }>;
+    start: (id: string) => Promise<UploadedAssessmentStatus>;
+    get: (id: string) => Promise<UploadedAssessmentStatus | null>;
+  };
 }) {
   const server = new Server({ name: "JumpServe", version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -121,13 +138,56 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
         } },
         annotations: { title: "Start synthetic training batch", destructiveHint: false, idempotentHint: true },
       },
+      ...(tools.uploadedAssessments ? [
+        {
+          name: PREPARE_UPLOADED_ASSESSMENT_TOOL,
+          description: "Reserve a private upload for the configured synthetic EC2 smoke-test PDF after the training owner requests a test. Generate a UUID and reuse it for retries. Pass the file SHA-256 and exact byte count. If pending, PUT the original PDF bytes to the returned signed upload URL with Content-Type application/pdf and x-upsert false. Keep the URL out of messages. If stored, proceed to start_uploaded_assessment.",
+          inputSchema: { type: "object" as const, additionalProperties: false, required: ["assessment_id", "sha256", "byte_count"], properties: {
+            assessment_id: assessmentIdSchema, sha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            byte_count: { type: "integer", minimum: 1, maximum: PAPER_UPLOAD_MAX_BYTES },
+          } },
+          annotations: { title: "Prepare EC2 smoke-test PDF upload", destructiveHint: false, idempotentHint: true },
+        },
+        {
+          name: START_UPLOADED_ASSESSMENT_TOOL,
+          description: "Queue one Generator EC2 run for the verified synthetic smoke-test PDF in the configured training owner's account. Use the same assessment_id from prepare_uploaded_assessment. Call only for an owner-requested test. Retry with the same ID. Use get_uploaded_assessment to check progress.",
+          inputSchema: { type: "object" as const, additionalProperties: false, required: ["assessment_id"], properties: { assessment_id: assessmentIdSchema } },
+          annotations: { title: "Start EC2 smoke-test assessment", destructiveHint: false, idempotentHint: true },
+        },
+        {
+          name: GET_UPLOADED_ASSESSMENT_TOOL,
+          description: "Read the current status of an EC2 assessment of a paper uploaded to your account. A completed status confirms the Generator result was saved in JumpServe.",
+          inputSchema: { type: "object" as const, additionalProperties: false, required: ["assessment_id"], properties: { assessment_id: assessmentIdSchema } },
+          annotations: { title: "Read uploaded assessment progress", readOnlyHint: true },
+        },
+      ] : []),
     ],
   }));
   const assessmentUrl = (id: string) => new URL(researchAssessmentPath(id), origin).href;
   const trainingBatchUrl = (id: number) => new URL(`${TRAINING_BATCH_PATH}/${id}`, origin).href;
+  const uploadedAssessmentResult = (id: string, status: UploadedAssessmentStatus) =>
+    result({ assessment_id: id, status, ...(status === "completed" ? { assessment_url: assessmentUrl(id) }
+      : { progress_url: new URL(localAssessmentSourcePage(id), origin).href }) });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments;
     try {
+      if (tools.uploadedAssessments && args && isResearchId(args.assessment_id)) {
+        const id = args.assessment_id;
+        if (params.name === PREPARE_UPLOADED_ASSESSMENT_TOOL && Object.keys(args).length === 3 &&
+            isPaperSha256(args.sha256) && typeof args.byte_count === "number" && Number.isSafeInteger(args.byte_count) &&
+            args.byte_count > 0 && args.byte_count <= PAPER_UPLOAD_MAX_BYTES) {
+          const ticket = await tools.uploadedAssessments.prepare(id, { sha256: args.sha256, byte_count: args.byte_count });
+          return result({ assessment_id: id, ...ticket });
+        }
+        if (params.name === START_UPLOADED_ASSESSMENT_TOOL && Object.keys(args).length === 1) {
+          return uploadedAssessmentResult(id, await tools.uploadedAssessments.start(id));
+        }
+        if (params.name === GET_UPLOADED_ASSESSMENT_TOOL && Object.keys(args).length === 1) {
+          const status = await tools.uploadedAssessments.get(id);
+          if (!status) throw new Error("This uploaded assessment was not found in your account.");
+          return uploadedAssessmentResult(id, status);
+        }
+      }
       if (params.name === GET_TRAINING_BATCH_TOOL && args && Object.keys(args).length === 1 && isTrainingBatchId(args.batch_id)) {
         const batch = await tools.getTrainingBatch(args.batch_id);
         if (!batch) throw new Error("This training batch was not found.");
