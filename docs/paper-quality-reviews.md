@@ -73,8 +73,8 @@ during a migration-first rollout; already-frozen legacy requests/responses retai
 their format and reconcile without replacement inference. The server checks migration
 availability before reserving another call. Original extraction, plan and command rows remain unchanged.
 Approved repairs are effective overlays, not rewrites. Requests, provider IDs,
-raw responses, findings, checks and repaired candidates are versioned. Shared
-`/prompts` entries contain generic templates; source text, findings, assessment
+raw responses, findings, checks and repaired candidates are versioned. The
+prompt catalogue contains generic templates. Source text, findings, assessment
 identities, source hashes and provider file IDs stay in private call history.
 
 The owner screens for Steps 2–4 provide a chronological review and repair history

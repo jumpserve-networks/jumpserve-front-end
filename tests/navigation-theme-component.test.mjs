@@ -18,7 +18,7 @@ const {SiteHeader} = await import('../app/components/site-header.tsx');
 const {JumpServeLogo} = await import('../app/components/jumpserve-logo.tsx');
 const {ModuleNavigation, MobileModuleNavigation} = await import('../app/components/module-navigation.tsx');
 const {ThemeSelector} = await import('../app/components/theme-selector.tsx');
-const {TEST_MODULES} = await import('../lib/test-modules.ts');
+const {PLATFORM_UPDATES_PATH, TEST_MODULES} = await import('../lib/test-modules.ts');
 const theme = await import('../lib/theme-preference.ts');
 hook.deregister();
 const h = React.createElement;
@@ -74,18 +74,21 @@ test('module navigation preserves canonical sections and highlights overview det
     const nav = screen.getByRole('navigation', {name: (testModule?.name ?? 'JumpServe') + ' navigation'});
     const links = within(nav).getAllByRole('link');
     assert.equal(links[0].textContent, 'Overview'); assert.equal(links[0].getAttribute('aria-current'), 'page');
-    assert.deepEqual(links.map(link => link.getAttribute('href')), [testModule?.href ?? '/', ...(testModule?.sections ?? []).map(section => section.href), '/prompts', '/platform-updates']);
+    assert.deepEqual(links.map(link => link.getAttribute('href')), [testModule?.href ?? '/', ...(testModule?.sections ?? []).map(section => section.href)]);
+    assert.equal(within(nav).queryAllByRole('link', {name: 'Platform Updates'}).length, testModule?.id === 'research-verification' ? 1 : 0);
     fireEvent.click(links.at(-1)); assert.equal(navigations, 1);
     if (testModule?.id === 'research-verification' || !testModule) assert.equal(screen.queryByText('Test module'), null);
     else assert.ok(screen.getByText('Test module'));
     cleanup();
   }
-  const testModule = TEST_MODULES.find(entry => entry.id === 'congestion-control-emulated');
-  for (const pathname of ['/congestion-control-emulated/parent-run/42', '/platform-updates/original-update', '/prompts', '/prompts/original-version']) {
-    render(h(ModuleNavigation, {testModule, pathname}));
+  for (const [moduleId, pathname, target] of [
+    ['congestion-control-emulated', '/congestion-control-emulated/parent-run/42', '/congestion-control-emulated/test-lookup'],
+    ['research-verification', PLATFORM_UPDATES_PATH + '/skills/generator/published-version', PLATFORM_UPDATES_PATH],
+  ]) {
+    render(h(ModuleNavigation, {testModule: TEST_MODULES.find(entry => entry.id === moduleId), pathname}));
     const current = screen.getAllByRole('link').filter(link => link.getAttribute('aria-current') === 'page');
     assert.equal(current.length, 1);
-    assert.equal(current[0].getAttribute('href'), pathname.startsWith('/platform') ? '/platform-updates' : pathname.startsWith('/prompts') ? '/prompts' : '/congestion-control-emulated/test-lookup');
+    assert.equal(current[0].getAttribute('href'), target);
     cleanup();
   }
 });
@@ -98,8 +101,9 @@ test('mobile navigation opens accessibly and closes after navigation or a deskto
     await click(trigger);
     let dialog = screen.getByRole('dialog', {name: testModule?.name ?? 'JumpServe'});
     assert.match(dialog.textContent, testModule ? /Navigate between this module/ : /Navigate JumpServe/);
-    assert.deepEqual(within(dialog).getAllByRole('link').slice(-2).map(link=>link.textContent),['Prompts','Platform Updates']);
-    await click(within(dialog).getByRole('link', {name: 'Prompts'}));
+    assert.equal(within(dialog).queryAllByRole('link', {name: 'Platform Updates'}).length, testModule ? 1 : 0);
+    assert.equal(within(dialog).queryByRole('link', {name: 'Prompts'}), null);
+    await click(within(dialog).getByRole('link', {name: testModule ? 'Platform Updates' : 'Overview'}));
     await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
     await click(trigger); dialog = screen.getByRole('dialog');
     const desktop = media.get('(min-width: 1024px)');

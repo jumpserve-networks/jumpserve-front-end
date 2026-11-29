@@ -44,6 +44,7 @@ test('redirect configuration puts personal catalogue aliases before broad namesp
     assert.equal(redirects[exact].destination, '/research-verification/assessments?mine=1');
   }
   assert.ok(redirects.some(value => value.source === '/experiment-queue/:path*' && value.destination === '/research-verification/experiment-queue/:path*'));
+  assert.ok(redirects.some(value => value.source === '/platform-updates/:path*' && value.destination === '/research-verification/platform-updates/:path*'));
   assert.ok(redirects.some(value => value.source === '/benchmarks/:path*' && value.destination === '/congestion-control-emulated/benchmarks/:path*'));
   assert.ok(redirects.some(value => value.source === '/modules/congestion-control-real-world/:path*' && value.destination === '/congestion-control-real-world/:path*'));
 });

@@ -68,6 +68,7 @@ const bundle = {
 async function verifyAssessmentWizard(page, url) {
   await page.goto(url);
   await page.getByRole('heading', { name: bundle.paper.title }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Assessment steps' }).getByRole('listitem').count(), 5);
   await page.getByRole('heading', { name: 'Paper Breakdown', exact: true }).waitFor();
   const data = page.getByRole('region', { name: '3. Data', exact: true });
   await data.getByText('Count events on the loopback fixture.').waitFor();
@@ -297,24 +298,9 @@ const fixture = createServer(async (req, res) => {
     return send(200, coachReports.get(key));
   }
   if (path === 'research_skill_verifier_results') {
-    assert.equal(url.searchParams.get('order'), 'created_at.desc,id.desc');
-    assert.equal(url.searchParams.get('limit'), '6');
-    assert.match(url.searchParams.get('select'), /generator:research_skill_generator_results!inner\(.*assessment:research_skill_submissions!inner\(id\)\)/);
-    assert.doesNotMatch(url.searchParams.get('select'), /answer_key_sha256|assessment_sha256/);
-    const assessment = previews.get(url.searchParams.get('generator.assessment.id')?.slice(3));
-    if (!assessment || url.searchParams.get('generator.assessment.owner_id') !== 'eq.' + assessment.owner_id) return send(200, []);
-    return send(200, [...verifierResults.values()].filter(row => row.generator.assessment.id === assessment.id)
-      .map(row => {
-        const projected = { ...row };
-        delete projected.assessment_sha256;
-        return projected;
-      }));
+    assert.fail('Assessment pages must not fetch Verifier scorecards.');
   }
   if (path === 'research_skill_submissions') {
-    if (url.searchParams.get('select') === 'id' && url.searchParams.get('study_id')?.startsWith('eq.')) {
-      const record = previews.get(url.searchParams.get('study_id').slice(3));
-      return send(200, record?.study_id && url.searchParams.get('owner_id') === 'eq.' + record.owner_id ? [{ id: record.id }] : []);
-    }
     if (url.searchParams.get('select') === 'id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors') {
       assert.equal(url.searchParams.get('completed_at'), 'not.is.null');
       assert.equal(url.searchParams.get('study_id'), 'is.null');
@@ -545,58 +531,8 @@ try {
   await context.route('**/*', route => ['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
   const page = await context.newPage();
   await page.goto(origin + '/research-verification/new-assessment');
-  await page.evaluate(() => {
-    let copied = '';
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async text => { copied = text; },
-        readText: async () => copied,
-      },
-    });
-  });
-  const viewport = page.viewportSize();
-  await page.setViewportSize({ width: 390, height: 720 });
-  const pluginSetups = [
-    ['Claude', 'Claude Code', 'claude plugin install jumpserve --marketplace jumpserve-networks/jumpserve-plugins', '/mcp'],
-    ['Codex', 'Codex', 'codex plugin marketplace add jumpserve-networks/jumpserve-plugins && codex plugin add jumpserve@jumpserve', 'codex mcp login jumpserve'],
-  ];
-  assert.equal(await page.getByRole('dialog').count(), 0);
-  for (const [buttonClient, clientName, command, login] of pluginSetups) {
-    const buttonLabel = `Add Plugin to ${buttonClient}`;
-    const trigger = page.getByRole('button', { name: buttonLabel, exact: true });
-    await trigger.press('Enter');
-    const dialog = page.getByRole('dialog', { name: `Set up JumpServe in ${clientName}`, exact: true });
-    await dialog.waitFor();
-    const label = `${clientName} install command`;
-    assert.equal(await dialog.getByLabel(label, { exact: true }).textContent(), command);
-    await dialog.getByText(login, { exact: true }).waitFor();
-    assert.equal(await dialog.getByRole('link', { name: 'View the public marketplace and install instructions' }).getAttribute('href'),
-      'https://github.com/jumpserve-networks/jumpserve-plugins');
-    assert.equal(await dialog.getByRole('link', { name: 'Manage JumpServe connections' }).getAttribute('href'), origin + '/oauth/jumpserve/connections');
-    assert.ok(await dialog.evaluate(element => {
-      const { left, right } = element.getBoundingClientRect();
-      return left >= 0 && right <= window.innerWidth;
-    }));
-    const copy = dialog.getByRole('button', { name: `Copy ${label}` });
-    await copy.click();
-    await dialog.getByText('Copied.', { exact: true }).waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
-    if (buttonClient === 'Codex') {
-      await page.evaluate(() => {
-        navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
-      });
-      await copy.press('Enter');
-      await dialog.getByText('Copy failed. Select the text and copy it manually.').waitFor();
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-    } else {
-      await page.keyboard.press('Escape');
-    }
-    await dialog.waitFor({ state: 'hidden' });
-    await page.waitForFunction(label => document.activeElement?.textContent === label, buttonLabel);
-  }
-  await page.setViewportSize(viewport);
-  console.log('PASS plugin setup modals show the client-specific commands, report clipboard errors and restore keyboard focus');
+  await page.getByRole('heading', { name: 'Upload the research paper' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Add Plugin to (Claude|Codex)/ }).count(), 0);
 
   await context.addCookies([cookie(owner)]);
   const verifier = 'v'.repeat(43);
@@ -647,16 +583,14 @@ try {
   const preview = await save(fixtureId, linkedBundle);
   const { preview_id, review_url } = preview.structuredContent;
   assert.equal(preview_id, fixtureId);
-  const verifierUrl = review_url + '?step=verifier-results';
-  await page.goto(review_url);
-  await page.getByRole('button', { name: 'Step 6: Run the Verifier' }).click();
-  await page.waitForURL(review_url + '?step=verifier');
-  const verifierPrompt = page.getByLabel('Verifier prompt', { exact: true });
-  assert.match(await verifierPrompt.textContent(), /jumpserve-assessment-verifier/);
-  assert.ok((await verifierPrompt.textContent()).includes(fixtureId));
-  await page.getByRole('link', { name: 'Step 7 · Verifier Results' }).click();
-  await page.waitForURL(verifierUrl);
-  await page.getByText('No Verifier scorecards have been saved for this assessment.').waitFor();
+  const resultsUrl = review_url + '?step=results';
+  const retiredVerifierUrl = review_url + '?step=verifier-results&verifier_before=previous-review';
+  for (const url of [review_url + '?step=verifier', retiredVerifierUrl]) {
+    await page.goto(url);
+    await page.waitForURL(resultsUrl);
+    await page.getByRole('heading', { name: 'Experiment Results', exact: true }).waitFor();
+    assert.equal(await page.getByRole('navigation', { name: 'Assessment steps' }).getByRole('listitem').count(), 5);
+  }
   const revision = { ...linkedBundle, summary: 'Another private Generator version of this source.' };
   const assessmentJson = JSON.stringify(revision, null, 2) + '\n';
   const grade = { version: 'jumpserve-verifier-scorecard-v1', paper_id: 'fixture', paper_sha256: revision.paper.sha256,
@@ -693,15 +627,6 @@ try {
   assert.match((await client.callTool({ ...coachSave, arguments: { report: mismatch } })).content[0].text, /matching development/);
   assert.equal(coachReports.size, existingCoachReports + 1);
   console.log('PASS private Coach report save, exact-source validation and idempotent MCP retry');
-  await page.getByRole('link', { name: 'Refresh results' }).click();
-  await page.getByText('2 / 2 applicable points', { exact: true }).waitFor();
-  await page.getByText(savedReview.verification_id, { exact: true }).waitFor();
-  await page.getByText('Claim findings (1)', { exact: true }).click();
-  await page.getByText(grade.claims[0].finding, { exact: true }).waitFor();
-  await page.getByText('data/counts.csv', { exact: true }).waitFor();
-  await page.getByText('Scoring rubric (1)', { exact: true }).click();
-  await page.getByText(grade.rubric[0].reason, { exact: true }).waitFor();
-  assert.doesNotMatch(await page.content(), new RegExp(grade.answer_key_sha256));
   console.log('PASS exact assessment binding and private Generator and Verifier save retries through MCP');
   const publicUrl = origin + '/research-verification/assessment/' + preview_id;
   assert.equal(review_url, publicUrl);
@@ -718,7 +643,9 @@ try {
   const otherReviewHtml = await otherReview.text();
   assert.ok(otherReviewHtml.includes(bundle.paper.title));
   assert.match(otherReviewHtml, /<meta name="robots" content="noindex, nofollow"\s*\/?\s*>/);
-  const otherVerifierHtml = await (await otherContext.request.get(verifierUrl)).text();
+  const otherVerifierResponse = await otherContext.request.get(retiredVerifierUrl);
+  assert.equal(otherVerifierResponse.url(), resultsUrl);
+  const otherVerifierHtml = await otherVerifierResponse.text();
   assert.ok(otherVerifierHtml.includes(bundle.paper.title));
   assert.ok(!otherVerifierHtml.includes(grade.claims[0].finding));
   const oldLink = await context.request.get(oldReview + '?step=results', { maxRedirects: 0 });
@@ -746,18 +673,17 @@ try {
   const publicPage = await viewer.newPage();
   await verifyAssessmentWizard(publicPage, publicUrl);
   assert.deepEqual(previews.get(preview_id).bundle, linkedBundle);
-  const ownedPublicReview = await page.goto(verifierUrl);
-  assert.match(ownedPublicReview.headers()['cache-control'], /\bno-store\b/);
-  await page.getByText('2 / 2 applicable points', { exact: true }).waitFor();
-  for (const visitor of [viewer, otherContext]) {
-    const response = await visitor.request.get(verifierUrl);
+  for (const visitor of [context, viewer, otherContext]) {
+    const response = await visitor.request.get(retiredVerifierUrl);
+    assert.equal(response.url(), resultsUrl);
     const html = await response.text();
     assert.ok(html.includes(bundle.paper.title));
     assert.ok(!html.includes(grade.claims[0].finding));
     assert.ok(!html.includes(grade.rubric[0].reason));
+    assert.ok(!html.includes(grade.answer_key_sha256));
   }
   await otherContext.close();
-  console.log('PASS Verifier prompt, empty and saved scorecards, and owner-only results on shared assessments');
+  console.log('PASS retired Verifier step links open Experiment Results for private and shared assessments');
   console.log('PASS private and public Steps 2–5, hidden sharing controls, approved MCP submission and measurement display');
 
   const retryBundle = { ...linkedBundle, summary: 'Verify a recoverable sharing failure.' };
@@ -799,8 +725,14 @@ try {
       writeText: async text => { copied = text; }, readText: async () => copied,
     } });
   });
-  await page.getByRole('button', { name: 'Copy assessment prompt' }).click();
+  const copyPrompt = page.getByRole('button', { name: 'Copy assessment prompt' });
+  await copyPrompt.click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await prompt.textContent());
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+  });
+  await copyPrompt.press('Enter');
+  await page.getByText('Copy failed. Select the text and copy it manually.', { exact: true }).waitFor();
   await page.reload();
   await prompt.waitFor();
   const downloaded = await context.request.get(sourceDownload);
@@ -921,7 +853,7 @@ try {
   await nonOwnerPage.goto(autoAttached.review_url + '?step=results');
   await nonOwnerPage.getByText(sourceBundle.summary, { exact: true }).waitFor();
   assert.equal(await nonOwnerPage.getByRole('link', { name: 'Download source PDF', exact: true }).count(), 0);
-  assert.equal(await nonOwnerPage.getByRole('link', { name: /Verifier Results/ }).count(), 0);
+  assert.equal(await nonOwnerPage.getByRole('navigation', { name: 'Assessment steps' }).getByRole('listitem').count(), 5);
   await nonOwner.close();
   const signedOutDetail = await viewer.request.get(autoAttached.review_url + '?step=results');
   assert.ok(!(await signedOutDetail.text()).includes(sourceBundle.summary));
@@ -949,7 +881,7 @@ try {
   previews.get(assessmentId).deleted = true;
   assert.equal((await viewer.request.get(publicPaper)).status(), 404);
   assert.equal((await context.request.get(publicPaper)).status(), 404);
-  console.log('PASS signed-in viewers can open completed assessments while owner-only PDF and Verifier access remain protected');
+  console.log('PASS signed-in viewers can open completed assessments while unpublished PDF downloads remain owner-only');
   console.log('PASS one assessment ID and one PDF upload across Step 1, private saving and public sharing');
 } finally {
   await client?.close();

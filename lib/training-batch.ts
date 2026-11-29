@@ -17,6 +17,10 @@ export function parseTrainingBatchId(value: string) {
   return isTrainingBatchId(id) && String(id) === value ? id : null;
 }
 
+export function parseTrainingBatchPage(value: string) {
+  return /^[1-9][0-9]{0,7}$/.test(value) ? Number(value) : null;
+}
+
 export const trainingBatchSteps = ["generator", "verifier"] as const;
 export type TrainingBatchStep = (typeof trainingBatchSteps)[number];
 export const trainingBatchStepLabels: Record<TrainingBatchStep, string> = {
@@ -87,6 +91,16 @@ export type TrainingBatch = Omit<TrainingBatchSnapshot, "status" | "updatedAt"> 
   requestedAt: string | null;
   updatedAt: string | null;
   stale: boolean;
+};
+
+export type TrainingBatchHistoryPage = {
+  hasMore: boolean;
+  batches: (Pick<TrainingBatch, "id" | "trainingSet" | "status"> & {
+    recordedAt: string | null;
+    passed: number;
+    total: number;
+    papers: Pick<TrainingBatchPaper, "id" | "fileName" | "status">[];
+  })[];
 };
 
 export const trainingBatchStatusLabels: Record<TrainingBatch["status"], string> = {

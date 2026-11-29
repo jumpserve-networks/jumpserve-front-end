@@ -20,11 +20,10 @@ The migration backfills retained requests, including failed/cancelled terminal
 assessments, from their original request events. It does not update old intake
 rows, provider identities, events, spending limits, model-call counts or outcomes.
 
-The authenticated `/prompts` catalog includes these versions under **Paper
-assessment**, with **Recorded** status. Detail pages show exact instructions,
-the input template, model parameters and output schema. Recorded usage is distinct
-from agent prompt publication or evaluation approval. Existing agent prompt
-drafts, publications and active pointers continue to use their existing tables.
+The authenticated backend catalog includes these versions under **Paper
+assessment**, with **Recorded** status. Version records include the exact
+instructions, input template, model parameters and output schema. Agent prompt
+drafts, publications and active pointers use their own tables.
 
 The index reads only template metadata; content is loaded one version at a time.
 No catalog route reads private intake requests, usage links, account fields,
@@ -44,14 +43,13 @@ python3 test/check_paper_prompt_catalog_database.py
 This runs original migrations and checks real backfill, concurrent deduplication,
 version changes, transaction rollback, immutability, privileges and the actual
 catalog projection. It uses synthetic source text and makes no model calls.
-Frontend tests cover filtering, authenticated pages and recorded-status handling;
-backend tests cover bounded catalog reads and anonymous denial.
+Backend tests cover bounded catalog reads and anonymous denial.
 
 ## Release
 
 These changes are local until an explicit release is requested. Apply
 `jumpserve-infra/database/202611110003_paper_prompt_catalog.sql` after the original
-Next.js intake migration, then deploy the backend catalog and frontend. The
+Next.js intake migration, then deploy the backend catalog. The
 trigger covers both web and operator admissions without an application-side
 registration race. Do not remove recorded versions or usage links during a
 rollback.

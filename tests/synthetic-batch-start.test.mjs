@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
 } });
 const { POST } = await import('../app/(modules)/research-verification/api/synthetic-batch/start/route.ts');
 const { GET } = await import('../app/(modules)/research-verification/api/synthetic-batch/[id]/route.ts');
+const { GET: HISTORY } = await import('../app/(modules)/research-verification/api/synthetic-batch/route.ts');
 const { GET: ACTIVITY } = await import('../app/(modules)/research-verification/api/synthetic-batch/[id]/activity/route.ts');
 const { POST: STOP } = await import('../app/(modules)/research-verification/api/synthetic-batch/[id]/stop/route.ts');
 const { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, listTrainingBatches, requestSyntheticBatchStart } = await import('../lib/synthetic-batch-server.ts');
@@ -266,6 +267,68 @@ test('history follows storage pages and includes requests from previous starters
   assert.equal(history.hasMore, false);
   assert.doesNotMatch(JSON.stringify(history), /ownerId|previous-owner/);
   assert.equal(client.mock.calls.filter(call => call.arguments[0] instanceof ListObjectsV2Command).length, 2);
+});
+
+test('the history endpoint requires sign-in and returns the requested shared page without private fields', async t => {
+  const ids = Array.from({ length: 22 }, (_, index) => index + 1);
+  const key = id => `requests/${id}.json`;
+  const { records, client } = mockStorage(t, { first: { Contents: ids.map(id => ({ Key: key(id) })) } });
+  for (const id of ids) records.set(key(id), { ownerId, requestedAt: '2026-11-02T00:00:00Z', dispatch: 'requested' });
+  const history = query => HISTORY(new Request(`${origin}/research-verification/api/synthetic-batch${query}`));
+  globalThis.__syntheticBatchUser = null;
+  assert.equal((await history('?page=2')).status, 401);
+  globalThis.__syntheticBatchUser = { id: assessmentId };
+  for (const query of ['?page=0', '?page=01', '?page=100000000', '?page=1&page=2']) {
+    assert.equal((await history(query)).status, 400);
+  }
+  assert.equal(client.mock.callCount(), 0);
+
+  const response = await history('?page=2');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  const page = await response.json();
+  assert.deepEqual(page.batches.map(batch => batch.id), [2, 1]);
+  assert.equal(page.hasMore, false);
+  assert.doesNotMatch(JSON.stringify(page), /ownerId|assessmentId/);
+});
+
+test('local history can use a named AWS profile added after the process cached its AWS files', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'jumpserve-training-profile-'));
+  const environment = {
+    NODE_ENV: 'development',
+    JUMPSERVE_TRAINING_BATCH_AWS_PROFILE: 'history',
+    AWS_CONFIG_FILE: join(directory, 'config'),
+    AWS_SHARED_CREDENTIALS_FILE: join(directory, 'credentials'),
+    AWS_EC2_METADATA_DISABLED: 'true',
+  };
+  const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  Object.assign(process.env, environment);
+  const profile = (name, key) => `[profile ${name}]\naws_access_key_id = ${key}\naws_secret_access_key = fixture\n`;
+  await writeFile(environment.AWS_CONFIG_FILE, profile('bootstrap', 'bootstrap-fixture'));
+  await writeFile(environment.AWS_SHARED_CREDENTIALS_FILE, '');
+  const bootstrap = new S3Client({ region: 'us-east-1', profile: 'bootstrap' });
+  assert.equal((await bootstrap.config.credentials()).accessKeyId, 'bootstrap-fixture');
+  await appendFile(environment.AWS_CONFIG_FILE, profile('history', 'history-fixture'));
+
+  const resolve = registerHooks({ resolve(specifier, context, next) {
+    return specifier === 'server-only' ? { shortCircuit: true, url: 'data:text/javascript,export {}' } : next(specifier, context);
+  } });
+  t.after(() => resolve.deregister());
+  const { listTrainingBatches: listLocalCloudHistory } = await import('../lib/synthetic-batch-server.ts?local-profile-refresh');
+  const storage = t.mock.method(S3Client.prototype, 'send', async function (command) {
+    assert.ok(command instanceof ListObjectsV2Command);
+    assert.equal((await this.config.credentials()).accessKeyId, 'history-fixture');
+    return {};
+  });
+  assert.deepEqual(await listLocalCloudHistory({ kind: 's3', bucket }, 1), { batches: [], hasMore: false });
+  assert.equal(storage.mock.callCount(), 1);
 });
 
 test('local development opens CLI journals and returns only safe progress fields', async t => {
