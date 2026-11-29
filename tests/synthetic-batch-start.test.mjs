@@ -163,19 +163,23 @@ test('the authenticated owner can request only the fixed SSM document on the con
   const streamedEmptyPost = request({ body: new Uint8Array(0) });
   assert.ok(streamedEmptyPost.body);
   const ids = [];
-  for (const emptyPost of [request(), streamedEmptyPost]) {
-    const result = await POST(emptyPost);
+  const setTwoPost = request({ body: JSON.stringify({ trainingSet: 'training-set-2' }) });
+  for (const [post, trainingSet] of [[request(), 'training-set-1'], [streamedEmptyPost, 'training-set-1'], [setTwoPost, 'training-set-2']]) {
+    const result = await POST(post);
     assert.equal(result.status, 202);
     assert.equal(result.headers.get('cache-control'), 'private, no-store');
     const { batchId: id } = await result.json();
+    assert.equal(records.get(`requests/${id}.json`).trainingSet, trainingSet);
     ids.push(id);
     const progress = await status(id);
     assert.equal(progress.status, 200);
     assert.equal(progress.headers.get('cache-control'), 'private, no-store');
-    assert.equal((await progress.json()).status, 'requested');
+    const state = await progress.json();
+    assert.equal(state.status, 'requested');
+    assert.equal(state.trainingSet, trainingSet);
   }
-  assert.deepEqual(ids, [1, 2]);
-  assert.equal(send.mock.callCount(), 2);
+  assert.deepEqual(ids, [1, 2, 3]);
+  assert.equal(send.mock.callCount(), 3);
 });
 
 test('concurrent starts reserve distinct integer IDs and preserve each request', async t => {
@@ -190,7 +194,7 @@ test('concurrent starts reserve distinct integer IDs and preserve each request',
   assert.equal(send.mock.callCount(), 3);
 });
 
-test('MCP start retries keep the same ID through concurrent calls and a lost dispatch receipt', async t => {
+test('MCP start retries pin both the ID and training set through a lost dispatch receipt', async t => {
   const { records } = mockStorage(t);
   let reachable = false;
   const dispatch = t.mock.method(SSMClient.prototype, 'send', async command => {
@@ -199,7 +203,7 @@ test('MCP start retries keep the same ID through concurrent calls and a lost dis
     return { Command: { CommandId: 'accepted' } };
   });
   const configuration = getSyntheticBatchConfiguration();
-  const start = () => requestSyntheticBatchStart(configuration, assessmentId);
+  const start = () => requestSyntheticBatchStart({ ...configuration, trainingSet: 'training-set-2' }, assessmentId);
   const [id, retry] = await Promise.all([start(), start()]);
   assert.equal(retry, id);
   assert.equal((await (await status(id)).json()).status, 'unconfirmed');
@@ -207,8 +211,10 @@ test('MCP start retries keep the same ID through concurrent calls and a lost dis
   reachable = true;
   assert.equal(await start(), id);
   assert.equal(records.get(`requests/${id}.json`).dispatch, 'accepted');
+  assert.equal(records.get(`requests/${id}.json`).trainingSet, 'training-set-2');
   const commandCount = dispatch.mock.callCount();
   assert.equal(await start(), id);
+  await assert.rejects(requestSyntheticBatchStart(configuration, assessmentId), /different training set/);
   assert.equal(dispatch.mock.callCount(), commandCount);
   assert.equal([...records.keys()].filter(key => /^requests\/\d+\.json$/.test(key)).length, 1);
 });
@@ -221,10 +227,15 @@ test('unauthenticated, other-account, cross-origin, parameterized and disabled s
   assert.equal((await status()).status, 401);
   globalThis.__syntheticBatchUser = { id: 'not-the-owner' };
   assert.equal((await POST(request())).status, 403);
+  assert.equal((await POST(request({ body: '{"trainingSet":"training-set-2"}' }))).status, 403);
   globalThis.__syntheticBatchUser = { id: ownerId };
   assert.equal((await POST(request({ requestOrigin: 'https://cross-origin.example' }))).status, 403);
   assert.equal((await POST(request({ query: '?target=i-other' }))).status, 400);
   assert.equal((await POST(request({ body: '{"command":"alternate-command"}' }))).status, 400);
+  for (const body of ['{', 'null', '[]', '{}', '{"trainingSet":2}', '{"trainingSet":"../../other"}',
+    '{"trainingSet":"training-set-2","command":"AWS-RunShellScript"}', ' '.repeat(257)]) {
+    assert.equal((await POST(request({ body }))).status, 400);
+  }
   for (const invalid of ['invalid', '01', '0', '1e3', '2147483648', assessmentId]) assert.equal((await status(invalid)).status, 404);
   delete process.env.JUMPSERVE_SYNTHETIC_BATCH_INSTANCE_ID;
   assert.equal((await POST(request())).status, 404);
@@ -242,9 +253,10 @@ test('history follows storage pages and includes requests from previous starters
     next: { Contents: [{ Key: requestKey(batchId), LastModified: newer }, { Key: 'requests/invalid.json' }] },
   });
   records.set(requestKey(previousBatch), { ownerId: 'previous-owner', requestedAt: older.toISOString(), dispatch: 'requested' });
-  records.set(requestKey(batchId), { ownerId, requestedAt: newer.toISOString(), dispatch: 'requested' });
+  records.set(requestKey(batchId), { ownerId, requestedAt: newer.toISOString(), dispatch: 'requested', trainingSet: 'training-set-2' });
   const history = await listTrainingBatches({ kind: 's3', bucket }, 1);
   assert.deepEqual(history.batches.map(batch => batch.id), [batchId, previousBatch]);
+  assert.deepEqual(history.batches.map(batch => batch.trainingSet), ['training-set-2', 'training-set-1']);
   assert.equal(history.hasMore, false);
   assert.doesNotMatch(JSON.stringify(history), /ownerId|previous-owner/);
   assert.equal(client.mock.calls.filter(call => call.arguments[0] instanceof ListObjectsV2Command).length, 2);
@@ -266,7 +278,7 @@ test('local development opens CLI journals and returns only safe progress fields
   await writeFile(join(fixture, 'batch.json'), JSON.stringify({
     status: 'stopped', started_at: startedAt, finished_at: '2026-11-02T00:00:05Z',
     stop: { phase: 'verifying', reason: '/private/reason' },
-    runtime: { skill_snapshot: '/private/path' },
+    runtime: { skill_snapshot: '/private/path', training_set: 'training-set-2' },
     cases: [
       { paper_id: 'paper-1', pdf: '/private/paper.pdf', status: 'stopped',
         score: { earned: 9, rubric_maximum: 10 },
@@ -287,13 +299,14 @@ test('local development opens CLI journals and returns only safe progress fields
   const source = getTrainingBatchHistorySource();
   assert.deepEqual(source, { kind: 'local', directory });
   const history = await listTrainingBatches(source, 1);
-  assert.deepEqual(history.batches, [{ id: 1, recordedAt: startedAt, status: 'stopped', total: 2, passed: 0, papers: [
+  assert.deepEqual(history.batches, [{ id: 1, trainingSet: 'training-set-2', recordedAt: startedAt, status: 'stopped', total: 2, passed: 0, papers: [
     { id: 'paper-1', fileName: 'paper.pdf', status: 'stopped' },
     { id: 'paper-2', fileName: 'pending.pdf', status: 'pending' },
   ] }]);
   const response = await status(1);
   assert.equal(response.status, 200);
   const detail = await response.json();
+  assert.equal(detail.trainingSet, 'training-set-2');
   assert.equal(detail.requestedAt, null);
   assert.equal(detail.startedAt, startedAt);
   assert.deepEqual(detail.papers[0], { id: 'paper-1', fileName: 'paper.pdf', status: 'stopped', assessmentId,
@@ -310,10 +323,12 @@ test('local development opens CLI journals and returns only safe progress fields
 test('an uncertain dispatch keeps the same progress URL and can reconcile a later coordinator update', async t => {
   const { records } = mockStorage(t);
   const send = t.mock.method(SSMClient.prototype, 'send', async () => ({}));
-  const result = await POST(request());
+  const result = await POST(request({ body: '{"trainingSet":"training-set-2"}' }));
   assert.equal(result.status, 202);
   const { batchId: id } = await result.json();
-  assert.equal((await (await status(id)).json()).status, 'unconfirmed');
+  const pending = await (await status(id)).json();
+  assert.equal(pending.status, 'unconfirmed');
+  assert.equal(pending.trainingSet, 'training-set-2');
 
   const timestamp = new Date().toISOString();
   records.set(`progress/${id}.json`, {
@@ -328,6 +343,9 @@ test('an uncertain dispatch keeps the same progress URL and can reconcile a late
   const progress = await status(id);
   const state = await progress.json();
   assert.equal(state.status, 'stopped');
+  assert.equal(state.trainingSet, 'training-set-1'); // Progress from an older coordinator reports Set 1 papers.
+  records.get(`progress/${id}.json`).trainingSet = 'training-set-2';
+  assert.equal((await (await status(id)).json()).trainingSet, 'training-set-2');
   assert.equal(state.stopPhase, 'verifying');
   assert.deepEqual(state.papers[0].score, { earned: 9, maximum: 10 });
   assert.deepEqual(state.papers[0].steps, {

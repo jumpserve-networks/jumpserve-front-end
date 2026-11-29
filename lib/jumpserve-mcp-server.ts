@@ -8,7 +8,7 @@ import { researchAssessmentPath } from "@/lib/research-pathways";
 import { COACH_REPORT_SCHEMA, prepareCoachReport } from "@/lib/jumpserve-coach";
 import { isSkillRole, SKILL_ROLES, type PublishedSkillInstructions, type SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { TRAINING_BATCH_PATH } from "@/lib/test-modules";
-import { isTrainingBatchId, type TrainingBatch } from "@/lib/training-batch";
+import { DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingSetId, trainingSetLabels, type TrainingBatch, type TrainingSetId } from "@/lib/training-batch";
 
 export const DOWNLOAD_ASSESSMENT_PDF_TOOL = "download_assessment_pdf";
 export const SAVE_VERIFIER_RESULT_TOOL = "save_verifier_result";
@@ -50,7 +50,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   saveCoach: (data: ReturnType<typeof prepareCoachReport>) => Promise<string>;
   submit: (id: string) => Promise<string>;
   getTrainingBatch: (id: number) => Promise<TrainingBatch | null>;
-  startTrainingBatch: (requestId: string) => Promise<number>;
+  startTrainingBatch: (requestId: string, trainingSet: TrainingSetId) => Promise<number>;
 }) {
   const server = new Server({ name: "JumpServe", version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -106,7 +106,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
       },
       {
         name: GET_TRAINING_BATCH_TOOL,
-        description: "Read a synthetic training batch by its integer ID. Returns its status, pinned skill versions, per-paper scores, assessment IDs, and Generator and Verifier progress and timing.",
+        description: "Read a synthetic training batch by its integer ID. Returns its training set, status, pinned skill versions, per-paper scores, assessment IDs, and Generator and Verifier progress and timing.",
         inputSchema: { type: "object", additionalProperties: false, required: ["batch_id"], properties: {
           batch_id: { type: "integer", minimum: 1, maximum: 2147483647 },
         } },
@@ -114,9 +114,10 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
       },
       {
         name: START_TRAINING_BATCH_TOOL,
-        description: "Start a synthetic training batch on AWS after the owner requests it. Generate a UUID once for this start and reuse it on any retry. Returns the numeric batch ID and its JumpServe link. Use get_training_batch with that ID to check progress.",
+        description: "Start a synthetic training batch on AWS after the owner requests it. Select a training set or omit it for Training Set 1. Generate a UUID once for this start and reuse the UUID and set on any retry. Use get_training_batch with the returned numeric ID to check progress.",
         inputSchema: { type: "object", additionalProperties: false, required: ["request_id"], properties: {
           request_id: { type: "string", format: "uuid" },
+          training_set: { type: "string", enum: Object.keys(trainingSetLabels), default: DEFAULT_TRAINING_SET },
         } },
         annotations: { title: "Start synthetic training batch", destructiveHint: false, idempotentHint: true },
       },
@@ -132,9 +133,12 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
         if (!batch) throw new Error("This training batch was not found.");
         return result({ ...batch, batch_url: trainingBatchUrl(batch.id) });
       }
-      if (params.name === START_TRAINING_BATCH_TOOL && args && Object.keys(args).length === 1 && isResearchId(args.request_id)) {
-        const id = await tools.startTrainingBatch(args.request_id);
-        return result({ batch_id: id, batch_url: trainingBatchUrl(id) });
+      if (params.name === START_TRAINING_BATCH_TOOL && args && isResearchId(args.request_id) &&
+          Object.keys(args).every(key => key === "request_id" || key === "training_set") &&
+          (args.training_set === undefined || isTrainingSetId(args.training_set))) {
+        const trainingSet = args.training_set ?? DEFAULT_TRAINING_SET;
+        const id = await tools.startTrainingBatch(args.request_id, trainingSet);
+        return result({ batch_id: id, batch_url: trainingBatchUrl(id), training_set: trainingSet });
       }
       if (params.name === GET_SKILL_INSTRUCTIONS_TOOL && args && isSkillRole(args.role) &&
           Object.keys(args).every(key => key === "role" || key === "version_id") &&

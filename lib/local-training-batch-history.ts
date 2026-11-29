@@ -3,13 +3,14 @@ import { constants } from "node:fs";
 import { open, readFile, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isResearchId } from "@/lib/research-experiment-queue";
-import { isTrainingBatchId, projectTrainingBatchSteps, type TrainingBatch, type TrainingBatchPaper } from "@/lib/training-batch";
+import { DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingSetId, projectTrainingBatchSteps, type TrainingBatch, type TrainingBatchPaper } from "@/lib/training-batch";
 
 type Journal = {
   status: "running" | "passed" | "completed" | "stopped" | "interrupted";
   started_at: string;
   finished_at?: string;
   stop?: { phase: TrainingBatch["stopPhase"] };
+  runtime?: { training_set?: unknown };
   guidance?: Partial<Record<"generator" | "verifier", { version_number?: number }>>;
   cases: {
     paper_id: string;
@@ -52,8 +53,10 @@ async function loadJournal({ id, file }: { id: number; file: string }): Promise<
             typeof paper.pdf !== "string" ||
             !["pending", "generating", "verifying", "passed", "completed", "generation_error", "verification_error",
               "stopped", "interrupted"].includes(paper.status))) return null;
+      const trainingSet = journal.runtime?.training_set;
       return {
-        id, requestedAt: null, startedAt: journal.started_at, finishedAt: journal.finished_at ?? null,
+        id, trainingSet: isTrainingSetId(trainingSet) ? trainingSet : DEFAULT_TRAINING_SET,
+        requestedAt: null, startedAt: journal.started_at, finishedAt: journal.finished_at ?? null,
         status: journal.status, stopPhase: journal.stop?.phase ?? null,
         updatedAt: stat.mtime.toISOString(), stale: false,
         versions: {

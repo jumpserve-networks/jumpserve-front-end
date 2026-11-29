@@ -14,6 +14,7 @@ import {
   trainingBatchStatusLabels,
   trainingBatchStepLabels,
   trainingBatchSteps,
+  trainingSetLabels,
   type TrainingBatch,
   type TrainingBatchPaper,
   type TrainingBatchStep,
@@ -215,6 +216,7 @@ export function TrainingBatchProgress({ id, initial }: { id: number; initial?: T
         {batch.stale ? <p role="alert" className="text-sm">The last progress report is over a minute old.</p> : null}
         {batch.stopPhase ? <p className="text-sm">Stopped during {stopLabels[batch.stopPhase].toLowerCase()}.</p> : null}
         <dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+          <div><dt className="text-muted-foreground">Training set</dt><dd>{trainingSetLabels[batch.trainingSet]}</dd></div>
           {batch.requestedAt ? <div><dt className="text-muted-foreground">Requested</dt><dd><LocalDateTime value={batch.requestedAt} /></dd></div> : null}
           {batch.startedAt ? <div><dt className="text-muted-foreground">Started</dt><dd><LocalDateTime value={batch.startedAt} /></dd></div> : null}
           {batch.finishedAt ? <div><dt className="text-muted-foreground">Finished</dt><dd><LocalDateTime value={batch.finishedAt} /></dd></div> : null}

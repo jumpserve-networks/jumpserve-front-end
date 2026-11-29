@@ -4,7 +4,10 @@ import { SendCommandCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { listLocalTrainingBatches, readLocalTrainingBatch } from "@/lib/local-training-batch-history";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { projectTrainingBatchActivity } from "@/lib/training-batch-activity";
-import { isTrainingBatchId, isTrainingBatchStoppable, parseTrainingBatchId, projectTrainingBatchSteps, type TrainingBatch, type TrainingBatchSnapshot } from "@/lib/training-batch";
+import {
+  DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingBatchStoppable, isTrainingSetId, parseTrainingBatchId,
+  projectTrainingBatchSteps, type TrainingBatch, type TrainingBatchSnapshot, type TrainingSetId,
+} from "@/lib/training-batch";
 
 const ssm = new SSMClient({ region: "us-east-1", maxAttempts: 1 });
 const localProfile = process.env.NODE_ENV === "development"
@@ -13,9 +16,15 @@ const localProfile = process.env.NODE_ENV === "development"
 const s3 = new S3Client({ region: "us-east-1", profile: localProfile });
 
 type BatchConfiguration = { ownerId: string; instanceId: string; bucket: string };
-type BatchRequest = { ownerId: string; requestedAt: string; dispatch: "requested" | "unconfirmed" | "accepted" };
-type ReservedBatch = { id: number; requestedAt: string };
+type BatchRequest = { ownerId: string; requestedAt: string; dispatch: "requested" | "unconfirmed" | "accepted"; trainingSet?: TrainingSetId };
+type ReservedBatch = { id: number; requestedAt: string; trainingSet?: TrainingSetId };
 type BatchHistorySource = { kind: "s3"; bucket: string } | { kind: "local"; directory: string };
+
+export class TrainingSetSelectionConflict extends Error {
+  constructor() {
+    super("This request ID belongs to a different training set. Use a new request ID to start another batch.");
+  }
+}
 
 function getTrainingBatchBucket() {
   const bucket = process.env.JUMPSERVE_TRAINING_BATCH_BUCKET?.trim();
@@ -75,13 +84,13 @@ function putRecord(bucket: string, key: string, value: unknown, condition?: { If
   }), { abortSignal: AbortSignal.timeout(5_000) });
 }
 
-async function reserveBatchRequest(bucket: string, ownerId: string, requestId?: string): Promise<ReservedBatch> {
-  if (requestId === undefined) return { id: await reserveBatchId(bucket), requestedAt: new Date().toISOString() };
+async function reserveBatchRequest(bucket: string, ownerId: string, trainingSet: TrainingSetId, requestId?: string): Promise<ReservedBatch> {
+  if (requestId === undefined) return { id: await reserveBatchId(bucket), requestedAt: new Date().toISOString(), trainingSet };
   if (!isResearchId(requestId)) throw new Error("Invalid training batch request ID.");
   const key = `${requestPrefix}idempotency/${ownerId}/${requestId.toLowerCase()}.json`;
   const current = await getRecord<ReservedBatch>(bucket, key);
   if (current) return current.value;
-  const reservation = { id: await reserveBatchId(bucket), requestedAt: new Date().toISOString() };
+  const reservation = { id: await reserveBatchId(bucket), requestedAt: new Date().toISOString(), trainingSet };
   try {
     await putRecord(bucket, key, reservation, { IfNoneMatch: "*" });
     return reservation;
@@ -93,12 +102,14 @@ async function reserveBatchRequest(bucket: string, ownerId: string, requestId?: 
   }
 }
 
-export async function requestSyntheticBatchStart(configuration: BatchConfiguration, requestId?: string) {
-  const { bucket, ownerId, instanceId } = configuration;
-  const { id, requestedAt } = await reserveBatchRequest(bucket, ownerId, requestId);
+export async function requestSyntheticBatchStart(configuration: BatchConfiguration & { trainingSet?: TrainingSetId }, requestId?: string) {
+  const { bucket, ownerId, instanceId, trainingSet = DEFAULT_TRAINING_SET } = configuration;
+  const reservation = await reserveBatchRequest(bucket, ownerId, trainingSet, requestId);
+  const { id, requestedAt } = reservation;
+  if ((reservation.trainingSet ?? DEFAULT_TRAINING_SET) !== trainingSet) throw new TrainingSetSelectionConflict();
   if (!isTrainingBatchId(id) || !Number.isFinite(Date.parse(requestedAt))) throw new Error("Invalid training batch reservation.");
   const key = requestKey(id);
-  const request = { ownerId, requestedAt, dispatch: "requested" } as const;
+  const request = { ownerId, requestedAt, dispatch: "requested", trainingSet } as const;
   let etag;
   try {
     etag = (await putRecord(bucket, key, request, { IfNoneMatch: "*" })).ETag;
@@ -106,6 +117,7 @@ export async function requestSyntheticBatchStart(configuration: BatchConfigurati
     if (requestId === undefined || !isWriteConflict(error)) throw error;
     const existing = await getRecord<BatchRequest>(bucket, key);
     if (!existing || existing.value.ownerId !== ownerId || existing.value.requestedAt !== requestedAt) throw error;
+    if ((existing.value.trainingSet ?? DEFAULT_TRAINING_SET) !== trainingSet) throw new TrainingSetSelectionConflict();
     if (existing.value.dispatch === "accepted" || await getRecord<TrainingBatchSnapshot>(bucket, `progress/${id}.json`)) return id;
     etag = existing.etag;
   }
@@ -164,8 +176,9 @@ export async function readTrainingBatch(source: BatchHistorySource, id: number, 
   const snapshot = progressObject?.value;
   if (!request) return null;
   const { requestedAt } = request;
+  const requestedSet = isTrainingSetId(request.trainingSet) ? request.trainingSet : DEFAULT_TRAINING_SET;
   if (!snapshot) return {
-    id, requestedAt, updatedAt: null, startedAt: null, finishedAt: null, stopPhase: null,
+    id, trainingSet: requestedSet, requestedAt, updatedAt: null, startedAt: null, finishedAt: null, stopPhase: null,
     status: request.dispatch === "unconfirmed" || Date.now() - Date.parse(requestedAt) > 120_000 ? "unconfirmed" : "requested",
     stale: false, versions: { generator: null, verifier: null }, papers: [],
   };
@@ -173,8 +186,11 @@ export async function readTrainingBatch(source: BatchHistorySource, id: number, 
   const canViewAssessmentLinks = viewerId !== undefined && request.ownerId === viewerId;
   const canStop = canViewAssessmentLinks && isTrainingBatchStoppable(status) &&
     getSyntheticBatchConfiguration()?.ownerId === viewerId;
+  // Legacy coordinators only run Set 1 and first report papers without a set ID.
+  const trainingSet = isTrainingSetId(snapshot.trainingSet) ? snapshot.trainingSet
+    : papers.length ? DEFAULT_TRAINING_SET : requestedSet;
   return {
-    id, requestedAt, status, updatedAt, startedAt, finishedAt, stopPhase,
+    id, trainingSet, requestedAt, status, updatedAt, startedAt, finishedAt, stopPhase,
     ...(snapshot.activityAvailable === true ? { activityAvailable: true } : {}),
     ...(canViewAssessmentLinks ? { canViewAssessmentLinks: true } : {}),
     ...(canStop ? { canStop: true } : {}),
@@ -233,7 +249,7 @@ export async function listTrainingBatches(source: BatchHistorySource, page: numb
   return {
     hasMore: count > start + size,
     batches: batches.filter(batch => batch !== null).map(batch => ({
-      id: batch.id, recordedAt: batch.requestedAt ?? batch.startedAt, status: batch.status,
+      id: batch.id, trainingSet: batch.trainingSet, recordedAt: batch.requestedAt ?? batch.startedAt, status: batch.status,
       passed: batch.papers.filter(paper => paper.status === "passed").length,
       total: batch.papers.length,
       papers: batch.papers.map(({ id, fileName, status }) => ({ id, fileName, status })),
