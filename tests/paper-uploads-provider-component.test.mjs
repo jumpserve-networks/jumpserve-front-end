@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {afterEach,beforeEach,test} from 'node:test';
 import {registerHooks} from 'node:module';
 import React from 'react';
-import {act,cleanup,fireEvent,render,screen} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 globalThis.__uploadReact=React;
 class Manager{
  constructor(ownerId,request,upload){this.ownerId=ownerId;this.request=request;this.upload=upload;this.state={uploads:[],activity:[],notices:[],error:'',persistenceError:''};this.listeners=new Set();this.storageKey='synthetic-owner-key';this.calls=[];globalThis.__uploadManager=this;}
@@ -22,14 +22,18 @@ globalThis.__uploadWorkManagerClass=WorkManager;
 
 const replacements={
  'next/link':"export default function Link({prefetch,...props}){return globalThis.__uploadReact.createElement('a',props);}",
+ 'next/navigation':'export const useRouter=()=>globalThis.__uploadRouter;',
  '@/app/components/user-preferences':'export const useUserPreferences=()=>globalThis.__uploadPreferences;',
  '@/lib/paper-upload-manager':'export const PaperUploadManager=globalThis.__uploadManagerClass;',
  '@/lib/paper-work-manager':'export const PaperWorkManager=globalThis.__uploadWorkManagerClass;',
  '@/lib/paper-intake-client':'export const paperIntakeRequest=(...args)=>globalThis.__uploadRequest(...args);',
  '@/lib/supabase/client':'export const createClient=()=>globalThis.__uploadClient;',
+ '@/lib/browser-auth':'export async function requireAccessToken(message,owner){if(owner!==globalThis.__uploadPreferences?.userId)throw Error(message);return "test-access-token";}',
 };
 const hooks=registerHooks({resolve(specifier,context,next){return replacements[specifier]?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(replacements[specifier])}:next(specifier,context);}});
-const {PaperUploadsProvider,usePaperUploads}=await import('../app/components/research-workflow/paper-uploads-provider.tsx');hooks.deregister();
+const {PaperUploadsProvider,usePaperUploads}=await import('../app/components/research-workflow/paper-uploads-provider.tsx');
+const {LocalAssessmentUpload,UploadedAssessmentProgress}=await import('../app/components/research-workflow/local-assessment-upload.tsx');
+hooks.deregister();
 let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
@@ -66,4 +70,70 @@ test('empty activity counts remain recorded zero and unknown progress keeps its 
 });
 test('unavailable local storage still starts the owner-bound provider and anonymous requests omit an owner identity',async t=>{
  const original=Object.getOwnPropertyDescriptor(window,'localStorage');Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new Error('Browser storage disabled');}});t.after(()=>Object.defineProperty(window,'localStorage',original));globalThis.__uploadPreferences=null;show();assert.deepEqual(manager().calls.find(call=>call[0]==='start'),['start',undefined]);await manager().request('/public-projection');assert.equal(requests.at(-1)[2],undefined);
+});
+
+test('a confirmed hosted upload opens the shared status box and updates across navigation', async t => {
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', {type:'application/pdf'});
+ const OriginalFormData = globalThis.FormData;
+ globalThis.FormData = class { get(name) { assert.equal(name, 'paper'); return file; } };
+ t.after(() => { globalThis.FormData = OriginalFormData; });
+ const destinations = [];
+ globalThis.__uploadRouter = { replace: path => destinations.push(path), refresh() {} };
+ let assessmentId;
+ let acceptStart;
+ const startResponse = new Promise(resolve => { acceptStart = resolve; });
+ let currentStatus;
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+   if (options.method === 'POST') {
+     const {action, assessment_id} = JSON.parse(options.body);
+     if (action === 'reserve') {
+       assessmentId = assessment_id;
+       return Response.json({status:'stored'});
+     }
+     assert.equal(assessment_id, assessmentId);
+     return action === 'verify' ? Response.json({status:'ready'}) : startResponse;
+   }
+   const url = new URL(path, window.location.origin);
+   assert.equal(url.searchParams.get('action'), 'status');
+   assert.equal(url.searchParams.get('assessment_id'), assessmentId);
+   assert.equal(options.cache, 'no-store');
+   return currentStatus ? Response.json({status:currentStatus}) : Response.json({}, {status:503});
+ });
+ let poll;
+ const schedule = window.setTimeout.bind(window);
+ t.mock.method(window, 'setTimeout', (fn, delay, ...args) => {
+   if (delay !== 5000) return schedule(fn, delay, ...args);
+   poll = fn;
+   return 1;
+ });
+ const page = content => React.createElement(PaperUploadsProvider, {}, content);
+ const view = render(page(React.createElement(LocalAssessmentUpload, {ownerId, hosted:true})));
+ const form = screen.getByRole('button',{name:'Upload and start assessment'}).closest('form');
+ await act(async () => fireEvent.submit(form));
+ await screen.findByText('Queuing assessment…');
+ assert.equal(screen.queryByText('Assessment queued'), null);
+ await act(async () => acceptStart(Response.json({status:'queued'},{status:202})));
+ const notice = screen.getByRole('complementary',{name:'Paper notifications'});
+ assert.ok(notice.classList.contains('fixed') && notice.classList.contains('bottom-4') && notice.classList.contains('right-4'));
+ assert.ok(screen.getByRole('heading',{name:'Assessment queued'}));
+ assert.ok(screen.getByText('sample.pdf'));
+ assert.equal(destinations[0], '/research-verification/new-assessment?assessment='+assessmentId);
+
+ view.rerender(page(React.createElement(UploadedAssessmentProgress, {assessmentId, ownerId, status:'queued'})));
+ await act(async () => poll());
+ assert.ok(screen.getByText('Status is temporarily unavailable. Retrying…'));
+ currentStatus = 'running';
+ await act(async () => poll());
+ assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
+ currentStatus = 'completed';
+ await act(async () => poll());
+ const result = '/research-verification/assessment/'+assessmentId;
+ await waitFor(() => assert.equal(destinations.at(-1), result));
+ view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
+ assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
+ assert.equal(screen.getByRole('link',{name:'View assessment',exact:true}).getAttribute('href'), result);
+ await click('Dismiss assessment status for sample.pdf');
+ assert.equal(screen.queryByRole('heading',{name:'Assessment complete'}), null);
 });

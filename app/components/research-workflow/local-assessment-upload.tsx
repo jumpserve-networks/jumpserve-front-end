@@ -6,10 +6,11 @@ import { useEffect, useRef, useState, useTransition, type FormEvent } from "reac
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
+import { useUploadedAssessments } from "./paper-uploads-provider";
 
 async function requestSource(action: "reserve" | "verify" | "start", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string) {
   const response = await fetch(LOCAL_ASSESSMENT_SOURCE_API, {
@@ -24,6 +25,7 @@ async function requestSource(action: "reserve" | "verify" | "start", assessmentI
 
 export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: string; hosted?: boolean }) {
   const router = useRouter();
+  const { track } = useUploadedAssessments();
   const [pendingNavigation, startNavigation] = useTransition();
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
@@ -70,6 +72,7 @@ export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: st
         setProgress("Queuing assessment…");
         setResume(resumePath);
         const result = await requestSource("start", assessmentId, metadata, token);
+        if (isUploadedAssessmentStatus(result.status)) track({ assessmentId, ownerId, status: result.status, fileName: file.name });
         if (result.status === "completed") destination = researchAssessmentPath(assessmentId);
       }
       startNavigation(() => router.replace(destination, { scroll: false }));
@@ -103,10 +106,20 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   unavailable: boolean;
 }) {
   const router = useRouter();
+  const { runs, track } = useUploadedAssessments();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
-  const active = status === "queued" || status === "running";
-  const refresh = active || unavailable;
+  const notice = runs.find(run => run.assessmentId === assessmentId && run.ownerId === ownerId);
+  const currentStatus = notice?.status ?? status;
+  const refresh = unavailable && !notice;
+
+  useEffect(() => {
+    if (status) track({ assessmentId, ownerId, status });
+  }, [assessmentId, ownerId, status, track]);
+
+  useEffect(() => {
+    if (currentStatus === "completed") router.replace(researchAssessmentPath(assessmentId));
+  }, [assessmentId, currentStatus, router]);
 
   useEffect(() => {
     if (!refresh) return;
@@ -123,7 +136,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     try {
       const token = await requireAccessToken("Sign in with Google to start the assessment.", ownerId);
       const result = await requestSource("start", assessmentId, source, token);
-      if (result.status === "completed") router.replace(researchAssessmentPath(assessmentId));
+      if (isUploadedAssessmentStatus(result.status)) track({ assessmentId, ownerId, status: result.status });
       else router.refresh();
     } catch (error) {
       setError(error instanceof Error ? error.message : "JumpServe could not start the assessment. Try again.");
@@ -132,12 +145,14 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     }
   }
 
-  if (status === "failed") return <p role="alert" className="text-sm text-destructive">
+  if (currentStatus === "failed") return <p role="alert" className="text-sm text-destructive">
     The assessment could not be completed. Upload the paper again to start a new run.
   </p>;
-  if (unavailable) return <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p>;
-  if (active) return <p role="status" className="text-sm text-muted-foreground">
-    {status === "queued" ? "Queued for an EC2 worker." : "Generator running on EC2."} You can close this page and return later.
+  if (refresh || (notice?.dismissed && notice.unavailable)) return <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p>;
+  if (currentStatus === "completed") return null;
+  if (currentStatus === "queued" || currentStatus === "running") return <p role="status" className="text-sm text-muted-foreground">
+    {!notice || notice.dismissed ? currentStatus === "queued" ? "Queued for an EC2 worker. " : "Generator running on EC2. " : null}
+    You can close this page and return later.
   </p>;
   return source ? <div className="space-y-2">
     <Button onClick={start} disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>

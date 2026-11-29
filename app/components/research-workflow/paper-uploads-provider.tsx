@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CheckCircle2, CircleAlert, LoaderCircle, X } from "lucide-react";
 import { Button, buttonVariants } from "@/app/components/ui/button";
 import { useUserPreferences } from "@/app/components/user-preferences";
@@ -14,8 +14,87 @@ import { cn } from "@/lib/utils";
 import { PaperWorkManager } from "@/lib/paper-work-manager";
 import { paperWorkStatus, advancePaperReviews } from "@/lib/paper-work-client";
 import { PaperWorkScope, PaperWorkNotices } from "./paper-work-provider";
+import { requireAccessToken } from "@/lib/browser-auth";
+import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 
 const Context = createContext<PaperUploadManager | null>(null);
+type UploadedRun = {
+  assessmentId: string;
+  ownerId: string;
+  status: UploadedAssessmentStatus;
+  fileName?: string;
+  dismissed?: boolean;
+  unavailable?: boolean;
+};
+const UploadedRuns = createContext<{ runs: UploadedRun[]; track: (run: UploadedRun) => void } | null>(null);
+
+function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
+  assessmentId: string;
+  ownerId: string;
+  onStatus: (assessmentId: string, ownerId: string, status: UploadedAssessmentStatus | null) => void;
+}) {
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function refresh() {
+      if (!document.hidden) {
+        try {
+          const token = await requireAccessToken("Sign in to check your assessment.", ownerId);
+          signal.throwIfAborted();
+          const query = new URLSearchParams({ action: "status", assessment_id: assessmentId });
+          const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          });
+          const { status } = await response.json();
+          if (!response.ok || !isUploadedAssessmentStatus(status)) throw new Error("Assessment status is unavailable.");
+          if (signal.aborted) return;
+          onStatus(assessmentId, ownerId, status);
+          if (status === "completed" || status === "failed") return;
+        } catch {
+          if (!signal.aborted) onStatus(assessmentId, ownerId, null);
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(refresh, 5000);
+    }
+    timer = window.setTimeout(refresh, 5000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [assessmentId, ownerId, onStatus]);
+  return null;
+}
+
+const uploadedStatus = {
+  queued: ["Assessment queued", "Waiting for an EC2 worker."],
+  running: ["Assessment running", "The Generator is assessing your paper on EC2."],
+  completed: ["Assessment complete", "Your results are saved in JumpServe."],
+  failed: ["Assessment failed", "Open the assessment details to upload the paper again."],
+} as const;
+
+function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedRun; onDismiss: () => void }) {
+  const [title, description] = uploadedStatus[run.status];
+  const pending = run.status === "queued" || run.status === "running";
+  const completed = run.status === "completed";
+  const Icon = run.unavailable ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
+  return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
+    <div className="flex items-start justify-between gap-3">
+      <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+        <Icon aria-hidden="true" className={cn("size-4 shrink-0 text-primary", pending && !run.unavailable && "animate-spin")} />
+        {title}
+      </h2>
+      <Button variant="ghost" size="icon-sm" className="-mt-1 shrink-0" aria-label={`Dismiss assessment status${run.fileName ? ` for ${run.fileName}` : ""}`} onClick={onDismiss}>
+        <X aria-hidden="true" />
+      </Button>
+    </div>
+    {run.fileName ? <p className="break-all text-sm font-medium">{run.fileName}</p> : null}
+    <p className="text-sm text-muted-foreground">{run.unavailable ? "Status is temporarily unavailable. Retrying…" : description}</p>
+    <Link prefetch={false} href={completed ? researchAssessmentPath(run.assessmentId) : localAssessmentSourcePage(run.assessmentId)}
+      onClick={completed ? onDismiss : undefined} className={buttonVariants({ size: "sm" })}>
+      {completed ? "View assessment" : pending ? "View progress" : "View details"}
+    </Link>
+  </article>;
+}
 
 function AssessmentNotice({ activity, stale, onDismiss }: { activity: AssessmentActivity; stale: boolean; onDismiss: () => void }) {
   const pending = activity.phase !== "finished" && activity.status !== "unavailable" && !stale;
@@ -34,6 +113,26 @@ function AssessmentNotice({ activity, stale, onDismiss }: { activity: Assessment
 
 export function PaperUploadsProvider({ children }: { children: ReactNode }) {
   const ownerId = useUserPreferences()?.userId ?? null;
+  const [previousOwner, setPreviousOwner] = useState(ownerId);
+  const [tracked, setTracked] = useState<UploadedRun[]>([]);
+  if (previousOwner !== ownerId) {
+    setPreviousOwner(ownerId);
+    setTracked(previous => previous.filter(run => run.ownerId === ownerId));
+  }
+  const track = useCallback((run: UploadedRun) => {
+    setTracked(previous => previous.some(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId)
+      ? previous : [run, ...previous]);
+  }, []);
+  const setRunStatus = useCallback((assessmentId: string, ownerId: string, status: UploadedAssessmentStatus | null) => {
+    setTracked(previous => {
+      const run = previous.find(item => item.assessmentId === assessmentId && item.ownerId === ownerId);
+      const unavailable = status === null;
+      if (!run || (run.status === (status ?? run.status) && Boolean(run.unavailable) === unavailable)) return previous;
+      return previous.map(item => item === run ? { ...run, status: status ?? run.status, unavailable } : item);
+    });
+  }, []);
+  const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track }), [ownerId, track, tracked]);
+  const visibleRuns = uploaded.runs.filter(run => !run.dismissed);
   const manager = useMemo(() => new PaperUploadManager(ownerId,
     (path, options) => paperIntakeRequest(path, options, ownerId ?? undefined),
     async (ticket, file) => {
@@ -58,9 +157,15 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
     };
   }, [manager, work]);
   const statusError = state.error && (state.uploads.some(u => u.phase === "preparing") || state.activity.length > 0);
-  return <PaperWorkScope manager={work}><Context.Provider value={manager}>
+  return <PaperWorkScope manager={work}><Context.Provider value={manager}><UploadedRuns.Provider value={uploaded}>
     {children}
-    {state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
+    {uploaded.runs.filter(run => run.status === "queued" || run.status === "running").map(run =>
+      <MonitorUploadedAssessment key={run.assessmentId} assessmentId={run.assessmentId} ownerId={run.ownerId} onStatus={setRunStatus} />)}
+    {visibleRuns.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
+      {visibleRuns.map(run => <UploadedAssessmentNotice key={run.assessmentId} run={run} onDismiss={() => {
+        setTracked(previous => previous.map(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId
+          ? { ...item, dismissed: true } : item));
+      }} />)}
       <PaperWorkNotices />
       {state.activity.map(activity => <AssessmentNotice key={`${activity.id}:${activity.phase}`} activity={activity} stale={Boolean(state.error || activity.statusError)} onDismiss={() => manager.dismissActivity(activity.id, activity.phase)} />)}
       {state.notices.map(notice => {
@@ -75,7 +180,13 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       {statusError ? <div role="alert" className="content-panel space-y-2 rounded-xl border bg-card p-4 text-sm text-card-foreground"><p>Paper notifications are temporarily unavailable. Saved preparation work is retained.</p><Button size="sm" variant="outline" onClick={() => void manager.refresh()}>Retry status</Button></div> : null}
       {state.persistenceError ? <p className="content-panel rounded-lg border bg-card p-3 text-sm text-card-foreground">{state.persistenceError}</p> : null}
     </aside> : null}
-  </Context.Provider></PaperWorkScope>;
+  </UploadedRuns.Provider></Context.Provider></PaperWorkScope>;
+}
+
+export function useUploadedAssessments() {
+  const uploaded = useContext(UploadedRuns);
+  if (!uploaded) throw new Error("Assessment status requires the app's shared upload provider.");
+  return uploaded;
 }
 
 export function usePaperUploads() {
