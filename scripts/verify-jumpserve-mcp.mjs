@@ -322,13 +322,13 @@ const fixture = createServer(async (req, res) => {
       const rows = [...previews.values()].filter(row => !row.study_id && row.completed_at && (!owner || owner === 'eq.' + row.owner_id));
       return send(200, rows.map(row => ({ id: row.id, completed_at: row.completed_at, owner_id: row.owner_id,
         title: row.bundle.paper.title, authors: row.bundle.paper.authors })));
+    }
+    const record = previews.get(url.searchParams.get('id')?.slice(3));
     if (url.searchParams.get('select') === 'bundle,owner_id') {
       assert.equal(url.searchParams.get('completed_at'), 'not.is.null');
       assert.equal(url.searchParams.get('study_id'), 'is.null');
       return send(200, record?.completed_at && !record.study_id ? [{ bundle: record.bundle, owner_id: record.owner_id }] : []);
     }
-    }
-    const record = previews.get(url.searchParams.get('id')?.slice(3));
     if (!record || url.searchParams.get('owner_id') !== 'eq.' + record.owner_id) return send(200, []);
     if (url.searchParams.get('select') === 'pdf_verified_at') return send(200, [{ pdf_verified_at: record.pdf_verified_at }]);
     return send(200, record.completed_at || record.study_id ? [record] : []);
@@ -882,16 +882,19 @@ try {
   assert.equal(uploadTickets, ticketsAfterStepOne);
   assert.ok(previews.get(autoAttached.preview_id).pdf_verified_at);
   previews.get(assessmentId).expires_at = new Date(Date.now() - 60_000).toISOString();
-  assert.equal((await viewer.request.get(myPrivate + '?scope=all')).status(), 401);
-  assert.equal((await catalogueRequest(other, '?scope=all&scope=mine')).status(), 400);
   const myPrivate = origin + '/research-verification/api/private-assessments';
   const catalogueRequest = (actor, query = '') => context.request.get(myPrivate + query, { headers: { Authorization: `Bearer ${token(actor)}` } });
   assert.equal((await viewer.request.get(myPrivate)).status(), 401);
+  assert.equal((await viewer.request.get(myPrivate + '?scope=all')).status(), 401);
+  assert.equal((await catalogueRequest(other, '?scope=all&scope=mine')).status(), 400);
   const mine = await catalogueRequest(owner);
   assert.equal(mine.status(), 200);
   assert.equal(mine.headers()['cache-control'], 'private, no-store');
   const mineRows = (await mine.json()).papers;
   assert.ok(mineRows.some(paper => paper.id === assessmentId));
+  assert.ok(!mineRows.some(paper => paper.id === unuploadedId));
+  for (const paper of mineRows) assert.deepEqual(Object.keys(paper).sort(), ['authors', 'created_at', 'id', 'initiated_by', 'title', 'workflow_status']);
+  assert.deepEqual((await (await catalogueRequest(other)).json()).papers, []);
   const signedInCatalog = await catalogueRequest(other, '?scope=all');
   assert.equal(signedInCatalog.status(), 200);
   assert.equal(signedInCatalog.headers()['cache-control'], 'private, no-store');
@@ -901,15 +904,15 @@ try {
   assert.deepEqual(signedInRows.papers.find(paper => paper.id === assessmentId),
     { ...mineRows.find(paper => paper.id === assessmentId), initiated_by: null });
   assert.ok(!signedInRows.papers.some(paper => paper.id === unuploadedId));
-  assert.ok(!mineRows.some(paper => paper.id === unuploadedId));
-  for (const paper of mineRows) assert.deepEqual(Object.keys(paper).sort(), ['authors', 'created_at', 'id', 'initiated_by', 'title', 'workflow_status']);
-  assert.deepEqual((await (await catalogueRequest(other)).json()).papers, []);
   const privatePaper = autoAttached.review_url + '/paper';
   assert.equal((await viewer.request.get(privatePaper)).status(), 404);
   const oldPaper = origin + '/research-verification/share/' + assessmentId + '/paper';
   const oldDownload = await context.request.get(oldPaper, { maxRedirects: 0 });
   assert.equal(oldDownload.status(), 308);
   assert.equal(new URL(oldDownload.headers().location, origin).href, privatePaper);
+  const nonOwner = await browser.newContext();
+  await nonOwner.addCookies([cookie(other)]);
+  assert.equal((await nonOwner.request.get(privatePaper)).status(), 404);
   const nonOwnerPage = await nonOwner.newPage();
   await nonOwnerPage.goto(origin + '/research-verification/assessments');
   await nonOwnerPage.getByRole('link', { name: sourceBundle.paper.title, exact: true }).click();
@@ -919,12 +922,9 @@ try {
   await nonOwnerPage.getByText(sourceBundle.summary, { exact: true }).waitFor();
   assert.equal(await nonOwnerPage.getByRole('link', { name: 'Download source PDF', exact: true }).count(), 0);
   assert.equal(await nonOwnerPage.getByRole('link', { name: /Verifier Results/ }).count(), 0);
-  const nonOwner = await browser.newContext();
+  await nonOwner.close();
   const signedOutDetail = await viewer.request.get(autoAttached.review_url + '?step=results');
   assert.ok(!(await signedOutDetail.text()).includes(sourceBundle.summary));
-  await nonOwner.addCookies([cookie(other)]);
-  assert.equal((await nonOwner.request.get(privatePaper)).status(), 404);
-  await nonOwner.close();
   const privateDownload = await context.request.get(privatePaper, { maxRedirects: 0 });
   assert.equal(privateDownload.status(), 303);
   assert.equal(privateDownload.headers()['cache-control'], 'private, no-store');

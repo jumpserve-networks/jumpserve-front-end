@@ -226,18 +226,6 @@ export async function previewAssessment(owner: string, bundle: AssessmentBundle,
   if (error?.code === "22023") throw new Error(mismatch);
   if (error?.code === "23505") throw new Error("This ID already belongs to a different saved assessment. Open the existing assessment or start another one.");
   if (error || typeof data?.preview_id !== "string") throw new Error("JumpServe could not save the private assessment. Retry the same bundle.");
-export async function readCompletedSkillAssessment(viewerId: string, id: string) {
-  const db = await serviceDatabase();
-  const { data, error } = await db.from("research_skill_submissions")
-    .select("bundle,owner_id").eq("id", id).is("study_id", null).not("completed_at", "is", null).maybeSingle();
-  if (error) throw new Error("JumpServe could not load the saved assessment.");
-  if (!data) return null;
-  const { bundle } = prepareAssessmentBundle(data.bundle);
-  const owner = data.owner_id === viewerId;
-  const pdfReady = owner && !!bundle.paper.pdf_copy && await verifiedPdf(db, viewerId, id);
-  return { bundle, owner, pdfReady };
-}
-
   return { previewId: data.preview_id as string, studyId: (data.study_id ?? null) as string | null };
 }
 
@@ -252,6 +240,18 @@ export async function readAssessmentPreview(owner: string, id: string) {
   const { bundle } = prepareAssessmentBundle(data.bundle);
   const pdfReady = !!bundle.paper.pdf_copy && await verifiedPdf(db, owner, id);
   return { bundle, studyId: data.study_id as string | null, pdfReady };
+}
+
+export async function readCompletedSkillAssessment(viewerId: string, id: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_skill_submissions")
+    .select("bundle,owner_id").eq("id", id).is("study_id", null).not("completed_at", "is", null).maybeSingle();
+  if (error) throw new Error("JumpServe could not load the saved assessment.");
+  if (!data) return null;
+  const { bundle } = prepareAssessmentBundle(data.bundle);
+  const owner = data.owner_id === viewerId;
+  const pdfReady = owner && !!bundle.paper.pdf_copy && await verifiedPdf(db, viewerId, id);
+  return { bundle, owner, pdfReady };
 }
 
 export async function isSharedSkillAssessmentOwner(owner: string, assessmentId: string) {
