@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getPostLoginPath, getSafeNextPath } from "../lib/auth-redirect.ts";
-import { ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH, EMULATED_TESTS_MODULE, LEGACY_EXACT_MODULE_ROUTES, LEGACY_MODULE_ROUTES, NEW_ASSESSMENT_PATH, TEST_MODULES, getTestModule, getTestModuleForPath, isModuleSectionActive } from "../lib/test-modules.ts";
+import { ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH, EMULATED_TESTS_MODULE, LEGACY_EXACT_MODULE_ROUTES, LEGACY_MODULE_ROUTES, NEW_ASSESSMENT_PATH, PLATFORM_UPDATES_PATH, TEST_MODULES, getTestModule, getTestModuleForPath, isModuleSectionActive } from "../lib/test-modules.ts";
 
 test("sign-in without a destination returns home", () => {
   for (const next of [null, "", "/", "/login", "/auth/callback?code=expired"]) {
@@ -180,6 +180,18 @@ test("legacy overview URLs still identify the intended module", () => {
       assert.equal(getTestModuleForPath(`/${prefix}/${testModule.id}/methods?view=gaps`), testModule);
     }
   }
+});
+
+test("platform update history belongs to research verification and keeps legacy links in that module", () => {
+  const researchModule = getTestModule("research-verification");
+  const section = researchModule.sections.find(section => section.label === "Platform Updates");
+  const version = "/skills/generator/published-version";
+  assert.equal(section.href, PLATFORM_UPDATES_PATH);
+  assert.equal(PLATFORM_UPDATES_PATH, "/research-verification/platform-updates");
+  assert.ok(isModuleSectionActive(section, PLATFORM_UPDATES_PATH + version));
+  assert.equal(getTestModuleForPath("/platform-updates" + version), researchModule);
+  assert.equal(getTestModuleForPath("/platform-updates"), researchModule);
+  assert.equal(getTestModuleForPath("/platform-updates-other"), undefined);
 });
 
 

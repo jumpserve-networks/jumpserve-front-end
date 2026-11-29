@@ -23,6 +23,7 @@ const hook = registerHooks({resolve(specifier, context, next) {
 }});
 const {Assessments} = await import('../app/components/research-workflow/assessments.tsx');
 const {StartSyntheticBatch} = await import('../app/components/research-workflow/start-synthetic-batch.tsx');
+const {TrainingBatchHistory} = await import('../app/components/research-workflow/training-batch-history.tsx');
 const {TrainingBatchHistoryRow} = await import('../app/components/research-workflow/training-batch-history-row.tsx');
 const {TrainingBatchProgress} = await import('../app/components/research-workflow/training-batch-progress.tsx');
 hook.deregister();
@@ -53,6 +54,42 @@ test('any part of a training batch row opens its detail page while the batch lin
   fireEvent.click(screen.getByRole('cell', { name: 'Completed' }));
   fireEvent.click(screen.getByTitle('paper.pdf · Passed'));
   assert.deepEqual(navigations, [href, href]);
+});
+
+test('training batch pagination stays in place and retries a failed page without dropping the current rows', async t => {
+  const batches = id => [{id, trainingSet: 'training-set-1', status: 'passed', recordedAt: null, passed: 0, total: 0, papers: []}];
+  const first = {batches: batches(22), hasMore: true};
+  const second = {batches: batches(2), hasMore: false};
+  let complete;
+  const fetch = t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { complete = resolve; }));
+  const url = window.location.href;
+  render(React.createElement(TrainingBatchHistory, {initialPage: 1, initialHistory: first, archived: false}));
+  const next = screen.getByRole('button', {name: 'Next page'});
+  const previous = screen.getByRole('button', {name: 'Previous page'});
+  assert.equal(previous.getAttribute('aria-disabled'), 'true');
+  assert.equal(fetch.mock.callCount(), 0);
+  fireEvent.click(next);
+  fireEvent.click(next);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(next.getAttribute('aria-disabled'), 'true');
+  assert.equal(screen.getByRole('status').textContent, 'Loading page 2…');
+  assert.ok(screen.getByRole('link', {name: 'View batch 22'}));
+  await act(async () => complete(new Response(null, {status: 503})));
+  assert.ok(screen.getByRole('alert'));
+  assert.ok(screen.getByRole('link', {name: 'View batch 22'}));
+
+  fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+  await act(async () => complete(Response.json(second)));
+  assert.equal(screen.queryByRole('alert'), null);
+  assert.ok(screen.getByRole('link', {name: 'View batch 2'}));
+  assert.equal(screen.getByRole('status').textContent, 'Page 2');
+  assert.equal(next.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(previous);
+  await act(async () => complete(Response.json(first)));
+  assert.ok(screen.getByRole('link', {name: 'View batch 22'}));
+  assert.equal(window.location.href, url);
+  const apiPath = '/research-verification/api/synthetic-batch?page=';
+  assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), [apiPath + '2', apiPath + '2', apiPath + '1']);
 });
 
 test('the stop control sends one request and waits for the coordinator to report interruption', async t => {
@@ -426,14 +463,70 @@ test('a pending deletion cannot submit twice and keeps a usable close control',a
  fireEvent.click(confirm);fireEvent.click(confirm);assert.equal(calls,1);assert.equal(screen.getByRole('button',{name:'Deleting…'}).disabled,true);assert.equal(screen.getByRole('button',{name:'Close'}).disabled,false);
  await act(async()=>{resolve();});await waitFor(()=>assert.equal(screen.queryByRole('alertdialog'),null));
 });
-test('the first catalogue page offers an older page without a redundant newest-page link',async()=>{
- show({},catalog([paper()],'next'));await screen.findByRole('link',{name:'Older assessments'});assert.equal(screen.queryByRole('link',{name:'Newest assessments'}),null);
-});
-test('missing catalogue bibliography remains loading until its own metadata arrives and records missing initiator names',async t=>{
- const prior=process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL='https://catalog.example.test';t.after(()=>{if(prior===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL=prior;});let resolve;t.mock.method(globalThis,'fetch',()=>new Promise(done=>{resolve=done;}));show({before:'older'},catalog([paper({title:null,authors:null,initiated_by:null})]));await screen.findByText('Reading paper title…');assert.ok(screen.getByText('Name unavailable'));assert.ok(screen.getByRole('link',{name:'Newest assessments'}));assert.equal(screen.queryByRole('link',{name:'Older assessments'}),null);await waitFor(()=>assert.equal(typeof resolve,'function'));resolve(Response.json({version:'research-paper-catalog-v1',access:'public-read-only',id,title:'Retained metadata title',authors:['Retained Author']}));await screen.findByRole('link',{name:'Retained metadata title'});assert.ok(screen.getByText('Retained Author'));
+test('pagination loads older and newer pages in place and keeps track of each visited cursor', async () => {
+  const cursors = [];
+  const pages = {
+    newest: catalog([paper({title: 'First page'})], 'second'),
+    second: catalog([paper({title: 'Second page'})], 'third'),
+    third: catalog([paper({title: 'Third page'})]),
+  };
+  globalThis.__assessmentLoad = async ({before}) => {
+    cursors.push(before);
+    return pages[before ?? 'newest'];
+  };
+  const url = window.location.href;
+  show();
+  await screen.findByRole('link', {name: 'First page'});
+  const filter = screen.getByLabelText('Filter by name');
+  fireEvent.change(filter, {target: {value: 'Draft filter'}});
+  const older = screen.getByRole('button', {name: 'Older assessments'});
+  const newer = screen.getByRole('button', {name: 'Newer assessments'});
+  assert.equal(newer.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(older);
+  await screen.findByRole('link', {name: 'Second page'});
+  fireEvent.click(older);
+  await screen.findByRole('link', {name: 'Third page'});
+  assert.equal(older.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(newer);
+  await screen.findByRole('link', {name: 'Second page'});
+  fireEvent.click(newer);
+  await screen.findByRole('link', {name: 'First page'});
+  assert.deepEqual(cursors, [undefined, 'second', 'third', 'second', undefined]);
+  assert.equal(window.location.href, url);
+  assert.equal(screen.getByLabelText('Filter by name'), filter);
+  assert.equal(filter.value, 'Draft filter');
 });
 
-test('card view, personal scope and name filters survive view and pagination links', async () => {
+test('a failed page request leaves the current page visible and can retry the requested cursor', async () => {
+  let rejectPage, resolvePage;
+  const cursors = [];
+  globalThis.__assessmentLoad = ({before}) => {
+    cursors.push(before);
+    if (!before) return Promise.resolve(catalog([paper({title: 'First page'})], 'second'));
+    if (!rejectPage) return new Promise((_resolve, reject) => { rejectPage = reject; });
+    return new Promise(resolve => { resolvePage = resolve; });
+  };
+  show();
+  const older = await screen.findByRole('button', {name: 'Older assessments'});
+  fireEvent.click(older);
+  assert.equal(screen.getByRole('status').textContent, 'Loading assessments…');
+  assert.equal(older.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(older);
+  assert.deepEqual(cursors, [undefined, 'second']);
+  await act(async () => rejectPage(new Error('Page unavailable')));
+  assert.ok(screen.getByRole('link', {name: 'First page'}));
+  assert.match(screen.getByRole('alert').textContent, /Page unavailable/);
+  fireEvent.click(screen.getByRole('button', {name: 'Try again'}));
+  await act(async () => resolvePage(catalog([paper({title: 'Second page'})])));
+  assert.ok(screen.getByRole('link', {name: 'Second page'}));
+  assert.equal(screen.queryByRole('alert'), null);
+  assert.deepEqual(cursors, [undefined, 'second', 'second']);
+});
+test('missing catalogue bibliography remains loading until its own metadata arrives and records missing initiator names',async t=>{
+ const prior=process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL='https://catalog.example.test';t.after(()=>{if(prior===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL=prior;});let resolve;t.mock.method(globalThis,'fetch',()=>new Promise(done=>{resolve=done;}));show({before:'older'},catalog([paper({title:null,authors:null,initiated_by:null})]));await screen.findByText('Reading paper title…');assert.ok(screen.getByText('Name unavailable'));assert.notEqual(screen.getByRole('button',{name:'Newer assessments'}).getAttribute('aria-disabled'),'true');assert.equal(screen.getByRole('button',{name:'Older assessments'}).getAttribute('aria-disabled'),'true');await waitFor(()=>assert.equal(typeof resolve,'function'));resolve(Response.json({version:'research-paper-catalog-v1',access:'public-read-only',id,title:'Retained metadata title',authors:['Retained Author']}));await screen.findByRole('link',{name:'Retained metadata title'});assert.ok(screen.getByText('Retained Author'));
+});
+
+test('card view, personal scope and name filters survive pagination', async () => {
   globalThis.__assessmentPreferences = {userId: 'owner'};
   const requests = [];
   globalThis.__assessmentLoad = async (options, signal) => {requests.push({options, signal}); return catalog([paper({workflow_status: null, published: true, initiated_by: null})], 'next-page');};
@@ -443,14 +536,13 @@ test('card view, personal scope and name filters survive view and pagination lin
   assert.match(screen.getByRole('article').textContent, /Initiated by: Name unavailable/);
   await screen.findByText('Step 2 · Paper Breakdown');assert.equal(container.querySelectorAll('[data-slot="badge"]').length, 1);
   assert.equal(screen.queryByText('Published assessment'),null);
-  const older = new URL(screen.getByRole('link', {name: 'Older assessments'}).href);
-  assert.equal(older.searchParams.get('mine'), '1'); assert.equal(older.searchParams.get('view'), 'card');
-  assert.equal(older.searchParams.get('name'), 'Fixture'); assert.equal(older.searchParams.get('before'), 'next-page');
-  assert.equal(new URL(screen.getByRole('link', {name: 'Newest assessments'}).href).searchParams.has('before'), false);
+  await act(async () => fireEvent.click(screen.getByRole('button', {name: 'Older assessments'})));
+  assert.deepEqual(requests[1].options, {userId: 'owner', mine: true, before: 'next-page', name: 'Fixture'});
+  assert.equal(screen.queryByRole('table'), null);
   assert.equal(container.querySelector('input[name="mine"]').value, '1');
   assert.equal(container.querySelector('input[name="view"]').value, 'card');
   assert.deepEqual(requests[0].options, {userId: 'owner', mine: true, before: 'older-page', name: 'Fixture'});
-  assert.equal(requests[0].signal.aborted, false);
+  assert.equal(requests[0].signal.aborted, true);
   assert.ok(screen.getByRole('button', {name: 'Clear'}));
 });
 

@@ -80,8 +80,8 @@ The shared migration adds private `research_experiment_scripts`,
 Each assessment/experiment/target admits one package. Source plan revision,
 confirmed sections, exact prompt/request, original provider identity, response,
 commands, reservations and event history are retained. Generic templates and
-model configuration appear in the existing `/prompts` catalogue; private paper
-content stays in the owner-only request history.
+model configuration are recorded in the prompt catalogue. Private paper content
+stays in the owner-only request history.
 
 All new tables have RLS, no anonymous/authenticated SQL access and no direct
 service-role writes. The owner-only API accepts assessment, experiment and

@@ -101,8 +101,8 @@ quality record contains a manifest pointing to those originals, avoiding an
 aggregate transcript-size limit. Item hashes identify canonical JSON values,
 not PDF bytes. Original PDF/text hashes retain their existing meaning. Tables
 have RLS, no anonymous/authenticated grants, and RPC-only server writes. Generic
-instructions and tool schemas are captured in the existing `/prompts` catalogue;
-papers, findings, provider IDs, submit tokens and bound requests remain private.
+instructions and tool schemas are recorded in the prompt catalogue. Papers,
+findings, provider IDs, submit tokens and bound requests remain private.
 
 The owner sees bounded factual review, repair and action history. Unapproved
 breakdowns, plans and scripts remain hidden. No retired assessment-status or
@@ -230,7 +230,7 @@ identify its actual rejected fields; it made no model calls or database changes.
    signed continuation path with a new assessment. Enable signed OpenAI webhooks
    when their endpoint secret is configured.
 4. Verify owner isolation, complete review/action history, browser-closed
-   continuation, cancellation, final approval, `/prompts` capture and cleanup.
+   continuation, cancellation, final approval, prompt capture and cleanup.
 
 No migrations, AWS resources, webhooks, merges or frontend releases were applied
 to production during implementation. Existing terminal assessments were not reopened.

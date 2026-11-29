@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { AssessmentDetail } from "@/app/components/research-workflow/assessment-detail";
 import { PaperReviewPanel } from "@/app/components/research-workflow/paper-review";
@@ -8,9 +8,7 @@ import { researchAssessmentPath, researchSearchSuffix } from "@/lib/research-pat
 import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-server";
 import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/shared-local-paper-assessment";
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
-import { mcpConfig } from "@/lib/jumpserve-mcp-oauth";
-import { isSharedSkillAssessmentOwner, readAssessmentVerifierResults, readCompletedSkillAssessment, readSharedSkillAssessment } from "@/lib/jumpserve-mcp-store";
-import { decodeAssessmentCursor } from "@/lib/research-assessment-cursor";
+import { readCompletedSkillAssessment, readSharedSkillAssessment } from "@/lib/jumpserve-mcp-store";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Assessment" };
@@ -20,10 +18,12 @@ export default async function AssessmentPage({ params, searchParams }: { params:
   if (!isResearchId(assessmentId)) notFound();
   const path = researchAssessmentPath(assessmentId);
   const query = (await searchParams) ?? {};
-  const { job, gap, run } = query;
+  const { job, gap, run, step } = query;
   if ([job, gap, run].some(value => value !== undefined && !isResearchId(value)) || (run && !gap)) notFound();
+  if (step === "verifier" || step === "verifier-results") {
+    redirect(path + researchSearchSuffix({ ...query, step: "results", verifier_before: undefined }));
+  }
   if (gap) await requireGoogleUser(path + researchSearchSuffix(query));
-  const connector = !gap ? mcpConfig() : null;
   const [sharedSkill, user] = await Promise.all([
     gap ? null : readSharedSkillAssessment(assessmentId).catch(() => null),
     gap ? null : getGoogleUser().catch(() => null),
@@ -31,19 +31,9 @@ export default async function AssessmentPage({ params, searchParams }: { params:
   const privateSkill = !sharedSkill && user ? await readCompletedSkillAssessment(user.id, assessmentId).catch(() => null) : null;
   const bundle = sharedSkill ?? privateSkill?.bundle;
   if (bundle) {
-    const owner = sharedSkill && user ? await isSharedSkillAssessmentOwner(user.id, assessmentId).catch(() => false) : privateSkill?.owner;
-    const before = query.step === "verifier-results" && typeof query.verifier_before === "string"
-      ? decodeAssessmentCursor(query.verifier_before) ?? undefined : undefined;
-    const verifier = connector && owner && user ? {
-      assessmentId,
-      connectionsUrl: `${connector.issuer}/oauth/jumpserve/connections`,
-      ...(before ? { viewingOlderResults: true } : {}),
-      results: query.step === "verifier-results" ? await readAssessmentVerifierResults(user.id, assessmentId, before)
-        .catch(() => "unavailable" as const) : undefined,
-    } : undefined;
     return <main className={sharedSkill ? "mx-auto max-w-6xl px-4 py-6" : "mx-auto max-w-5xl px-4 py-8"} data-testid="assessment-detail">
       {privateSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
-      <SkillAssessment bundle={bundle} path={path} query={query} pdfReady={privateSkill?.pdfReady} verifier={verifier} />
+      <SkillAssessment bundle={bundle} path={path} query={query} pdfReady={privateSkill?.pdfReady} />
     </main>;
   }
   const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);

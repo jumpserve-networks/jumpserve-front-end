@@ -9,7 +9,7 @@ import { localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type LocalAssessmen
 import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
-import type { PublishedSkillInstructions, SkillRole } from "@/lib/jumpserve-skill-instructions";
+import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { validPaperAuthors, type AssessmentCatalogScope, type PaperCatalog } from "@/lib/research-paper-catalog";
 import type { prepareGeneratorResult, prepareVerifierResult, VerifierScorecard } from "@/lib/jumpserve-verification";
 import type { prepareCoachReport } from "@/lib/jumpserve-coach";
@@ -38,6 +38,14 @@ const paperObject = (id: string) => `jumpserve-mcp/${id}.pdf`;
 const sourceObject = (owner: string, sha256: string) => `local-assessment-sources/${owner}/${sha256}.pdf`;
 type PaperStorage = ReturnType<Awaited<ReturnType<typeof serviceDatabase>>["storage"]["from"]>;
 type ServiceDatabase = Awaited<ReturnType<typeof serviceDatabase>>;
+
+export async function listSkillInstructionRevisions() {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_skill_instruction_history")
+    .overrideTypes<SkillInstructionRevision[], { merge: false }>();
+  if (error || !Array.isArray(data)) throw new Error("JumpServe could not load the skill instruction history.");
+  return data;
+}
 
 export async function getSkillInstructions(role: SkillRole, versionId?: string) {
   const db = await serviceDatabase();

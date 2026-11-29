@@ -57,7 +57,7 @@ private `research_paper_breakdown_reviews` version, recording reviewer type,
 reason, generic review instructions, original intake hash and predecessor revision.
 It records zero model API calls because the operator supplies an already reviewed
 correction; separate prompt-evaluation runs are not assessment calls. Review
-instructions join the existing `/prompts` catalogue without private paper text.
+instructions are recorded in the prompt catalogue without private paper text.
 The original extraction, prompt/response, budget, elapsed-time deadline and source
 artifacts are retained. No review confirms scope or starts experiments.
 

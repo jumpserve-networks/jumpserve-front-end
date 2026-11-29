@@ -48,8 +48,9 @@ authors and initiator display names, ignoring case, accents and repeated spaces.
 It searches successive catalogue pages rather than only the displayed page.
 `mine=1` uses authenticated owner membership. For signed-in users, All Assessments
 also includes completed skill assessments from other accounts. The canonical
-assessment page shows their validated results. Unpublished PDF downloads and
-Verifier scorecards require the owner's session. View/name
+assessment page shows their validated results. Unpublished PDF downloads
+require the owner's session. Links to the former Verifier steps open Step 5,
+Experiment Results. View/name
 choices survive pagination and scope changes; changing the name or scope resets
 the cursor. These query parameters are shareable and survive reload/back.
 

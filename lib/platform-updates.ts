@@ -1,4 +1,8 @@
-export const PLATFORM_UPDATES_PATH = "/platform-updates";
+import type { SkillRole } from "@/lib/jumpserve-skill-instructions";
+import { PLATFORM_UPDATES_PATH } from "@/lib/test-modules";
+
+export { PLATFORM_UPDATES_PATH };
+export const skillInstructionRevisionPath = (role: SkillRole, versionId: string) => `${PLATFORM_UPDATES_PATH}/skills/${role}/${versionId}`;
 export const PLATFORM_REPOSITORIES = ["jumpserve-networks/jumpserve-front-end", "jumpserve-networks/jumpserve-back-end", "jumpserve-networks/jumpserve-infra"] as const;
 const PLATFORM_STAGES = ["queued", "investigating", "implementing", "testing", "publishing", "merging", "deploying", "verifying", "reconciling", "completed", "rolled-back", "blocked", "cancelled", "deadline", "budget"] as const;
 export type PlatformStage = typeof PLATFORM_STAGES[number];

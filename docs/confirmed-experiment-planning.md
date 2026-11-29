@@ -218,9 +218,9 @@ provider response; uncertain submissions are never automatically repeated.
 
 The private `research_experiment_plans` record and immutable events retain the
 confirmation, prompt, response, output, usage and provider identity. Generic
-planning templates are recorded in the existing prompt catalogue and appear at
-`/prompts` under Paper assessment. The catalogue does not copy confirmed paper
-text, quotes, private locations or account identities. Active and uncertain
+planning templates are recorded in the prompt catalogue under Paper assessment.
+The catalogue does not copy confirmed paper text, quotes, private locations or
+account identities. Active and uncertain
 planning calls block deletion until cancelled or reconciled.
 
 Local verification:

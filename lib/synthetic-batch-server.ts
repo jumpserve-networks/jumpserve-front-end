@@ -1,4 +1,5 @@
 import "server-only";
+import { fromIni } from "@aws-sdk/credential-provider-ini";
 import { GetObjectCommand, paginateListObjectsV2, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { SendCommandCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { listLocalTrainingBatches, readLocalTrainingBatch } from "@/lib/local-training-batch-history";
@@ -6,14 +7,19 @@ import { isResearchId } from "@/lib/research-experiment-queue";
 import { projectTrainingBatchActivity } from "@/lib/training-batch-activity";
 import {
   DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingBatchStoppable, isTrainingSetId, parseTrainingBatchId,
-  projectTrainingBatchSteps, type TrainingBatch, type TrainingBatchSnapshot, type TrainingSetId,
+  projectTrainingBatchSteps, type TrainingBatch, type TrainingBatchHistoryPage, type TrainingBatchSnapshot, type TrainingSetId,
 } from "@/lib/training-batch";
 
 const ssm = new SSMClient({ region: "us-east-1", maxAttempts: 1 });
 const localProfile = process.env.NODE_ENV === "development"
   ? process.env.JUMPSERVE_TRAINING_BATCH_AWS_PROFILE?.trim() || undefined
   : undefined;
-const s3 = new S3Client({ region: "us-east-1", profile: localProfile });
+const s3 = new S3Client({
+  region: "us-east-1",
+  profile: localProfile,
+  // The dev server can outlive changes to the named profile in the shared AWS files.
+  credentials: localProfile ? fromIni({ profile: localProfile, ignoreCache: true }) : undefined,
+});
 
 type BatchConfiguration = { ownerId: string; instanceId: string; bucket: string };
 type BatchRequest = { ownerId: string; requestedAt: string; dispatch: "requested" | "unconfirmed" | "accepted"; trainingSet?: TrainingSetId };
@@ -235,7 +241,7 @@ async function listCloudBatchIds(bucket: string) {
   return records;
 }
 
-export async function listTrainingBatches(source: BatchHistorySource, page: number) {
+export async function listTrainingBatches(source: BatchHistorySource, page: number): Promise<TrainingBatchHistoryPage> {
   const size = 20;
   const start = (page - 1) * size;
   let batches: (TrainingBatch | null)[];
@@ -258,4 +264,16 @@ export async function listTrainingBatches(source: BatchHistorySource, page: numb
       papers: batch.papers.map(({ id, fileName, status }) => ({ id, fileName, status })),
     })),
   };
+}
+
+export async function loadTrainingBatchHistory(source: BatchHistorySource, page: number) {
+  try {
+    return await listTrainingBatches(source, page);
+  } catch (error) {
+    const failure = error as { name?: string; code?: string; $metadata?: { httpStatusCode?: number } } | null;
+    const detail = [source.kind, failure?.name, failure?.code, failure?.$metadata?.httpStatusCode]
+      .filter(value => typeof value === "number" || (typeof value === "string" && /^[\w-]{1,64}$/.test(value))).join(", ");
+    console.warn(`Could not load training batch history (${detail}).`);
+    return null;
+  }
 }

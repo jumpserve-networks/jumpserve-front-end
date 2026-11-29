@@ -109,7 +109,8 @@ evidence stay with the user. The connector does not need a model-provider key.
 
 1. After applying the base JumpServe schema, apply the connector migrations from
    `202611210001_jumpserve_mcp_assessments.sql` through
-   `202611280001_jumpserve_mcp_training_batch_access.sql` in order. These cover
+   `202611280001_jumpserve_mcp_training_batch_access.sql`, and
+   `202611290001_jumpserve_skill_instruction_history.sql` in order. These cover
    private PDFs and assessments, evaluation results, Coach reports and tracked
    recommendations, published skill versions, and consent to start training batches.
    [JumpServe infrastructure migrations](https://github.com/jumpserve-networks/jumpserve-infra/tree/main/database)

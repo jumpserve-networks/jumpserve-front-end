@@ -88,7 +88,7 @@ export function PlatformUpdates({ initial, taskId }: { initial: PlatformRead; ta
   const owner = snapshot?.operator_role === "owner"; const disabled = busy || pending !== null;
   return <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 sm:px-6">
     <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0 space-y-2">
-      {taskId && <Link href={PLATFORM_UPDATES_PATH} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />All platform updates</Link>}
+      <Link href={PLATFORM_UPDATES_PATH} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />Skill instruction history</Link>
       <h1 className="text-2xl font-semibold tracking-tight">{selected?.title || "Platform Updates"}</h1>
     </div><Button variant="outline" size="sm" onClick={() => { void refresh(); }}><RefreshCw />Refresh</Button></div>
     {read.status !== "available" ? <section className="content-panel rounded-lg border bg-card p-5" role="status"><h2 className="font-medium">{read.status === "forbidden" ? "Platform operator access required" : "Platform status unavailable"}</h2><p className="mt-2 text-sm text-muted-foreground">{read.reason}</p><p className="mt-2 text-sm text-muted-foreground">Only configured Google accounts can view this private activity.</p></section> : <>
