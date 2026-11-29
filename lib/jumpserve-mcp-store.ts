@@ -1,11 +1,11 @@
 import "server-only";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource } from "@/lib/local-assessment-source";
+import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -123,6 +123,91 @@ export async function localAssessmentSourceTicket(owner: string, assessmentId: s
 
 export async function localAssessmentSourceDownload(owner: string, assessmentId: string) {
   return (await localAssessmentSourceTicket(owner, assessmentId))?.download_url ?? null;
+}
+
+export function uploadedAssessmentCoordinator() {
+  const owner = process.env.JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID?.trim();
+  return process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED === "true" && isResearchId(owner) ? owner : null;
+}
+
+export async function canCoordinateUploadedAssessments(owner: string, provided: string | null) {
+  if (owner !== uploadedAssessmentCoordinator() || !isPaperSha256(provided)) return false;
+  const key = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY ??
+    (await paperIntakeCredentials())?.uploadedAssessmentCoordinatorKey;
+  return isPaperSha256(key) && timingSafeEqual(Buffer.from(key, "hex"), Buffer.from(provided, "hex"));
+}
+
+export async function readUploadedAssessmentStatus(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_uploaded_assessment_runs")
+    .select("status").eq("owner_id", owner).eq("assessment_id", assessmentId).maybeSingle()
+    .overrideTypes<{ status: UploadedAssessmentStatus }, { merge: false }>();
+  if (error) throw new Error("JumpServe could not load the assessment run.");
+  return data?.status ?? null;
+}
+
+export async function queueUploadedAssessment(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_queue_uploaded_assessment", {
+    p_owner: owner, p_assessment: assessmentId,
+  }).overrideTypes<UploadedAssessmentStatus, { merge: false }>();
+  if (error) throw new Error("JumpServe could not queue the assessment.");
+  return data;
+}
+
+export async function failUploadedAssessment(assessmentId: string, lease: string) {
+  const db = await serviceDatabase();
+  const { error } = await db.rpc("research_fail_uploaded_assessment", { p_assessment: assessmentId, p_lease: lease });
+  if (error) throw new Error("JumpServe could not record the assessment failure.");
+}
+
+export async function claimUploadedAssessment(lease: string) {
+  const active = await getSkillInstructions("generator");
+  if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_claim_uploaded_assessment", {
+    p_lease: lease, p_guidance: active.version_id,
+  }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string }, { merge: false }>();
+  if (error) throw new Error("JumpServe could not claim the next assessment.");
+  if (!data) return null;
+  const [source, guidance] = await Promise.all([
+    localAssessmentSourceTicket(data.owner_id, data.assessment_id),
+    data.guidance_version_id === active.version_id ? active : getSkillInstructions("generator", data.guidance_version_id),
+  ]);
+  if (!source || !guidance) {
+    await failUploadedAssessment(data.assessment_id, lease);
+    return null;
+  }
+  return { source, guidance };
+}
+
+export async function finishUploadedAssessment(assessmentId: string, lease: string, input: unknown) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_uploaded_assessment_runs")
+    .select("owner_id,status,guidance_version_id,lease_expires_at")
+    .eq("assessment_id", assessmentId).eq("lease_id", lease).maybeSingle();
+  if (error) throw new Error("JumpServe could not verify the assessment lease.");
+  if (!data || (data.status !== "completed" &&
+      (data.status !== "running" || Date.parse(data.lease_expires_at) <= Date.now()))) return null;
+  const { bundle: artifact } = prepareAssessmentBundle(input);
+  const bundle = { ...artifact, paper: { ...artifact.paper, pdf_copy: true as const } };
+  const prepared = prepareAssessmentBundle(bundle);
+  if (data.status === "running") {
+    const [source, guidance] = await Promise.all([
+      sourceIdentity(db, data.owner_id, assessmentId),
+      getSkillInstructions("generator", data.guidance_version_id),
+    ]);
+    const pinned = bundle.skill_instructions;
+    if (!source || source.sha256 !== bundle.paper.sha256 || source.byte_count !== bundle.paper.byte_count ||
+        !guidance || pinned?.source !== "supabase" || pinned.version_id !== guidance.version_id ||
+        pinned.sha256 !== guidance.sha256) throw new Error("The Generator result does not match the pinned PDF and guidance.");
+    await attachStepOnePdf(db, data.owner_id, assessmentId, source);
+  }
+  const { data: id, error: saveError } = await db.rpc("research_finish_uploaded_assessment", {
+    p_assessment: assessmentId, p_lease: lease, p_hash: prepared.hash, p_bundle: prepared.bundle,
+  });
+  if (saveError) throw new Error("JumpServe could not save the uploaded assessment.");
+  return typeof id === "string" ? id : null;
 }
 
 async function verifiedPdf(db: Awaited<ReturnType<typeof serviceDatabase>>, owner: string, id: string) {

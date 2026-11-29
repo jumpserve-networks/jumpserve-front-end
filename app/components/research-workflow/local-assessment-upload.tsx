@@ -1,15 +1,17 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type FormEvent } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource } from "@/lib/local-assessment-source";
+import { LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { researchAssessmentPath } from "@/lib/research-pathways";
 import { paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 
-async function requestSource(action: "reserve" | "verify", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string) {
+async function requestSource(action: "reserve" | "verify" | "start", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string) {
   const response = await fetch(LOCAL_ASSESSMENT_SOURCE_API, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -20,11 +22,12 @@ async function requestSource(action: "reserve" | "verify", assessmentId: string,
   return result;
 }
 
-export function LocalAssessmentUpload({ ownerId }: { ownerId: string }) {
+export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: string; hosted?: boolean }) {
   const router = useRouter();
   const [pendingNavigation, startNavigation] = useTransition();
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
+  const [resume, setResume] = useState("");
   const reservation = useRef<{ id: string; sha256: string } | null>(null);
   const busy = Boolean(progress) || pendingNavigation;
 
@@ -32,6 +35,7 @@ export function LocalAssessmentUpload({ ownerId }: { ownerId: string }) {
     event.preventDefault();
     if (busy) return;
     setError("");
+    setResume("");
     setProgress("Checking PDF…");
     try {
       const file = new FormData(event.currentTarget).get("paper");
@@ -60,7 +64,15 @@ export function LocalAssessmentUpload({ ownerId }: { ownerId: string }) {
       } catch (error) {
         throw uploadError ? new Error(`PDF upload could not be confirmed. ${uploadError}`) : error;
       }
-      startNavigation(() => router.replace(localAssessmentSourcePage(assessmentId), { scroll: false }));
+      const resumePath = localAssessmentSourcePage(assessmentId);
+      let destination = resumePath;
+      if (hosted) {
+        setProgress("Queuing assessment…");
+        setResume(resumePath);
+        const result = await requestSource("start", assessmentId, metadata, token);
+        if (result.status === "completed") destination = researchAssessmentPath(assessmentId);
+      }
+      startNavigation(() => router.replace(destination, { scroll: false }));
     } catch (error) {
       setError(error instanceof Error ? error.message : "JumpServe could not upload the PDF. Try again.");
     } finally {
@@ -74,10 +86,61 @@ export function LocalAssessmentUpload({ ownerId }: { ownerId: string }) {
       <Input id="assessment-source-pdf" name="paper" type="file" accept=".pdf,application/pdf" required disabled={busy} aria-describedby="assessment-source-hint" />
       <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to 10 MB. Your upload is private.</p>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={busy}>Upload PDF</Button>
-        <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening prompt…" : "")}</span>
+        <Button type="submit" disabled={busy}>{hosted ? "Upload and start assessment" : "Upload PDF"}</Button>
+        <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening assessment…" : "")}</span>
       </div>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+      {error && resume ? <Link href={resume} className="text-sm text-primary underline underline-offset-4">Open uploaded paper</Link> : null}
     </form>
   );
+}
+
+export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, unavailable }: {
+  assessmentId: string;
+  ownerId: string;
+  source: LocalAssessmentSource | null;
+  status: UploadedAssessmentStatus | null;
+  unavailable: boolean;
+}) {
+  const router = useRouter();
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
+  const active = status === "queued" || status === "running";
+  const refresh = active || unavailable;
+
+  useEffect(() => {
+    if (!refresh) return;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) router.refresh();
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [refresh, router]);
+
+  async function start() {
+    if (!source || starting) return;
+    setStarting(true);
+    setError("");
+    try {
+      const token = await requireAccessToken("Sign in with Google to start the assessment.", ownerId);
+      const result = await requestSource("start", assessmentId, source, token);
+      if (result.status === "completed") router.replace(researchAssessmentPath(assessmentId));
+      else router.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "JumpServe could not start the assessment. Try again.");
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  if (status === "failed") return <p role="alert" className="text-sm text-destructive">
+    The assessment could not be completed. Upload the paper again to start a new run.
+  </p>;
+  if (unavailable) return <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p>;
+  if (active) return <p role="status" className="text-sm text-muted-foreground">
+    {status === "queued" ? "Queued for an EC2 worker." : "Generator running on EC2."} You can close this page and return later.
+  </p>;
+  return source ? <div className="space-y-2">
+    <Button onClick={start} disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
+    {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+  </div> : null;
 }

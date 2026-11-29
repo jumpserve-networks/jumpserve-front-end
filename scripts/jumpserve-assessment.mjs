@@ -176,11 +176,12 @@ function connectorPost(origin, access) {
     }).finally(() => { refresh = undefined; });
     return refresh;
   }
-  return async input => {
+  return async (input, coordinatorKey) => {
     let current = await currentSession();
     if (current.expires_at <= Date.now() + 30_000) current = await renew(current.access_token);
     const post = () => request(new URL(access.resource, origin), {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${current.access_token}` },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${current.access_token}`,
+        ...(coordinatorKey ? { 'x-jumpserve-coordinator-key': coordinatorKey } : {}) },
       body: JSON.stringify(input),
     });
     let response = await post().catch(() => null);
@@ -235,8 +236,8 @@ async function start(origin, filename, id) {
 export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTION_SITE_ORIGIN) {
   const origin = originUrl(url);
   const post = connectorPost(origin, resultAccess);
-  const receipt = async (input, field) => {
-    const response = await post(input);
+  const receipt = async (input, field, coordinatorKey) => {
+    const response = await post(input, coordinatorKey);
     if (response.status !== 'saved_private' || !isResearchId(response[field])) {
       throw new Error(`JumpServe did not confirm the private ${input.action} save.`);
     }
@@ -258,6 +259,14 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       await uploadPaper(post, paper, id, bundle.paper);
       return receipt({ action: 'generator', assessment_id: id, bundle }, 'generator_result_id');
     },
+    async claimUploadedAssessment(leaseId, key) {
+      const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId }, key);
+      return response.job;
+    },
+    finishUploadedAssessment: (id, leaseId, bundle, key) => receipt({ action: 'finish_uploaded_assessment',
+      assessment_id: id, lease_id: leaseId, bundle }, 'generator_result_id', key),
+    failUploadedAssessment: (id, leaseId, key) => post({ action: 'fail_uploaded_assessment',
+      assessment_id: id, lease_id: leaseId }, key),
     verifier: (id, assessmentJson, scorecard, version) => receipt({ action: 'verifier', assessment_id: id,
       assessment_json: assessmentJson, scorecard, verifier_version: version }, 'verification_id'),
     coach: report => receipt({ action: 'coach', report }, 'coach_report_id'),

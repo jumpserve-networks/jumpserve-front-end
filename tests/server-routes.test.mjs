@@ -26,6 +26,8 @@ const replacements = {
       return {bundle:state.preview.bundle,pdfReady:owner&&state.preview.pdfReady};
     }
     export async function readLocalAssessmentSource(owner,assessmentId){globalThis.__routeState.sourceReads??=[];globalThis.__routeState.sourceReads.push({owner,assessmentId});return globalThis.__routeState.source??null;}
+    export function uploadedAssessmentCoordinator(){return globalThis.__routeState.coordinator??null;}
+    export async function readUploadedAssessmentStatus(){return globalThis.__routeState.uploadStatus??null;}
     export async function listSkillInstructionRevisions(){const state=globalThis.__routeState;state.skillHistoryReads=(state.skillHistoryReads??0)+1;if(state.skillHistoryError)throw state.skillHistoryError;return state.skillHistory??[];}
     export async function getSkillInstructions(role,versionId){const state=globalThis.__routeState;state.skillRead={role,versionId};if(state.skillHistoryError)throw state.skillHistoryError;return state.skillRevision??null;}
   `,
@@ -59,7 +61,7 @@ const replacements = {
   '@/app/components/research-workflow/assessment-detail': boundary('AssessmentDetail'),
   '@/app/components/research-workflow/paper-assessment': "export function PaperAssessment(props){globalThis.__routeState.captures.push({name:'PaperAssessment',props});return globalThis.__routeReact.createElement(globalThis.__routeReact.Fragment,null,props.header,props.children);}",
   '@/app/components/research-workflow/paper-assessment-steps': boundary('PaperAssessmentSteps'),
-  '@/app/components/research-workflow/local-assessment-upload': boundary('LocalAssessmentUpload'),
+  '@/app/components/research-workflow/local-assessment-upload': boundary('LocalAssessmentUpload')+boundary('UploadedAssessmentProgress'),
   '@/app/components/research-workflow/paper-review': boundary('PaperReviewPanel'),
   '@/app/components/research-workflow/claim-designer': boundary('ClaimDesigner'),
   '@/app/components/research-workflow/design-claim': boundary('DesignClaim'),
@@ -445,6 +447,21 @@ test('Step 1 shows private PDF upload and reveals the local prompt only after ve
  assert.equal(prompt,`Use the JumpServe Generator skill (jumpserve-paper-assessment) for ${ID}. Recreate the paper's testbed and run experiments to test its claims with fresh measurements. Use published figures and tables only as reference values.`);
  assert.ok(upload.querySelector('button[aria-label="Copy assessment prompt"]'));
  assert.ok(ready.querySelector(`a[href="${BASE}/api/assessment-source?assessment_id=${ID}"]`));
+});
+
+test('Step 1 shows the hosted run to its uploader and opens the canonical assessment after completion',async()=>{
+ state.user=google();
+ state.coordinator=OTHER;
+ const upload = await renderPage('newPaper', props());
+ assert.ok(upload.querySelector('[data-boundary="LocalAssessmentUpload"]'));
+ assert.equal(capture('LocalAssessmentUpload').hosted, true);
+ state.uploadStatus='running';
+ const running = await renderPage('newPaper', props({}, {assessment:ID}));
+ assert.equal(capture('UploadedAssessmentProgress').status, 'running');
+ assert.equal(running.querySelector('[aria-label="assessment prompt"]'), null);
+ assert.equal(state.sourceReads, undefined);
+ state.uploadStatus='completed';
+ await assert.rejects(pages.newPaper.default(props({}, {assessment:ID})), {code:'NEXT_REDIRECT',url:BASE+'/assessment/'+ID});
 });
 
 test('paper review and experiment design validate frozen identities before requesting authorization', async () => {

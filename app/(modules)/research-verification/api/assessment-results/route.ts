@@ -1,7 +1,7 @@
 import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, getSkillInstructions, previewAssessment, readLocalAssessmentSource, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256 } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -39,6 +39,31 @@ export async function POST(request: Request) {
   const fields = Object.keys(input).sort().join(",");
   const { action, assessment_id } = input;
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
+
+  if (action === "claim_uploaded_assessment" || action === "finish_uploaded_assessment" || action === "fail_uploaded_assessment") {
+    const { lease_id } = input;
+    try {
+      if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
+        return reply({ error: "Coordinator access is required." }, 403);
+      }
+      if (!isResearchId(lease_id)) return reply({ error: "A valid lease ID is required." }, 400);
+      if (action === "claim_uploaded_assessment" && fields === "action,lease_id") {
+        return reply({ job: await claimUploadedAssessment(lease_id) });
+      }
+      if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
+      if (action === "finish_uploaded_assessment" && fields === "action,assessment_id,bundle,lease_id") {
+        const id = await finishUploadedAssessment(assessment_id, lease_id, input.bundle);
+        return id ? saved({ assessment_id, generator_result_id: id }) : reply({ error: "The assessment lease is unavailable." }, 409);
+      }
+      if (action === "fail_uploaded_assessment" && fields === "action,assessment_id,lease_id") {
+        await failUploadedAssessment(assessment_id, lease_id);
+        return reply({ status: "recorded" });
+      }
+      return reply({ error: "Invalid assessment run operation." }, 400);
+    } catch {
+      return reply({ error: "JumpServe could not record the assessment run update." }, 503);
+    }
+  }
 
   try {
     if (action === "check" && fields === "action") return reply({ status: "ready", batch_guidance: true });

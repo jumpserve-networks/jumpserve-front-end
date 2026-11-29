@@ -1,0 +1,21 @@
+[Unit]
+Description=Run one queued JumpServe paper assessment
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ec2-user
+WorkingDirectory=/home/ec2-user/jumpserve-batch/current
+Environment=HOME=/home/ec2-user
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=JUMPSERVE_RUNS_DIRECTORY=/home/ec2-user/jumpserve-runs
+EnvironmentFile=/etc/jumpserve-synthetic-batch.env
+EnvironmentFile=/etc/jumpserve-uploaded-assessment.env
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p ${JUMPSERVE_RUNS_DIRECTORY}
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 --no-fork ${JUMPSERVE_RUNS_DIRECTORY}/batch.lock /usr/bin/env node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/lib/register-typescript.mjs scripts/run-jumpserve-uploaded-assessment.mjs
+KillMode=mixed
+TimeoutStartSec=110min
+TimeoutStopSec=360
+NoNewPrivileges=yes

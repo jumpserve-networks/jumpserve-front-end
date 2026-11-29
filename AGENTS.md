@@ -28,8 +28,10 @@ idempotent submission.
 
 Next.js serves the website and validates bundles through MCP. Supabase records
 saved assessments and shared measurements. Keep the former hosted paper
-generation and OpenClaw supervisor services retired. The separate AWS training
-coordinator runs synthetic evaluations from the website. See
+generation and OpenClaw supervisor services retired. The AWS coordinator runs
+synthetic evaluations and, when enabled, queued uploads from signed-in users.
+Uploaded papers use a fresh Generator worker with isolated experiment networking.
+The coordinator saves the validated result under the uploader's assessment ID. See
 [the training batch workflow](docs/synthetic-assessment-batch.md) and
 [the hosted assessment retirement record](https://github.com/jumpserve-networks/jumpserve-infra/blob/main/docs/local-assessment-retirement-v1.md).
 

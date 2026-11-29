@@ -1,6 +1,6 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, readLocalAssessmentSource, reserveLocalAssessmentSource } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
 import { isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -47,10 +47,17 @@ export async function POST(request: Request) {
       return Response.json(cli ? { status: ticket.status, upload_url: ticket.uploadUrl }
         : { status: ticket.status, path: ticket.path, token: ticket.token }, { headers });
     }
-    if (action === "verify") {
+    if (action === "verify" || action === "start") {
+      if (action === "start" && (cli || !uploadedAssessmentCoordinator())) {
+        return failure("EC2 assessment starts are unavailable.", 404);
+      }
       const source = await readLocalAssessmentSource(ownerId, assessment_id);
-      return source && source.sha256 === sha256 && source.byte_count === byte_count ? Response.json({ status: "ready" }, { headers })
-        : failure("JumpServe could not verify the uploaded PDF. Retry with the same file.", 404);
+      if (!source || source.sha256 !== sha256 || source.byte_count !== byte_count) {
+        return failure("JumpServe could not verify the uploaded PDF. Retry with the same file.", 404);
+      }
+      if (action === "verify") return Response.json({ status: "ready" }, { headers });
+      const status = await queueUploadedAssessment(ownerId, assessment_id);
+      return status ? Response.json({ status }, { status: 202, headers }) : failure("PDF unavailable.", 404);
     }
     return failure("Unknown PDF upload operation.", 400);
   } catch {

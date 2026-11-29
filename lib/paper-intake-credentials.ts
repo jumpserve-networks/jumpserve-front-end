@@ -1,7 +1,7 @@
 import "server-only";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 
-type Credentials = { openaiApiKey: string; supabaseSecret: string; openaiWebhookSecret?: string };
+type Credentials = { openaiApiKey: string; supabaseSecret: string; openaiWebhookSecret?: string; uploadedAssessmentCoordinatorKey?: string };
 // These are application credentials, shared across requests and never user data.
 let cached: { id: string; expires: number; value: Promise<Credentials> } | undefined;
 export async function paperIntakeCredentials(): Promise<Credentials | null> {
@@ -17,7 +17,10 @@ export async function paperIntakeCredentials(): Promise<Credentials | null> {
         const result = await client.send(new GetSecretValueCommand({ SecretId: id }), { abortSignal: AbortSignal.timeout(8000) });
         const secret = JSON.parse(result.SecretString ?? "null");
         if (!secret || typeof secret.OPENAI_API_KEY !== "string" || !secret.OPENAI_API_KEY.trim() || typeof secret.SUPABASE_SECRET_KEY !== "string" || !secret.SUPABASE_SECRET_KEY.trim()) throw new Error("Incomplete server credentials");
-        return { openaiApiKey: secret.OPENAI_API_KEY, supabaseSecret: secret.SUPABASE_SECRET_KEY, ...(typeof secret.OPENAI_WEBHOOK_SECRET === "string" && secret.OPENAI_WEBHOOK_SECRET.trim() ? { openaiWebhookSecret: secret.OPENAI_WEBHOOK_SECRET } : {}) };
+        return { openaiApiKey: secret.OPENAI_API_KEY, supabaseSecret: secret.SUPABASE_SECRET_KEY,
+          ...(typeof secret.OPENAI_WEBHOOK_SECRET === "string" && secret.OPENAI_WEBHOOK_SECRET.trim() ? { openaiWebhookSecret: secret.OPENAI_WEBHOOK_SECRET } : {}),
+          ...(typeof secret.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY === "string"
+            ? { uploadedAssessmentCoordinatorKey: secret.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY } : {}) };
       } catch { throw new Error("Paper preparation server credentials are temporarily unavailable."); }
       finally { client.destroy(); }
     })();

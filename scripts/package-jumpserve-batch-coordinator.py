@@ -12,8 +12,11 @@ FILES = (
     "package.json", "package-lock.json",
     "scripts/jumpserve-assessment.mjs", "scripts/jumpserve-synthetic-batch.Dockerfile",
     "scripts/jumpserve-synthetic-ec2-worker.mjs", "scripts/jumpserve-synthetic-ec2.py",
+    "scripts/jumpserve-collect-worker-output.py",
     "scripts/run-jumpserve-synthetic-batch.mjs",
     "scripts/jumpserve-training-batch@.service", "scripts/run-jumpserve-training-batch.py",
+    "scripts/run-jumpserve-uploaded-assessment.mjs",
+    "scripts/jumpserve-uploaded-assessment.service", "scripts/jumpserve-uploaded-assessment.timer",
 )
 TREES = {
     "scripts/jumpserve-linux-testbed": (".py", ".sh"),

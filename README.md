@@ -23,8 +23,14 @@ The marketplace README has the GitHub install commands for both clients.
 Start a new client session after installing. Connect JumpServe to receive a
 website link when your assessment finishes.
 
-In **Assess a Paper**, sign in and upload the PDF in Step 1. Paste the
-provided prompt into Claude Code or Codex with the JumpServe plugin connected.
+In **Assess a Paper**, sign in and upload the PDF in Step 1. When EC2
+assessments are enabled, the upload queues a Generator run and shows its
+progress. JumpServe saves the validated result in Supabase under the upload's
+assessment ID and opens the completed assessment.
+[Set up the coordinator](docs/synthetic-assessment-batch.md#uploaded-paper-assessments)
+
+For local execution, use the upload prompt in Claude Code or Codex with the
+JumpServe plugin connected.
 The plugin downloads the verified PDF by assessment ID. Connect with the same
 Google account and authorize PDF downloads if your connection only supports sharing.
 JumpServe attaches the Step 1 PDF when the plugin saves the results privately.

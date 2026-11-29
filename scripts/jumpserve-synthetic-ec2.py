@@ -37,6 +37,8 @@ dnf -qy install docker nodejs24 iptables-nft
 systemctl enable --now docker
 usermod -aG docker ec2-user
 iptables -I INPUT 1 -i docker0 -j DROP
+iptables -I INPUT 1 -i js-assessment -j DROP
+iptables -I DOCKER-USER 1 -i js-assessment ! -o js-assessment -j DROP
 iptables -I INPUT 1 -i docker0 -m conntrack --ctstate ESTABLISHED -j ACCEPT
 iptables -I DOCKER-USER 1 -i docker0 -d 169.254.0.0/16 -j DROP
 iptables -I DOCKER-USER 1 -i docker0 -d 10.233.0.0/24 -j DROP
