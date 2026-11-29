@@ -8,7 +8,7 @@ import { LocalDateTime } from "@/app/components/user-preferences";
 import { requireGoogleUser } from "@/lib/auth";
 import { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, listTrainingBatches } from "@/lib/synthetic-batch-server";
 import { TRAINING_BATCHES_PATH } from "@/lib/test-modules";
-import { trainingBatchStatusLabels } from "@/lib/training-batch";
+import { trainingBatchStatusLabels, trainingSetLabels } from "@/lib/training-batch";
 
 export const dynamic = "force-dynamic";
 
@@ -28,15 +28,17 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
       {source?.kind === "local" ? <p className="text-sm text-muted-foreground">Showing archived local batches.</p> : null}
       {history.batches.length ? <div className="content-panel rounded-lg border">
         <TrainingBatchOutcomeLegend />
-        <Table className="min-w-[34rem]">
+        <Table className="min-w-[38rem]">
           <TableCaption className="sr-only">Training batch history</TableCaption>
           <TableHeader><TableRow>
             <TableHead scope="col">Batch</TableHead>
+            <TableHead scope="col">Training set</TableHead>
             <TableHead scope="col">Date</TableHead>
             <TableHead scope="col">Status</TableHead>
             <TableHead scope="col">Paper outcomes</TableHead>
           </TableRow></TableHeader>
           <TableBody>{history.batches.map(batch => <TrainingBatchHistoryRow key={batch.id} batchId={batch.id}>
+            <TableCell>{trainingSetLabels[batch.trainingSet]}</TableCell>
             <TableCell><LocalDateTime value={batch.recordedAt} /></TableCell>
             <TableCell><Badge variant={batch.status === "failed" || batch.status === "stopped" ? "destructive" : "secondary"}>{trainingBatchStatusLabels[batch.status]}</Badge></TableCell>
             <TableCell>{batch.total ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">

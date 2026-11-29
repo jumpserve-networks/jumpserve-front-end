@@ -1,9 +1,11 @@
 # Synthetic training batches
 
 The configured owner starts a batch from **Training Batches** at
-`/research-verification/training-batches`. The site assigns the next positive
+`/research-verification/training-batches` by choosing **Training Set 1** or
+**Training Set 2** and clicking **Start synthetic batch**. The site assigns the next positive
 integer ID, records the request and dispatches a fixed AWS Systems Manager
-command. The browser opens `/research-verification/training-batch/<id>` after
+command. The selected set appears in batch history and details. The browser opens
+`/research-verification/training-batch/<id>` after
 the request is recorded. Concurrent launches reserve distinct IDs using a
 conditional update of the batch sequence in the private S3 bucket. A failed
 request can leave a gap in the sequence.
@@ -36,7 +38,7 @@ connection metadata. The live relay sends terminal output directly to viewers.
 ## Start and monitor batches from Codex
 
 Use the JumpServe MCP connection. Any signed-in viewer can call
-`get_training_batch` with the integer `batch_id` to read paper status, scores,
+`get_training_batch` with the integer `batch_id` to read the training set, paper status, scores,
 assessment IDs, pinned skill versions and step timings.
 
 The configured owner grants the connector `training-batches:start` permission
@@ -48,16 +50,20 @@ codex mcp login jumpserve --no-browser --scopes assessments:share,assessments:re
 ```
 
 Open the printed link yourself and approve the connection. When the owner requests a run, call
-`start_training_batch` with a freshly generated `request_id` UUID. It returns
-the numeric ID and detail URL. Reuse that UUID if the response is lost or the
-start is unconfirmed. The UUID maps to the same batch, and the coordinator guards
+`start_training_batch` with a freshly generated `request_id` UUID. Pass
+`training_set: "training-set-2"` to use Training Set 2. An omitted set uses
+Training Set 1. It returns the numeric ID, selected set, and detail URL.
+Reuse the same UUID and set if the response is lost or the start is unconfirmed.
+The UUID maps to the same batch, and the coordinator guards
 against running that batch twice. Use the numeric ID for subsequent progress
 checks. Both tools run without a browser session.
 
 ## What a batch runs
 
-The coordinator reads `pdfs/synthetic_papers` in filename order and binds each
-PDF to exactly one answer key by SHA-256. It uses the same Generator and Verifier
+The coordinator reads the selected set from the private request. It reads
+`pdfs/synthetic_papers/<set>` in filename order and binds each PDF to exactly
+one key under `answer-keys/<set>` by SHA-256. Older requests and legacy
+coordinator inputs map to Training Set 1. It uses the same Generator and Verifier
 skills as the JumpServe plugin. The coordinator fetches both published
 workflows before starting workers, verifies their checksums, and pins their
 versions for the batch. If a workflow is unavailable, the batch reports the
@@ -103,7 +109,10 @@ in the separate Codex client container.
 ## Coordinator setup
 
 Deploy the coordinator stack with `EnableWebBatchStart=true` and install the
-matching coordinator package. Install `jumpserve-training-batch@.service`
+matching coordinator package. Apply the coordinator request-object read policy
+and install both corpora privately before releasing the website and MCP set
+selectors. The coordinator package builder includes both corpora when run in a
+checkout containing the private inputs. Install `jumpserve-training-batch@.service`
 under `/etc/systemd/system/`, then run `sudo systemctl daemon-reload`. The
 coordinator's SSM Agent must support command-document environment variable
 interpolation (version 3.3.2746.0 or later).

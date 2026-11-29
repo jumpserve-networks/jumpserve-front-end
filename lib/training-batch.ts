@@ -80,6 +80,7 @@ export type TrainingBatchSnapshot = {
 
 export type TrainingBatch = Omit<TrainingBatchSnapshot, "status" | "updatedAt"> & {
   id: number;
+  trainingSet: TrainingSetId;
   canViewAssessmentLinks?: true;
   canStop?: true;
   status: TrainingBatchSnapshot["status"] | "requested" | "unconfirmed";

@@ -331,7 +331,7 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
         saveVerifier: async (prepared, assessmentId, version) => { assert.equal(assessmentId, id); assert.equal(version, '1.0.0'); verifierResult = prepared; return id; },
         saveCoach: async prepared => { coachResult = prepared; return id; },
         getTrainingBatch: async value => value === batch.id ? batch : null,
-        startTrainingBatch: async requestId => { startRequests.push(requestId); return batch.id; },
+        startTrainingBatch: async (requestId, trainingSet) => { startRequests.push({ requestId, trainingSet }); return batch.id; },
         submit: async value => {
           assert.equal(value, id);
           if (!approved) throw new Error('Owner approval is required.');
@@ -349,6 +349,7 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
     const [readBatch, startBatch] = tools.slice(-2);
     assert.equal(readBatch.annotations.readOnlyHint, true);
     assert.equal(startBatch.annotations.idempotentHint, true);
+    assert.deepEqual(startBatch.inputSchema.properties.training_set.enum, ['training-set-1', 'training-set-2']);
     const batchUrl = origin + '/research-verification/training-batch/12';
     assert.deepEqual((await client.callTool({ name: readBatch.name, arguments: { batch_id: 12 } })).structuredContent,
       { ...batch, batch_url: batchUrl });
@@ -357,8 +358,8 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
     }
     assert.equal((await client.callTool({ name: startBatch.name, arguments: { request_id: id, workers: 20 } })).isError, true);
     assert.deepEqual((await client.callTool({ name: startBatch.name, arguments: { request_id: id } })).structuredContent,
-      { batch_id: 12, batch_url: batchUrl });
-    assert.deepEqual(startRequests, [id]);
+      { batch_id: 12, batch_url: batchUrl, training_set: 'training-set-1' });
+    assert.deepEqual(startRequests, [{ requestId: id, trainingSet: 'training-set-1' }]);
     assert.equal(guidanceTool.annotations.readOnlyHint, true);
     const guidance = args => client.callTool({ name: guidanceTool.name, arguments: args });
     assert.deepEqual((await guidance({ role: 'generator' })).structuredContent, activeGuidance);
@@ -465,7 +466,7 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
       'export async function connectorActor(token){return token.startsWith("n") ? "other-viewer" : "fixture-owner"}; export async function connectorMayStartTraining(token){return token.startsWith("s")}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}'
     ) };
     if (name === '@/lib/synthetic-batch-server') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
-      'export const getSyntheticBatchConfiguration = () => ({ ownerId: "fixture-owner" }); export const getTrainingBatchHistorySource = () => ({ kind: "s3" }); export async function readTrainingBatch(source,id,actor){return {id,status:actor === "other-viewer" ? "running" : "completed"}}; export async function requestSyntheticBatchStart(config,requestId){if(config.ownerId !== "fixture-owner" || !requestId) throw Error("wrong request"); return 12;}'
+      'export class TrainingSetSelectionConflict extends Error {} export const getSyntheticBatchConfiguration = () => ({ ownerId: "fixture-owner" }); export const getTrainingBatchHistorySource = () => ({ kind: "s3" }); export async function readTrainingBatch(source,id,actor){return {id,trainingSet:"training-set-2",status:actor === "other-viewer" ? "running" : "completed"}}; export async function requestSyntheticBatchStart(config,requestId){if(config.ownerId !== "fixture-owner" || !requestId) throw Error("wrong request"); return config.trainingSet === "training-set-2" ? 13 : config.trainingSet === "training-set-1" ? 12 : 14;}'
     ) };
     return next(name, context);
   } });
@@ -498,14 +499,24 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
     }));
     const viewer = await batchCall('n', 'get_training_batch', { batch_id: 12 });
     assert.equal(viewer.status, 200);
-    assert.equal((await viewer.json()).result.structuredContent.status, 'running');
+    const viewerData = (await viewer.json()).result.structuredContent;
+    assert.equal(viewerData.status, 'running');
+    assert.equal(viewerData.trainingSet, 'training-set-2');
     assert.equal((await batchCall('n', 'start_training_batch', { request_id: id })).status, 403);
     const denied = await batchCall('a', 'start_training_batch', { request_id: id });
     assert.equal(denied.status, 403);
     assert.match(denied.headers.get('www-authenticate'), /insufficient_scope.*training-batches:start/);
     const allowed = await batchCall('s', 'start_training_batch', { request_id: id });
     assert.equal(allowed.status, 200);
-    assert.equal((await allowed.json()).result.structuredContent.batch_id, 12);
+    const legacyStart = (await allowed.json()).result.structuredContent;
+    assert.equal(legacyStart.batch_id, 12);
+    assert.equal(legacyStart.training_set, 'training-set-1');
+    const selected = await batchCall('s', 'start_training_batch', { request_id: id, training_set: 'training-set-2' });
+    const selectedStart = (await selected.json()).result.structuredContent;
+    assert.equal(selectedStart.batch_id, 13);
+    assert.equal(selectedStart.training_set, 'training-set-2');
+    const invalid = await batchCall('s', 'start_training_batch', { request_id: id, training_set: '../other' });
+    assert.equal((await invalid.json()).result.isError, true);
   } finally {
     scope.deregister();
     for (const key of ['JUMPSERVE_MCP_ENABLED', 'NEXT_PUBLIC_SITE_URL']) {

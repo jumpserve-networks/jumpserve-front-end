@@ -2,7 +2,7 @@ import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MC
 import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment } from "@/lib/jumpserve-mcp-store";
 import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
 import { MAX_VERIFIER_REQUEST_BYTES } from "@/lib/jumpserve-verification";
-import { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, readTrainingBatch, requestSyntheticBatchStart } from "@/lib/synthetic-batch-server";
+import { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, readTrainingBatch, requestSyntheticBatchStart, TrainingSetSelectionConflict } from "@/lib/synthetic-batch-server";
 
 export const runtime = "nodejs";
 
@@ -88,11 +88,12 @@ export async function POST(request: Request) {
         throw new Error("Training batch progress could not be loaded.");
       }
     },
-    startTrainingBatch: async requestId => {
+    startTrainingBatch: async (requestId, trainingSet) => {
       if (!trainingConfiguration) throw new Error("Training batch start is unavailable.");
       try {
-        return await requestSyntheticBatchStart(trainingConfiguration, requestId);
-      } catch {
+        return await requestSyntheticBatchStart({ ...trainingConfiguration, trainingSet }, requestId);
+      } catch (error) {
+        if (error instanceof TrainingSetSelectionConflict) throw error;
         throw new Error("The training batch request could not be confirmed. Retry with the same request_id.");
       }
     },

@@ -83,7 +83,7 @@ test('the stop control sends one request and waits for the coordinator to report
   assert.equal(screen.queryByText(/Stop requested/), null);
 });
 
-test('the batch launcher sends one request and navigates to its own progress page', async t => {
+test('the batch launcher submits the selected training set once and opens its progress page', async t => {
   const batchId = 12;
   const navigations = [];
   globalThis.__trainingBatchNavigate = path => navigations.push(path);
@@ -92,18 +92,29 @@ test('the batch launcher sends one request and navigates to its own progress pag
   const title = 'Training Batches';
   const { container, rerender } = render(React.createElement(StartSyntheticBatch, { title, disabled: true }));
   const button = screen.getByRole('button', { name: 'Start synthetic batch' });
-  assert.equal(button.parentElement, screen.getByRole('heading', { name: title }).parentElement);
+  const select = screen.getByRole('combobox', { name: 'Training set' });
+  assert.equal(button.parentElement.parentElement, screen.getByRole('heading', { name: title }).parentElement);
   assert.ok(button.disabled);
+  assert.ok(select.disabled);
+  assert.ok(within(select).getByText('Training Set 1'));
   fireEvent.click(button);
   assert.equal(fetch.mock.callCount(), 0);
   rerender(React.createElement(StartSyntheticBatch, { title, disabled: false }));
   assert.equal(button.disabled, false);
+  fireEvent.keyDown(select, { key: 'ArrowDown' });
+  const setTwo = await screen.findByRole('option', { name: 'Training Set 2' });
+  fireEvent.pointerDown(setTwo, { pointerType: 'mouse', button: 0 });
+  fireEvent.click(setTwo);
+  assert.ok(within(select).getByText('Training Set 2'));
   assert.equal(container.querySelector('.training-batch-launch-graphic'), null);
   fireEvent.click(button);
   fireEvent.click(button);
   assert.equal(fetch.mock.callCount(), 1);
-  assert.deepEqual(fetch.mock.calls[0].arguments, ['/research-verification/api/synthetic-batch/start', { method: 'POST' }]);
+  assert.deepEqual(fetch.mock.calls[0].arguments, ['/research-verification/api/synthetic-batch/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"trainingSet":"training-set-2"}',
+  }]);
   assert.ok(screen.getByRole('button', { name: 'Requesting start…' }).disabled);
+  assert.ok(select.disabled);
   assert.equal(screen.getByRole('status').textContent, 'Waiting for the AWS coordinator');
   assert.equal(container.querySelector('.training-batch-launch-graphic')?.getAttribute('aria-hidden'), 'true');
   await act(async () => resolve(Response.json({ batchId }, { status: 202 })));
@@ -112,13 +123,14 @@ test('the batch launcher sends one request and navigates to its own progress pag
 
 test('the launch graphic stays through coordinator preparation and disappears when the batch runs', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const initial = { id: 12, status: 'requested', stale: false, requestedAt: null, startedAt: null,
+  const initial = { id: 12, status: 'requested', trainingSet: 'training-set-2', stale: false, requestedAt: null, startedAt: null,
     updatedAt: null, finishedAt: null, stopPhase: null, versions: { generator: null, verifier: null }, papers: [] };
   const statuses = ['unconfirmed', 'preparing', 'running'];
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ...initial, status: statuses.shift() }));
   const { container } = render(React.createElement(TrainingBatchProgress, { id: 12, initial }));
   const graphic = () => container.querySelector('.training-batch-launch-graphic');
   assert.ok(graphic());
+  assert.ok(screen.getByText('Training Set 2'));
   assert.equal(screen.getByRole('status').textContent, 'Waiting for the coordinator');
   for (const label of ['Start unconfirmed', 'Preparing the batch']) {
     await act(async () => { t.mock.timers.tick(10_000); });
