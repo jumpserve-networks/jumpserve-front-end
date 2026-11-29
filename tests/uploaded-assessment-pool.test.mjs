@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
+import { test } from 'node:test';
+import { runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+
+const volumes = Array.from({ length: 20 }, (_, index) => `vol-${index.toString(16).padStart(17, '0')}`);
+const network = {
+  JUMPSERVE_WORKER_ZONE: 'us-east-1a',
+  JUMPSERVE_WORKER_SUBNET_ID: 'subnet-0123456789abcdef0',
+  JUMPSERVE_WORKER_SECURITY_GROUP_ID: 'sg-0123456789abcdef0',
+};
+
+test('upload workers use the full configured pool and retain single-session compatibility', () => {
+  assert.deepEqual(workerSettings({ ...network, JUMPSERVE_WORKER_AUTH_VOLUMES: volumes.join(', ') }).volumes, volumes);
+  assert.deepEqual(workerSettings({ ...network, JUMPSERVE_WORKER_AUTH_VOLUME: volumes[0] }).volumes, volumes.slice(0, 1));
+  for (const invalid of ['', `${volumes[0]},${volumes[0]}`, `${volumes[0]},bad-slot`]) {
+    assert.throws(() => workerSettings({ ...network, JUMPSERVE_WORKER_AUTH_VOLUMES: invalid }), /distinct signed-in volumes/);
+  }
+});
+
+test('the idle coordinator checks an empty queue only once per invocation', async t => {
+  const claim = t.mock.fn(async () => null);
+  const completed = await runUploadedAssessmentPool(volumes, {
+    claim, run: () => assert.fail('Started a worker without a job'), signal: new AbortController().signal,
+    waitForWork: () => assert.fail('Held the batch lock with no work'),
+  });
+  assert.equal(completed, true);
+  assert.equal(claim.mock.callCount(), 1);
+});
+
+test('uploads can start during other runs and a failed slot leaves its peers running', async t => {
+  const queue = ['first'];
+  const active = new Map();
+  const used = [];
+  const leases = new Set();
+  const claim = t.mock.fn(async lease => {
+    assert.ok(!leases.has(lease));
+    leases.add(lease);
+    return queue.shift() ?? null;
+  });
+  const run = async (job, _lease, volume) => {
+    assert.ok(!active.has(volume), 'A session volume was reused before its previous run finished');
+    used.push([job, volume]);
+    const finish = Promise.withResolvers();
+    active.set(volume, finish);
+    try {
+      await finish.promise;
+    } finally {
+      active.delete(volume);
+    }
+  };
+  let polls = 0;
+  const completed = await runUploadedAssessmentPool(volumes.slice(0, 2), {
+    claim, run, signal: new AbortController().signal,
+    waitForWork: async () => {
+      switch (++polls) {
+        case 1:
+          assert.deepEqual(used, [['first', volumes[0]]]);
+          assert.equal(claim.mock.callCount(), 2);
+          queue.push('second', 'third');
+          break;
+        case 2:
+          assert.deepEqual(used.at(-1), ['second', volumes[1]]);
+          assert.equal(claim.mock.callCount(), 3);
+          assert.equal(active.size, 2);
+          active.get(volumes[0]).resolve();
+          break;
+        case 3:
+          assert.deepEqual(used.at(-1), ['third', volumes[0]]);
+          active.get(volumes[1]).reject(new Error('Worker failure'));
+          queue.push('fourth');
+          break;
+        case 4:
+          assert.equal(claim.mock.callCount(), 4);
+          assert.ok(active.has(volumes[0]));
+          active.get(volumes[0]).resolve();
+          break;
+        case 5:
+          assert.deepEqual(used.at(-1), ['fourth', volumes[0]]);
+          active.get(volumes[0]).resolve();
+          break;
+        default: assert.fail('Unexpected poll');
+      }
+      await setImmediate();
+    },
+  });
+  assert.equal(completed, false);
+  assert.equal(used.length, 4);
+  assert.equal(active.size, 0);
+});
+
+test('twenty queued uploads can run concurrently with one lease per session volume', async () => {
+  const controller = new AbortController();
+  const claimed = new Set();
+  const workers = new Map();
+  const completed = await runUploadedAssessmentPool(volumes, {
+    signal: controller.signal,
+    claim: async lease => {
+      claimed.add(lease);
+      return { lease };
+    },
+    run: async (job, lease, volume) => {
+      assert.equal(lease, job.lease);
+      assert.ok(!workers.has(volume));
+      const finish = Promise.withResolvers();
+      workers.set(volume, finish);
+      await finish.promise;
+    },
+    waitForWork: async () => {
+      try {
+        assert.equal(claimed.size, 20);
+        assert.deepEqual([...workers.keys()], volumes);
+      } finally {
+        controller.abort();
+        for (const finish of workers.values()) finish.resolve();
+      }
+    },
+  });
+  assert.equal(completed, false);
+});

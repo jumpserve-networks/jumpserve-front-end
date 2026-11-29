@@ -5,7 +5,7 @@ import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -144,6 +144,26 @@ export async function readUploadedAssessmentStatus(owner: string, assessmentId: 
     .overrideTypes<{ status: UploadedAssessmentStatus }, { merge: false }>();
   if (error) throw new Error("JumpServe could not load the assessment run.");
   return data?.status ?? null;
+}
+
+export async function listInProgressAssessments(owner: string) {
+  const db = await serviceDatabase();
+  const assessments: InProgressAssessment[] = [];
+  const pageSize = 100;
+  // Page by immutable ID so a run finishing between reads cannot shift the next page.
+  for (;;) {
+    const query = db.from("research_uploaded_assessment_runs")
+      .select("assessment_id,status,requested_at")
+      .eq("owner_id", owner).in("status", ["queued", "running"])
+      .order("assessment_id").limit(pageSize);
+    const last = assessments.at(-1);
+    if (last) query.gt("assessment_id", last.assessment_id);
+    const { data, error } = await query.overrideTypes<InProgressAssessment[], { merge: false }>();
+    if (error) throw new Error("JumpServe could not load assessments in progress.");
+    assessments.push(...data);
+    if (data.length < pageSize) break;
+  }
+  return assessments.sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at));
 }
 
 export async function queueUploadedAssessment(owner: string, assessmentId: string): Promise<UploadedAssessmentStatus | null> {

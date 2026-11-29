@@ -1,11 +1,17 @@
 import { NEW_ASSESSMENT_PATH, RESEARCH_WORKFLOW_MODULE_PATH } from "@/lib/test-modules";
 
 export const LOCAL_ASSESSMENT_SOURCE_API = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/assessment-source`;
+export const IN_PROGRESS_ASSESSMENTS_API = `${LOCAL_ASSESSMENT_SOURCE_API}/in-progress`;
 export const PRIVATE_EVALUATION_RESULTS_API = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/assessment-results`;
 export const PAPER_UPLOAD_BUCKET = "research-paper-uploads";
 
 export type LocalAssessmentSource = { sha256: string; byte_count: number };
 export type UploadedAssessmentStatus = "queued" | "running" | "completed" | "failed";
+export type InProgressAssessment = {
+  assessment_id: string;
+  status: "queued" | "running";
+  requested_at: string;
+};
 
 export function isUploadedAssessmentStatus(value: unknown): value is UploadedAssessmentStatus {
   return value === "queued" || value === "running" || value === "completed" || value === "failed";

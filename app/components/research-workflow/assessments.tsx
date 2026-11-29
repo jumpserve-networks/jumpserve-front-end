@@ -16,32 +16,41 @@ import { assessmentListPath, loadAssessmentList, type AssessmentListOptions, typ
 import { PaperAuthors, usePaperBibliography } from "./paper-bibliography";
 import { ResearchHeader } from "./header";
 import { DeleteAssessment } from "./delete-assessment";
+import { InProgressAssessments } from "./in-progress-assessments";
 
-export function Assessments({ before, mine = false, name = "", view = "table" }: AssessmentListOptions) {
+export function Assessments({ before, mine = false, inProgress = false, name = "", view = "table" }: AssessmentListOptions) {
   const preferences = useUserPreferences();
   const userId = preferences?.userId;
-  const returnPath = assessmentListPath({ mine, before, name, view });
+  const returnPath = assessmentListPath({ mine, inProgress, before, name, view });
+  const activeTab = inProgress ? "in-progress" : mine ? "mine" : "all";
+  const tabs = [
+    { id: "all", label: "All Assessments", href: assessmentListPath({ name, view }) },
+    { id: "mine", label: "My Assessments", href: assessmentListPath({ mine: true, name, view }) },
+    { id: "in-progress", label: "In Progress Assessments", href: assessmentListPath({ inProgress: true, name, view }) },
+  ];
   return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessments">
     <ResearchHeader title="Assessments" showModuleLabel={false} />
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <nav aria-label="Assessment filter" className="flex w-fit max-w-full bg-muted/40 p-1">
-        <Button size="sm" variant={mine ? "ghost" : "secondary"} nativeButton={false} render={<Link href={assessmentListPath({ name, view })} aria-current={!mine ? "page" : undefined} />}>All Assessments</Button>
-        <Button size="sm" variant={mine ? "secondary" : "ghost"} nativeButton={false} render={<Link href={assessmentListPath({ mine: true, name, view })} aria-current={mine ? "page" : undefined} />}>My Assessments</Button>
+      <nav aria-label="Assessment filter" className="flex w-fit max-w-full flex-wrap bg-muted/40 p-1">
+        {tabs.map(tab => <Button key={tab.id} size="sm" variant={activeTab === tab.id ? "secondary" : "ghost"} nativeButton={false}
+          render={<Link href={tab.href} aria-current={activeTab === tab.id ? "page" : undefined} />}>{tab.label}</Button>)}
       </nav>
-      <nav aria-label="Assessment view" className="flex w-fit bg-muted/40 p-1">
+      {!inProgress ? <nav aria-label="Assessment view" className="flex w-fit bg-muted/40 p-1">
         {(["card", "table"] as const).map(option => <Button key={option} size="sm" variant={view === option ? "secondary" : "ghost"} nativeButton={false} render={<Link href={assessmentListPath({ mine, before, name, view: option })} scroll={false} aria-current={view === option ? "page" : undefined} />}>{option === "card" ? "Card" : "Table"}</Button>)}
-      </nav>
+      </nav> : null}
     </div>
     <div className="flex flex-wrap items-end gap-3">
-      <Form action={ASSESSMENTS_PATH} className="flex min-w-0 flex-[1_1_18rem] flex-wrap items-end gap-2">
+      {!inProgress ? <Form action={ASSESSMENTS_PATH} className="flex min-w-0 flex-[1_1_18rem] flex-wrap items-end gap-2">
         {mine ? <Input type="hidden" name="mine" value="1" readOnly /> : null}
         {view === "card" ? <Input type="hidden" name="view" value="card" readOnly /> : null}
         <label className="min-w-0 flex-1 space-y-1 text-sm sm:max-w-md"><span>Filter by name</span><Input name="name" type="search" defaultValue={name} maxLength={200} placeholder="Assessment, author or initiator" /></label>
         <Button type="submit" variant="outline">Filter</Button>
         {name ? <Button variant="ghost" nativeButton={false} render={<Link href={assessmentListPath({ mine, view })} />}>Clear</Button> : null}
-      </Form>
-      {mine && !userId ? <div className="mt-3 w-full">
+      </Form> : null}
+      {(mine || inProgress) && !userId ? <div className="mt-3 w-full">
         {preferences?.loading ? <p role="status">Checking sign-in…</p> : preferences?.error ? <div role="alert" className="content-panel space-y-3 rounded-lg border p-4 text-sm"><p>{preferences.error}</p><Button variant="outline" onClick={() => preferences.refresh()}>Retry sign-in check</Button></div> : <p className="content-panel rounded-lg border p-4 text-sm"><Link className="underline" href={`/login?${new URLSearchParams({ next: returnPath })}`}>Sign in</Link> to view your assessments.</p>}
+      </div> : inProgress && userId ? <div className="w-full min-w-0">
+        <InProgressAssessments key={userId} userId={userId} />
       </div> : <AssessmentList key={`${mine ? "mine" : "all"}:${userId ?? "anonymous"}:${before ?? "newest"}:${name}`} before={before} userId={userId ?? undefined} mine={mine} name={name} view={view} />}
     </div>
   </main>;

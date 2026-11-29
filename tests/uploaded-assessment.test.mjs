@@ -26,7 +26,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator, listInProgressAssessments } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -50,6 +50,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 const { GET: source, POST: start } = await import('../app/(modules)/research-verification/api/assessment-source/route.ts');
+const { GET: inProgress } = await import('../app/(modules)/research-verification/api/assessment-source/in-progress/route.ts');
 const { POST: worker } = await import('../app/(modules)/research-verification/api/assessment-results/route.ts');
 hook.deregister();
 
@@ -83,6 +84,50 @@ test('assessment status requires the uploader and returns only the current phase
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await response.json(), { status: 'running' });
+});
+
+test('the in-progress endpoint queries only active rows for the verified user and follows the ID cursor', async t => {
+  for (const [key, value] of Object.entries({
+    NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example',
+    SUPABASE_SECRET_KEY: 'test-service-key',
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({
+    assessment_id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    status: 'queued', requested_at: '2026-11-29T12:00:00Z',
+  }));
+  const newest = { assessment_id: assessmentId, status: 'running', requested_at: '2026-11-29T12:30:00Z' };
+  const fetch = t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    const params = url.searchParams;
+    assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
+    assert.equal(params.get('select'), 'assessment_id,status,requested_at');
+    assert.equal(params.get('status'), 'in.(queued,running)');
+    assert.equal(params.get('order'), 'assessment_id.asc');
+    assert.equal(params.get('limit'), '100');
+    if (params.get('owner_id') === 'eq.' + owner) return Response.json([]);
+    assert.equal(params.get('owner_id'), 'eq.' + uploader);
+    if (!params.has('assessment_id')) return Response.json(firstPage);
+    assert.equal(params.get('assessment_id'), 'gt.' + firstPage.at(-1).assessment_id);
+    return Response.json([newest]);
+  });
+  const get = bearer => inProgress(new Request(origin + '/research-verification/api/assessment-source/in-progress?owner_id=' + uploader, {
+    headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+  }));
+  assert.equal((await get()).status, 401);
+  assert.equal((await get('invalid')).status, 401);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(await (await get('other-access')).json(), { assessments: [] });
+  const response = await get('uploader-access');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), { assessments: [newest, ...firstPage] });
+  assert.equal(fetch.mock.callCount(), 3);
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 500 }));
+  assert.equal((await get('uploader-access')).status, 503);
 });
 
 test('worker operations require the coordinator key and its scoped CLI session', async () => {

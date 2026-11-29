@@ -18,6 +18,13 @@ const sources = {
   '@/lib/research-assessment-delete': `export const deleteAssessment=(...args)=>globalThis.__assessmentDelete(...args);`,
 };
 const hook = registerHooks({resolve(specifier, context, next) {
+  if (context.parentURL?.endsWith('/in-progress-assessments.tsx')) {
+    const source = {
+      './paper-uploads-provider': 'export const useUploadedAssessments = () => ({runs: globalThis.__assessmentRuns ?? []});',
+      '@/lib/browser-auth': 'export const requireAccessToken = async (_message, userId) => userId + "-token";',
+    }[specifier];
+    if (source) return {shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source)};
+  }
   if (sources[specifier]) return {shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(sources[specifier])};
   return next(specifier, context);
 }});
@@ -27,7 +34,7 @@ const {TrainingBatchHistory} = await import('../app/components/research-workflow
 const {TrainingBatchHistoryRow} = await import('../app/components/research-workflow/training-batch-history-row.tsx');
 const {TrainingBatchProgress} = await import('../app/components/research-workflow/training-batch-progress.tsx');
 hook.deregister();
-afterEach(() => {cleanup(); delete globalThis.__assessmentPreferences; delete globalThis.__assessmentLoad; delete globalThis.__assessmentDelete; delete globalThis.__assessmentProgress; delete globalThis.__trainingBatchNavigate;});
+afterEach(() => {cleanup(); delete globalThis.__assessmentPreferences; delete globalThis.__assessmentLoad; delete globalThis.__assessmentDelete; delete globalThis.__assessmentProgress; delete globalThis.__trainingBatchNavigate; delete globalThis.__assessmentRuns;});
 
 const id = '91169871-14c2-4bde-a0a5-50bf78403d86';
 const paper = change => ({id, title: 'Synthetic networking paper', authors: ['Fixture Author'], initiated_by: 'Fixture Initiator',
@@ -557,6 +564,64 @@ test('personal lists wait for sign-in and retain the requested filters in the lo
   const login = new URL(screen.getByRole('link', {name: 'Sign in'}).href);
   assert.equal(login.searchParams.get('next'), '/research-verification/assessments?mine=1&view=card&name=Target');
   assert.equal(calls, 0);
+});
+
+test('the in-progress tab preserves its destination through sign-in', t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ assessments: [] }));
+  globalThis.__assessmentPreferences = { loading: false };
+  show({ inProgress: true });
+  const path = '/research-verification/assessments?status=in-progress';
+  const tab = screen.getByRole('button', { name: 'In Progress Assessments' });
+  assert.equal(tab.getAttribute('href'), path);
+  assert.equal(tab.getAttribute('aria-current'), 'page');
+  const login = new URL(screen.getByRole('link', { name: 'Sign in' }).href);
+  assert.equal(login.searchParams.get('next'), path);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('the in-progress tab refreshes its own runs even when the browser never tracked them', async t => {
+  const anotherId = '3705a384-081d-4d8c-b75d-7e576c149151';
+  const requested_at = '2026-11-29T12:00:00Z';
+  let runs = [{ assessment_id: id, status: 'queued', requested_at }, { assessment_id: anotherId, status: 'running', requested_at }];
+  let poll;
+  const schedule = window.setTimeout.bind(window);
+  t.mock.method(window, 'setTimeout', (callback, delay) => {
+    if (delay === 10_000) { poll = callback; return 1; }
+    return schedule(callback, delay);
+  });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => runs
+    ? Response.json({ assessments: runs }) : new Response(null, { status: 503 }));
+  globalThis.__assessmentPreferences = { userId: 'owner' };
+  globalThis.__assessmentRuns = [{ assessmentId: id, ownerId: 'owner', fileName: 'networking.pdf' }];
+  globalThis.__assessmentLoad = async () => assert.fail('Loaded the completed catalogue');
+  const {rerender} = show({ inProgress: true });
+  const rowLink = await screen.findByRole('link', { name: 'networking.pdf' });
+  assert.equal(rowLink.getAttribute('href'), '/research-verification/new-assessment?assessment=' + id);
+  assert.equal(screen.getByRole('link', { name: anotherId }).getAttribute('href'), '/research-verification/new-assessment?assessment=' + anotherId);
+  assert.ok(screen.getByText('Queued'));
+  assert.ok(screen.getByText('Running'));
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, '/research-verification/api/assessment-source/in-progress');
+  assert.equal(options.headers.Authorization, 'Bearer owner-token');
+
+  runs = null;
+  await act(async () => poll());
+  assert.match(screen.getByRole('alert').textContent, /list may be out of date/);
+  assert.ok(screen.getByRole('link', { name: 'networking.pdf' }));
+
+  runs = [{ assessment_id: id, status: 'running', requested_at }];
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })));
+  assert.equal(screen.queryByRole('alert'), null);
+  assert.equal(screen.queryByText('Queued'), null);
+  assert.equal(screen.queryByRole('link', { name: anotherId }), null);
+
+  globalThis.__assessmentPreferences = { userId: 'other' };
+  runs = [];
+  rerender(React.createElement(Assessments, { inProgress: true }));
+  assert.equal(screen.queryByRole('link', { name: 'networking.pdf' }), null);
+  await screen.findByRole('heading', { name: 'You have no assessments in progress' });
+  assert.ok(options.signal.aborted);
+  assert.equal(fetch.mock.calls.at(-1).arguments[1].headers.Authorization, 'Bearer other-token');
 });
 
 test('authentication errors expose a retry without loading an unscoped personal list', () => {
