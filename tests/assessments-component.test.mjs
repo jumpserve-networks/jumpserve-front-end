@@ -83,7 +83,7 @@ test('the stop control sends one request and waits for the coordinator to report
   assert.equal(screen.queryByText(/Stop requested/), null);
 });
 
-test('the batch launcher submits the selected training set once and opens its progress page', async t => {
+test('the batch launcher asks for a training set before submitting one request', async t => {
   const batchId = 12;
   const navigations = [];
   globalThis.__trainingBatchNavigate = path => navigations.push(path);
@@ -92,29 +92,33 @@ test('the batch launcher submits the selected training set once and opens its pr
   const title = 'Training Batches';
   const { container, rerender } = render(React.createElement(StartSyntheticBatch, { title, disabled: true }));
   const button = screen.getByRole('button', { name: 'Start synthetic batch' });
-  const select = screen.getByRole('combobox', { name: 'Training set' });
-  assert.equal(button.parentElement.parentElement, screen.getByRole('heading', { name: title }).parentElement);
+  assert.equal(button.parentElement, screen.getByRole('heading', { name: title }).parentElement);
   assert.ok(button.disabled);
-  assert.ok(select.disabled);
-  assert.ok(within(select).getByText('Training Set 1'));
   fireEvent.click(button);
+  assert.equal(screen.queryByRole('dialog'), null);
   assert.equal(fetch.mock.callCount(), 0);
   rerender(React.createElement(StartSyntheticBatch, { title, disabled: false }));
   assert.equal(button.disabled, false);
-  fireEvent.keyDown(select, { key: 'ArrowDown' });
-  const setTwo = await screen.findByRole('option', { name: 'Training Set 2' });
-  fireEvent.pointerDown(setTwo, { pointerType: 'mouse', button: 0 });
-  fireEvent.click(setTwo);
-  assert.ok(within(select).getByText('Training Set 2'));
+  assert.equal(screen.queryByRole('combobox'), null);
+  fireEvent.click(button);
+  const dialog = await screen.findByRole('dialog', { name: 'Choose a training set' });
+  assert.ok(within(dialog).getByRole('button', { name: 'Start Training Set 1' }));
+  assert.ok(within(dialog).getByRole('button', { name: 'Start Training Set 2' }));
+  assert.equal(fetch.mock.callCount(), 0);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+  assert.equal(fetch.mock.callCount(), 0);
   assert.equal(container.querySelector('.training-batch-launch-graphic'), null);
   fireEvent.click(button);
-  fireEvent.click(button);
+  const setTwo = await screen.findByRole('button', { name: 'Start Training Set 2' });
+  fireEvent.click(setTwo);
+  fireEvent.click(setTwo);
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(fetch.mock.calls[0].arguments, ['/research-verification/api/synthetic-batch/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"trainingSet":"training-set-2"}',
   }]);
   assert.ok(screen.getByRole('button', { name: 'Requesting start…' }).disabled);
-  assert.ok(select.disabled);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
   assert.equal(screen.getByRole('status').textContent, 'Waiting for the AWS coordinator');
   assert.equal(container.querySelector('.training-batch-launch-graphic')?.getAttribute('aria-hidden'), 'true');
   await act(async () => resolve(Response.json({ batchId }, { status: 202 })));
