@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
@@ -26,7 +28,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator, listInProgressAssessments } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator, listInProgressAssessments, readLocalAssessmentSourceTitle } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -62,6 +64,17 @@ const request = (path, input, bearer, coordinatorKey) => new Request(origin + pa
   },
 });
 
+function mockSupabaseEnvironment(t) {
+  for (const [key, value] of Object.entries({
+    NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example',
+    SUPABASE_SECRET_KEY: 'test-service-key',
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+}
+
 test('every signed-in uploader can queue the verified PDF in their own account', async () => {
   const body = { action: 'start', assessment_id: assessmentId, ...identity };
   const post = (value, bearer) => start(request('/research-verification/api/assessment-source', value, bearer));
@@ -87,14 +100,7 @@ test('assessment status requires the uploader and returns only the current phase
 });
 
 test('the in-progress endpoint queries only active rows for the verified user and follows the ID cursor', async t => {
-  for (const [key, value] of Object.entries({
-    NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example',
-    SUPABASE_SECRET_KEY: 'test-service-key',
-  })) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-  }
+  mockSupabaseEnvironment(t);
   const firstPage = Array.from({ length: 100 }, (_, index) => ({
     assessment_id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     status: 'queued', requested_at: '2026-11-29T12:00:00Z',
@@ -128,6 +134,43 @@ test('the in-progress endpoint queries only active rows for the verified user an
   assert.equal(fetch.mock.callCount(), 3);
   fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 500 }));
   assert.equal((await get('uploader-access')).status, 503);
+});
+
+test('the paper title comes from the verified private PDF and is visible only to its uploader', async t => {
+  mockSupabaseEnvironment(t);
+  const original = await readFile(new URL('../pdfs/synthetic_papers/training-set-1/SNC-MIX-002_router_buffers.pdf', import.meta.url));
+  const sha256 = createHash('sha256').update(original).digest('hex');
+  let stored = original;
+  let storageReads = 0;
+  const fetch = t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname === '/rest/v1/research_skill_sources') {
+      assert.equal(url.searchParams.get('id'), 'eq.' + assessmentId);
+      assert.equal(url.searchParams.get('select'), 'sha256,byte_count');
+      if (url.searchParams.get('owner_id') === 'eq.' + owner) return Response.json([]);
+      assert.equal(url.searchParams.get('owner_id'), 'eq.' + uploader);
+      return Response.json([{ sha256, byte_count: original.byteLength }]);
+    }
+    assert.ok(url.pathname.startsWith('/storage/v1/'));
+    assert.ok(url.pathname.endsWith('/research-paper-uploads/local-assessment-sources/' + uploader + '/' + sha256 + '.pdf'));
+    storageReads++;
+    return new Response(options.method === 'HEAD' ? null : stored, { headers: { 'Content-Type': 'application/pdf' } });
+  });
+  const get = bearer => source(new Request(origin + '/research-verification/api/assessment-source?action=title&assessment_id=' + assessmentId, {
+    headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+  }));
+  assert.equal((await get()).status, 401);
+  assert.equal((await get('invalid')).status, 401);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await get('other-access')).status, 404);
+  assert.equal(storageReads, 0);
+  const response = await get('uploader-access');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), { title: 'Router Buffer Capacity and Interactive Delay Under Persistent Bottleneck Load' });
+  stored = Buffer.from(original);
+  stored[stored.length - 1] ^= 1;
+  assert.equal((await get('uploader-access')).status, 404);
 });
 
 test('worker operations require the coordinator key and its scoped CLI session', async () => {

@@ -1,21 +1,65 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/app/components/ui/table";
 import { LocalDateTime } from "@/app/components/user-preferences";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { IN_PROGRESS_ASSESSMENTS_API, localAssessmentSourcePage, type InProgressAssessment } from "@/lib/local-assessment-source";
+import { IN_PROGRESS_ASSESSMENTS_API, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, type InProgressAssessment } from "@/lib/local-assessment-source";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
 import { useUploadedAssessments } from "./paper-uploads-provider";
+
+function useInProgressPaperTitles(assessmentIds: string, userId: string) {
+  const [titles, setTitles] = useState<Record<string, string | null>>({});
+  const resolved = useRef(new Set<string>());
+  useEffect(() => {
+    if (!assessmentIds) return;
+    const pending = assessmentIds.split(",").filter(id => !resolved.current.has(id));
+    if (!pending.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let next = 0;
+    async function readTitles() {
+      const token = await requireAccessToken("Sign in to view your assessment titles.", userId).catch(() => null);
+      async function worker() {
+        while (!signal.aborted && next < pending.length) {
+          const id = pending[next++];
+          let title: string | null = null;
+          if (token) {
+            try {
+              const query = new URLSearchParams({ action: "title", assessment_id: id });
+              const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
+                headers: { Authorization: `Bearer ${token}` },
+                cache: "no-store",
+                signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+              });
+              if (response.ok) {
+                const data = await response.json();
+                if (typeof data?.title === "string" && data.title.trim()) title = data.title;
+              }
+            } catch { /* Bibliography failures should leave the run visible. */ }
+          }
+          if (signal.aborted) return;
+          resolved.current.add(id);
+          setTitles(previous => ({ ...previous, [id]: title }));
+        }
+      }
+      await Promise.all([worker(), worker()]);
+    }
+    void readTitles();
+    return () => controller.abort();
+  }, [assessmentIds, userId]);
+  return titles;
+}
 
 export function InProgressAssessments({ userId }: { userId: string }) {
   const { runs } = useUploadedAssessments();
   const [assessments, setAssessments] = useState<InProgressAssessment[] | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [revision, setRevision] = useState(0);
+  const titles = useInProgressPaperTitles(assessments?.map(assessment => assessment.assessment_id).join(",") ?? "", userId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,17 +104,16 @@ export function InProgressAssessments({ userId }: { userId: string }) {
       <Table>
         <TableCaption className="sr-only">In Progress Assessments</TableCaption>
         <TableHeader><TableRow>
-          <TableHead scope="col">Assessment</TableHead>
+          <TableHead scope="col">Research paper</TableHead>
           <TableHead scope="col">Status</TableHead>
           <TableHead scope="col">Requested</TableHead>
         </TableRow></TableHeader>
         <TableBody>{assessments.map(assessment => {
           const id = assessment.assessment_id;
-          const fileName = fileNames.get(id);
+          const label = titles[id] ?? fileNames.get(id) ?? (titles[id] === null ? "Paper title unavailable" : "Reading paper title…");
           return <TableRow key={id}>
             <TableCell className="whitespace-normal">
-              <Link className="break-all font-semibold underline" href={localAssessmentSourcePage(id)} prefetch={false}>{fileName ?? id}</Link>
-              {fileName ? <p className="break-all text-xs text-muted-foreground">{id}</p> : null}
+              <Link className="break-words font-semibold underline" href={localAssessmentSourcePage(id)} prefetch={false}>{label}</Link>
             </TableCell>
             <TableCell><Badge variant="secondary">{assessment.status === "queued" ? "Queued" : "Running"}</Badge></TableCell>
             <TableCell className="whitespace-normal"><LocalDateTime value={assessment.requested_at} /></TableCell>

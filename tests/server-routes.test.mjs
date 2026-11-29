@@ -442,6 +442,10 @@ test('Step 1 shows private PDF upload and reveals the local prompt only after ve
  const unavailable=await renderPage('newPaper',props({}, {assessment:ID}));
  assert.equal(capture('LocalAssessmentUpload').ownerId,state.user.id);
  assert.match(unavailable.querySelector('[role="alert"]').textContent,/unavailable in your account/);
+ const disabledStart = unavailable.querySelector('button[aria-describedby="assessment-start-unavailable"]');
+ assert.equal(disabledStart.textContent, 'Start assessment');
+ assert.equal(disabledStart.disabled, true);
+ assert.doesNotMatch(unavailable.body.textContent, /JumpServe will run experiments/);
  state.source={sha256,byte_count:9276};
  const ready=await renderPage('newPaper',props({}, {assessment:ID}));
  assert.deepEqual(state.sourceReads,[{owner:state.user.id,assessmentId:ID},{owner:state.user.id,assessmentId:ID}]);
@@ -460,10 +464,12 @@ test('Step 1 shows the hosted run to its uploader and opens the canonical assess
  const upload = await renderPage('newPaper', props());
  assert.ok(upload.querySelector('[data-boundary="LocalAssessmentUpload"]'));
  assert.equal(capture('LocalAssessmentUpload').hosted, true);
+ assert.equal(upload.querySelector('#assessment-start-unavailable'), null);
  state.coordinator=null;
  state.uploadStatus='running';
  const running = await renderPage('newPaper', props({}, {assessment:ID}));
  assert.equal(capture('UploadedAssessmentProgress').status, 'running');
+ assert.equal(running.querySelector('#assessment-start-unavailable'), null);
  assert.equal(running.querySelector('[aria-label="assessment prompt"]'), null);
  assert.equal(state.sourceReads, undefined);
  state.uploadStatus='completed';
