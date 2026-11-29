@@ -21,7 +21,8 @@ const hook = registerHooks({ resolve(specifier, context, next) {
   if (specifier === 'server-only') return moduleUrl('export {};');
   if (specifier === '@/lib/supabase/server') return moduleUrl('export const createStaticClient = () => {};');
   if (specifier === '@/lib/auth') return moduleUrl(`
-    export const getGoogleUser = async token => token === 'uploader-access' ? { id: '${uploader}' } : null;
+    export const getGoogleUser = async token => token === 'uploader-access' ? { id: '${uploader}' }
+      : token === 'other-access' ? { id: '${owner}' } : null;
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
@@ -29,6 +30,8 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
+    export const readUploadedAssessmentStatus = async (owner, id) =>
+      owner === '${uploader}' && id === '${assessmentId}' ? 'running' : null;
     export const queueUploadedAssessment = async (owner, id) => {
       if (owner !== '${uploader}' || id !== '${assessmentId}') throw new Error('Unexpected assessment owner.');
       return 'queued';
@@ -46,7 +49,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
   `);
   return next(specifier, context);
 } });
-const { POST: start } = await import('../app/(modules)/research-verification/api/assessment-source/route.ts');
+const { GET: source, POST: start } = await import('../app/(modules)/research-verification/api/assessment-source/route.ts');
 const { POST: worker } = await import('../app/(modules)/research-verification/api/assessment-results/route.ts');
 hook.deregister();
 
@@ -68,6 +71,18 @@ test('every signed-in uploader can queue the verified PDF in their own account',
   const response = await post(body, 'uploader-access');
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { status: 'queued' });
+});
+
+test('assessment status requires the uploader and returns only the current phase', async () => {
+  const get = bearer => source(new Request(origin + '/research-verification/api/assessment-source?action=status&assessment_id=' + assessmentId, {
+    headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+  }));
+  assert.equal((await get()).status, 401);
+  assert.equal((await get('other-access')).status, 404);
+  const response = await get('uploader-access');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), { status: 'running' });
 });
 
 test('worker operations require the coordinator key and its scoped CLI session', async () => {
