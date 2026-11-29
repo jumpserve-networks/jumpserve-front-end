@@ -1,6 +1,7 @@
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment } from "@/lib/jumpserve-mcp-store";
-import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
+import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, queueUploadedAssessment, readLocalAssessmentSource, readUploadedAssessmentStatus, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isUploadedAssessmentWriteRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
+import { isPaperSha256 } from "@/lib/local-assessment-source";
 import { MAX_VERIFIER_REQUEST_BYTES } from "@/lib/jumpserve-verification";
 import { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, readTrainingBatch, requestSyntheticBatchStart, TrainingSetSelectionConflict } from "@/lib/synthetic-batch-server";
 
@@ -68,6 +69,25 @@ export async function POST(request: Request) {
       return new Response(null, { status: 503 });
     }
   }
+  const uploadOwner = uploadedAssessmentCoordinator();
+  const smokeSha256 = process.env.JUMPSERVE_UPLOAD_SMOKE_SHA256;
+  const smokeEnabled = !!uploadOwner && isPaperSha256(smokeSha256);
+  let authorizedSmokeTest = false;
+  if (isUploadedAssessmentWriteRequest(body)) {
+    if (!smokeEnabled || actor !== uploadOwner) {
+      return Response.json({ error: "The configured training owner can run the uploaded-assessment smoke test." },
+        { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    try {
+      authorizedSmokeTest = await connectorMayStartTraining(token, config.resource);
+      if (!authorizedSmokeTest) return new Response(null, { status: 403, headers: {
+        "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${config.metadata}", scope="${MCP_SCOPE} ${MCP_TRAINING_SCOPE}"`,
+        "Cache-Control": "no-store",
+      } });
+    } catch {
+      return new Response(null, { status: 503 });
+    }
+  }
   const response = await serveJumpServeTools(request, body, config.issuer, {
     getInstructions: getSkillInstructions,
     download: async id => {
@@ -97,6 +117,23 @@ export async function POST(request: Request) {
         throw new Error("The training batch request could not be confirmed. Retry with the same request_id.");
       }
     },
+    ...(uploadOwner ? { uploadedAssessments: {
+      prepare: async (id, source) => {
+        if (!authorizedSmokeTest || source.sha256 !== smokeSha256) throw new Error("This PDF is outside the configured smoke test.");
+        const ticket = await reserveLocalAssessmentSource(actor, id, source);
+        if (!ticket) throw new Error("This assessment ID is unavailable for the selected PDF.");
+        return ticket.status === "stored" ? ticket : { status: "pending" as const, upload_url: ticket.uploadUrl };
+      },
+      start: async id => {
+        if (!authorizedSmokeTest) throw new Error("Smoke-test start is unavailable.");
+        const source = await readLocalAssessmentSource(actor, id);
+        if (!source || source.sha256 !== smokeSha256) throw new Error("Upload the configured smoke-test PDF before starting.");
+        const status = await queueUploadedAssessment(actor, id);
+        if (!status) throw new Error("JumpServe could not queue the smoke test.");
+        return status;
+      },
+      get: id => readUploadedAssessmentStatus(actor, id),
+    } } : {}),
   });
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");

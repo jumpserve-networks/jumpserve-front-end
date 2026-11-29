@@ -19,6 +19,7 @@ const batchOwnerKey = 'JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID';
 const batchInstanceKey = 'JUMPSERVE_SYNTHETIC_BATCH_INSTANCE_ID';
 const batchBucketKey = 'JUMPSERVE_TRAINING_BATCH_BUCKET';
 const uploadedAssessmentKey = 'JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED';
+const uploadSmokeKey = 'JUMPSERVE_UPLOAD_SMOKE_SHA256';
 const batchOwner = process.env[batchOwnerKey]?.trim().toLowerCase();
 const batchInstance = process.env[batchInstanceKey]?.trim();
 const batchBucket = process.env[batchBucketKey]?.trim();
@@ -40,11 +41,16 @@ if (process.env[uploadedAssessmentKey] === 'true') {
   throw new Error('Uploaded assessments require the server secret reference and coordinator results account.');
  }
  updates[uploadedAssessmentKey] = 'true';
+ const smokeHash = process.env[uploadSmokeKey]?.trim();
+ if (smokeHash) {
+  if (!/^[a-f0-9]{64}$/.test(smokeHash)) throw new Error('Set the uploaded-assessment smoke test PDF SHA-256.');
+  updates[uploadSmokeKey] = smokeHash;
+ }
 }
 const path = '.env.production';
 const old = existsSync(path) ? readFileSync(path, 'utf8') : '';
 const lines = old.split(/\r?\n/);
-const batchKeys = [batchOwnerKey, batchInstanceKey, batchBucketKey, uploadedAssessmentKey];
+const batchKeys = [batchOwnerKey, batchInstanceKey, batchBucketKey, uploadedAssessmentKey, uploadSmokeKey];
 if (Object.keys(updates).length || lines.some(line => batchKeys.includes(line.split('=')[0]))) {
  const replaced = new Set([...Object.keys(updates), ...batchKeys]);
  const retained = lines.filter(line => !replaced.has(line.split('=')[0])).join('\n').trimEnd();

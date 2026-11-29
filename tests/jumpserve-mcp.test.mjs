@@ -463,7 +463,22 @@ test('the connector reads one published guidance version and validates the retur
 test('the HTTP route challenges missing tokens and rejects untrusted origins and oversized bodies', async () => {
   const scope = registerHooks({ resolve(name, context, next) {
     if (name === '@/lib/jumpserve-mcp-store') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
-      'export async function connectorActor(token){return token.startsWith("n") ? "other-viewer" : "fixture-owner"}; export async function connectorMayStartTraining(token){return token.startsWith("s")}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}'
+      `export async function connectorActor(token){return token.startsWith("n") ? "other-viewer" : "fixture-owner"}; export async function connectorMayStartTraining(token){return token.startsWith("s")}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}
+      export const uploadedAssessmentCoordinator = () => 'fixture-owner';
+      const uploads = new Map();
+      const runs = new Map();
+      const key = (owner, assessment) => owner + '/' + assessment;
+      export function reserveLocalAssessmentSource(owner, assessment, source) {
+        uploads.set(key(owner, assessment), source);
+        return { status: 'pending', uploadUrl: 'https://storage.example.test/signed-upload' };
+      }
+      export function readLocalAssessmentSource(owner, assessment) { return uploads.get(key(owner, assessment)); }
+      export function queueUploadedAssessment(owner, assessment) {
+        const run = key(owner, assessment);
+        if (!runs.has(run)) runs.set(run, 'queued');
+        return runs.get(run);
+      }
+      export function readUploadedAssessmentStatus(owner, assessment) { return runs.get(key(owner, assessment)) ?? null; }`
     ) };
     if (name === '@/lib/synthetic-batch-server') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
       'export class TrainingSetSelectionConflict extends Error {} export const getSyntheticBatchConfiguration = () => ({ ownerId: "fixture-owner" }); export const getTrainingBatchHistorySource = () => ({ kind: "s3" }); export async function readTrainingBatch(source,id,actor){return {id,trainingSet:"training-set-2",status:actor === "other-viewer" ? "running" : "completed"}}; export async function requestSyntheticBatchStart(config,requestId){if(config.ownerId !== "fixture-owner" || !requestId) throw Error("wrong request"); return config.trainingSet === "training-set-2" ? 13 : config.trainingSet === "training-set-1" ? 12 : 14;}'
@@ -473,6 +488,7 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
   const before = { ...process.env };
   try {
     process.env.JUMPSERVE_MCP_ENABLED = 'true'; process.env.NEXT_PUBLIC_SITE_URL = origin;
+    process.env.JUMPSERVE_UPLOAD_SMOKE_SHA256 = 'c'.repeat(64);
     const { POST } = await import('../app/mcp/route.ts');
     const call = (headers, body = '{}') => POST(new Request(origin + '/mcp', { method: 'POST', headers, body }));
     const missing = await call({ 'content-type': 'application/json' });
@@ -497,6 +513,22 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
       accept: 'application/json, text/event-stream' }, JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
     }));
+    const uploadArgs = { assessment_id: id, sha256: 'c'.repeat(64), byte_count: 300 };
+    assert.equal((await batchCall('n', 'prepare_uploaded_assessment', uploadArgs)).status, 403);
+    assert.equal((await batchCall('a', 'prepare_uploaded_assessment', uploadArgs)).status, 403);
+    const differentPdf = await batchCall('s', 'prepare_uploaded_assessment', { ...uploadArgs, sha256: 'd'.repeat(64) });
+    assert.equal((await differentPdf.json()).result.isError, true);
+    const upload = await batchCall('s', 'prepare_uploaded_assessment', uploadArgs);
+    assert.equal((await upload.json()).result.structuredContent.upload_url, 'https://storage.example.test/signed-upload');
+    assert.equal((await batchCall('n', 'start_uploaded_assessment', { assessment_id: id })).status, 403);
+    const queue = async () => (await (await batchCall('s', 'start_uploaded_assessment', { assessment_id: id })).json()).result.structuredContent;
+    const queued = await queue();
+    assert.equal(queued.status, 'queued');
+    assert.deepEqual(await queue(), queued);
+    const progress = await batchCall('a', 'get_uploaded_assessment', { assessment_id: id });
+    assert.deepEqual((await progress.json()).result.structuredContent, queued);
+    const foreignProgress = await batchCall('n', 'get_uploaded_assessment', { assessment_id: id });
+    assert.equal((await foreignProgress.json()).result.isError, true);
     const viewer = await batchCall('n', 'get_training_batch', { batch_id: 12 });
     assert.equal(viewer.status, 200);
     const viewerData = (await viewer.json()).result.structuredContent;

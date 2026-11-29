@@ -234,6 +234,16 @@ and enable the timer with
 `sudo systemctl daemon-reload` and
 `sudo systemctl enable --now jumpserve-uploaded-assessment.timer`.
 
+To smoke-test the live upload flow through MCP, set
+`JUMPSERVE_UPLOAD_SMOKE_SHA256` to the SHA-256 of a synthetic test PDF in the
+website's server environment. The configured owner uses their existing
+`training-batches:start` connector permission. Call
+`prepare_uploaded_assessment` with a UUID, SHA-256 and byte count. If pending,
+PUT the PDF to the returned signed upload URL with `Content-Type: application/pdf`
+and `x-upsert: false`. Call `start_uploaded_assessment` with the same UUID,
+then use `get_uploaded_assessment` to follow it through the database save.
+Each call reuses the same assessment ID.
+
 To retry a private result save, use the original evidence and
 `database.assessment_id` from `batch.json`. For a Verifier save, use the recorded
 `runtime.verifier_skill_version` and `scorecard.validated.json` when available.
