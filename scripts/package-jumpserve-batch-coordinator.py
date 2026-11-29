@@ -2,6 +2,7 @@
 """Package the coordinator runtime and synthetic inputs from the current checkout."""
 
 import argparse
+import json
 from pathlib import Path
 import tarfile
 
@@ -20,8 +21,6 @@ TREES = {
     "scripts/lib": (".json", ".mjs"),
     "skills/jumpserve-paper-assessment": (".json", ".md", ".mjs", ".py", ".yaml", ".yml"),
     "skills/jumpserve-assessment-verifier": (".json", ".md", ".mjs", ".py", ".yaml", ".yml"),
-    "answer-keys": (".json",),
-    "pdfs/synthetic_papers": (".pdf",),
 }
 
 
@@ -30,7 +29,15 @@ def main():
     parser.add_argument("destination", type=Path)
     destination = parser.parse_args().destination
     paths = {ROOT / name for name in FILES}
-    for name, suffixes in TREES.items():
+    trees = TREES.copy()
+    for training_set in json.loads((ROOT / "lib/training-sets.json").read_text()):
+        papers = ROOT / "pdfs/synthetic_papers" / training_set
+        keys = ROOT / "answer-keys" / training_set
+        if not any(papers.glob("*.pdf")) or not any((keys / "development").glob("*.json")):
+            raise ValueError(f"Missing coordinator inputs for {training_set}.")
+        trees[papers.relative_to(ROOT)] = (".pdf",)
+        trees[keys.relative_to(ROOT)] = (".json",)
+    for name, suffixes in trees.items():
         paths.update(path for path in (ROOT / name).rglob("*") if path.suffix.lower() in suffixes)
     with tarfile.open(destination, "x:gz") as archive:
         for path in sorted(paths):

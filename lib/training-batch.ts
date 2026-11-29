@@ -1,3 +1,13 @@
+import trainingSetLabels from "./training-sets.json" with { type: "json" };
+
+export { trainingSetLabels };
+export type TrainingSetId = keyof typeof trainingSetLabels;
+export const DEFAULT_TRAINING_SET: TrainingSetId = "training-set-1";
+
+export function isTrainingSetId(value: unknown): value is TrainingSetId {
+  return typeof value === "string" && Object.hasOwn(trainingSetLabels, value);
+}
+
 export function isTrainingBatchId(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 }
@@ -58,6 +68,7 @@ export function formatTrainingBatchDuration(milliseconds: number) {
 
 export type TrainingBatchSnapshot = {
   status: "preparing" | "running" | "passed" | "completed" | "stopped" | "failed" | "interrupted" | "busy";
+  trainingSet?: TrainingSetId;
   activityAvailable?: boolean;
   updatedAt: string;
   startedAt: string | null;

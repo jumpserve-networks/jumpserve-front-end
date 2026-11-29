@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { inventory, runSyntheticBatch, sha256, stageBatchGuidance } from '../scripts/lib/jumpserve-synthetic-batch.mjs';
+import { inventory, inventoryTrainingSet, runSyntheticBatch, sha256, stageBatchGuidance } from '../scripts/lib/jumpserve-synthetic-batch.mjs';
 import { BATCH_SKILLS, PaperAssessmentError, verifierPrompt } from '../scripts/lib/jumpserve-synthetic-worker-inputs.mjs';
 import { createBatchProgressReporter } from '../scripts/lib/jumpserve-synthetic-progress.mjs';
 import { createEc2Workers } from '../scripts/lib/jumpserve-synthetic-ec2.mjs';
@@ -86,6 +86,33 @@ async function fixture(t, paperIds = ['A', 'B', 'C']) {
     await writeFile(join(output, 'scorecard.json'), JSON.stringify(grade));
   } };
 }
+
+test('batch inventory selects one set and reads legacy Training Set 1 packages', async t => {
+  const { cases: [legacy, setOne, setTwo], output } = await fixture(t, ['A', 'B', 'C']);
+  const root = dirname(output);
+  const papers = join(root, 'pdfs', 'synthetic_papers');
+  const keys = join(root, 'answer-keys');
+  const install = async ({ paperPath, paperName, keyPath }, paperDirectory, keysDirectory) => {
+    const development = join(keysDirectory, 'development');
+    await mkdir(paperDirectory, { recursive: true });
+    await mkdir(development, { recursive: true });
+    await copyFile(paperPath, join(paperDirectory, paperName));
+    await copyFile(keyPath, join(development, basename(keyPath)));
+  };
+  await install(legacy, papers, keys);
+  assert.deepEqual((await inventoryTrainingSet(root)).map(item => item.paperId), ['A']);
+  await assert.rejects(inventoryTrainingSet(root, 'training-set-2'), { code: 'ENOENT' });
+  await assert.rejects(inventoryTrainingSet(root, '../other'), /Unknown training set/);
+  await install(setTwo, join(papers, 'training-set-2'), join(keys, 'training-set-2'));
+  assert.deepEqual((await inventoryTrainingSet(root, 'training-set-2')).map(item => item.paperId), ['C']);
+
+  const setOnePapers = join(papers, 'training-set-1');
+  const setOneKeys = join(keys, 'training-set-1');
+  await install(setOne, setOnePapers, setOneKeys);
+  assert.deepEqual((await inventoryTrainingSet(root)).map(item => item.paperId), ['B']);
+  await rm(join(setOneKeys, 'development', basename(setOne.keyPath)));
+  await assert.rejects(inventoryTrainingSet(root), /No answer key matches B\.pdf/);
+});
 
 test('batch progress separates assessment blocks and prints elapsed times in redirected output', () => {
   let time = 0;

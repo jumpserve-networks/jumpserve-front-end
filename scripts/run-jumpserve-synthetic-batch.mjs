@@ -2,13 +2,13 @@ import { mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { inventory, runSyntheticBatch, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
+import { inventoryTrainingSet, runSyntheticBatch, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
 import { BATCH_SKILLS } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2.mjs';
 import { createBatchProgressReporter } from './lib/jumpserve-synthetic-progress.mjs';
 import { createTerminalPublisher } from './lib/jumpserve-synthetic-terminal.mjs';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
-import { parseTrainingBatchId } from '../lib/training-batch.ts';
+import { DEFAULT_TRAINING_SET, parseTrainingBatchId } from '../lib/training-batch.ts';
 import { isVerifierVersion } from '../lib/jumpserve-verification.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -19,6 +19,7 @@ async function main() {
   const { values } = parseArgs({ options: {
     output: { type: 'string' }, 'worker-auth-volume': { type: 'string', multiple: true }, 'worker-zone': { type: 'string' },
     'worker-subnet': { type: 'string' }, 'worker-security-group': { type: 'string' }, parallel: { type: 'boolean' },
+    'training-set': { type: 'string' },
   } });
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error('Batch interrupted.'));
@@ -34,7 +35,8 @@ async function main() {
       !/^us-east-1[a-z]$/.test(workerZone ?? '')) {
     throw new Error('The coordinator requires a numbered output directory and a worker Availability Zone.');
   }
-  const cases = await inventory(join(root, 'pdfs/synthetic_papers'), join(root, 'answer-keys'));
+  const trainingSet = values['training-set'] ?? DEFAULT_TRAINING_SET;
+  const cases = await inventoryTrainingSet(root, trainingSet);
   const workerCount = Math.min(volumes.length, cases.length);
   if (!volumes.length || (!useSessionPool && volumes.length !== 1) ||
       volumes.some(volume => !/^vol-[a-f0-9]{17}$/.test(volume)) || new Set(volumes).size !== volumes.length) {
@@ -68,7 +70,7 @@ async function main() {
   const generatorTimeoutMinutes = 65;
   const runtime = { ...ec2, model: null, codex_auth: 'worker-chatgpt', timeout_minutes: verifierTimeoutMinutes,
     generator_timeout_minutes: generatorTimeoutMinutes,
-    parallel_papers: workerCount,
+    parallel_papers: workerCount, training_set: trainingSet,
     skill_snapshot: snapshot, verifier_skill_version: verifierVersion, results_origin: results.origin };
   const openTerminal = createTerminalPublisher({ batchId: parseTrainingBatchId(basename(output)) });
   const workerPool = volumes.slice(0, workerCount).map(workerAuthVolume => createEc2Workers({

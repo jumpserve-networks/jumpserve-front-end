@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -23,6 +24,28 @@ STOP_PHASES = {"generating", "verifying", "saving_generator", "saving_verifier"}
 BATCH_ID = re.compile(r"[1-9][0-9]{0,9}")
 PAPER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ACTIVITY_SCHEMA = json.loads((Path(__file__).parent / "lib" / "jumpserve-synthetic-activity-schema.json").read_text())
+TRAINING_SETS = json.loads((Path(__file__).resolve().parents[1] / "lib" / "training-sets.json").read_text())
+
+
+def requested_training_set(bucket, batch_id, directory):
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        path = Path(temporary) / "request.json"
+        subprocess.run(
+            ["aws", "--region", "us-east-1", "--no-cli-pager", "--cli-connect-timeout", "3",
+             "--cli-read-timeout", "5", "s3api", "get-object", "--bucket", bucket,
+             "--key", f"requests/{batch_id}.json", "--range", "bytes=0-4096", str(path)],
+            env={**os.environ, "AWS_MAX_ATTEMPTS": "2"},
+            stdout=subprocess.DEVNULL, check=True, timeout=15,
+        )
+        if path.stat().st_size > 4096:
+            raise ValueError("Training batch request is too large.")
+        request = json.loads(path.read_bytes())
+    if not isinstance(request, dict):
+        raise ValueError("Invalid training batch request.")
+    training_set = request.get("trainingSet", "training-set-1")
+    if not isinstance(training_set, str) or training_set not in TRAINING_SETS:
+        raise ValueError("Unknown training set.")
+    return training_set
 
 
 def utc_now():
@@ -73,7 +96,8 @@ def snapshot(state, outcome=None):
         })
     stop_phase = state.get("stop", {}).get("phase")
     guidance = state.get("guidance", {})
-    return {
+    training_set = state.get("runtime", {}).get("training_set")
+    progress = {
         "status": status,
         "activityAvailable": True,
         "updatedAt": utc_now(),
@@ -83,6 +107,9 @@ def snapshot(state, outcome=None):
         "versions": {role: guidance.get(role, {}).get("version_number") for role in ("generator", "verifier")},
         "papers": papers,
     }
+    if isinstance(training_set, str) and training_set in TRAINING_SETS:
+        progress["trainingSet"] = training_set
+    return progress
 
 
 def publish(bucket, batch_id, directory, data, attempts=1, paper_id=None):
@@ -181,6 +208,13 @@ def supervise(bucket, batch_id, directory, output):
     try:
         if interrupted:
             return 1
+        try:
+            training_set = requested_training_set(bucket, batch_id, directory)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print(f"Could not load the training set for batch {batch_id}.", file=sys.stderr)
+            return 1
+        if interrupted:
+            return 1
         parallel_volumes = os.environ.get("JUMPSERVE_WORKER_AUTH_VOLUMES", "")
         volumes = parallel_volumes or os.environ.get("JUMPSERVE_WORKER_AUTH_VOLUME", "")
         subnet = os.environ.get("JUMPSERVE_WORKER_SUBNET_ID", "")
@@ -193,7 +227,7 @@ def supervise(bucket, batch_id, directory, output):
             "--worker-zone", os.environ["JUMPSERVE_WORKER_ZONE"],
             *(["--parallel"] if parallel_volumes else []),
             *(["--worker-subnet", subnet, "--worker-security-group", security_group] if subnet or security_group else []),
-            "--output", str(output),
+            "--training-set", training_set, "--output", str(output),
         ])
         if interrupted:
             process.terminate()

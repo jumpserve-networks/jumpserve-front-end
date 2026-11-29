@@ -54,7 +54,7 @@ function grade(job,response){
 }
 async function prepare(){
  const cases=[];
- for(const spec of SYNTHETIC_PAPERS){const bytes=new Uint8Array(await readAsync(resolve('pdfs/synthetic_papers',spec.file)));const paper=await extractPaperPDF(bytes);cases.push({...reviewedSyntheticCase(spec.id,paper),pdf_sha256:sha256(bytes),filename:spec.file});}
+ for(const spec of SYNTHETIC_PAPERS){const bytes=new Uint8Array(await readAsync(resolve('pdfs/synthetic_papers/training-set-1',spec.file)));const paper=await extractPaperPDF(bytes);cases.push({...reviewedSyntheticCase(spec.id,paper),pdf_sha256:sha256(bytes),filename:spec.file});}
  const jobs=[];
  for(const testCase of cases)for(const model of MODELS)for(const effort of EFFORTS)for(const task of ['breakdown','plan','commands-collect','commands-analyze']){
   const action_ref=task==='commands-collect'?'1.3.3':task==='commands-analyze'?'1.4.1':null;

@@ -27,8 +27,8 @@ advantage worth its additional time and token use on these cases.
 
 The corpus contains the two supplied PDFs:
 
-- [SNC-NEG-001: TCP loss](../pdfs/synthetic_papers/SNC-NEG-001_recreated_paper.pdf).
-- [SNC-MIX-002: UDP router buffers](../pdfs/synthetic_papers/SNC-MIX-002_router_buffers.pdf).
+- [SNC-NEG-001: TCP loss](../pdfs/synthetic_papers/training-set-1/SNC-NEG-001_recreated_paper.pdf).
+- [SNC-MIX-002: UDP router buffers](../pdfs/synthetic_papers/training-set-1/SNC-MIX-002_router_buffers.pdf).
 
 The 48 original generations cover two papers, two models, low/medium/high effort,
 and four tasks: breakdown, planning, measurement commands and analysis commands.

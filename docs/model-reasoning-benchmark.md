@@ -1,6 +1,6 @@
 # Browser-free model and reasoning comparison
 
-Run the fixed development comparison against the PDFs in `pdfs/synthetic_papers`:
+Run the fixed development comparison against the PDFs in `pdfs/synthetic_papers/training-set-1`:
 
 ```bash
 npm run eval:models -- --run synthetic-models-YYYYMMDD --prepare

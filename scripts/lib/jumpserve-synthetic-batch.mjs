@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
 import { MAX_REVIEWED_ASSESSMENT_BYTES, prepareVerifierResult } from '../../lib/jumpserve-verification.ts';
 import { isResearchId } from '../../lib/research-experiment-queue.ts';
+import { DEFAULT_TRAINING_SET, isTrainingSetId } from '../../lib/training-batch.ts';
 import { BATCH_SKILLS, batchCasePaths, PaperAssessmentError, requireReviewPreflight } from './jumpserve-synthetic-worker-inputs.mjs';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -66,6 +67,21 @@ function fullRubric(key) {
   return Object.entries(rule).filter(([id]) => !['maximum', 'maximum_score', 'total_points'].includes(id))
     .flatMap(([id, value]) => Number.isSafeInteger(value) ? [[id, value]] :
       (/_\d+$/.test(id) ? [[id, Number(id.split('_').at(-1))]] : []));
+}
+
+export async function inventoryTrainingSet(root, trainingSet = DEFAULT_TRAINING_SET) {
+  if (!isTrainingSetId(trainingSet)) throw new Error('Unknown training set.');
+  const papers = join(root, 'pdfs', 'synthetic_papers');
+  const keys = join(root, 'answer-keys');
+  const setPapers = join(papers, trainingSet);
+  const setKeys = join(keys, trainingSet);
+  if (trainingSet !== DEFAULT_TRAINING_SET) return inventory(setPapers, setKeys);
+  const entry = await stat(setPapers).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  // Code-only updates can still use inputs from an older coordinator package.
+  return entry ? inventory(setPapers, setKeys) : inventory(papers, keys);
 }
 
 export async function inventory(papersDirectory, keysDirectory) {
