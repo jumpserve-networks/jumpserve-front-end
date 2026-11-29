@@ -306,6 +306,13 @@ class TrainingBatchTest(unittest.TestCase):
             with patch.object(training.subprocess, "run", side_effect=download):
                 body = '{"dispatch":"requested"}'
                 self.assertEqual(training.requested_training_set("fixture-bucket", self.batch_id, directory), "training-set-1")
+                for training_set in ("training-set-2", "training-set-3"):
+                    body = json.dumps({"trainingSet": training_set})
+                    with self.subTest(training_set=training_set):
+                        self.assertEqual(
+                            training.requested_training_set("fixture-bucket", self.batch_id, directory),
+                            training_set,
+                        )
                 for body in ('null', '{"trainingSet":null}', '{"trainingSet":"../other"}', ' ' * 4097):
                     with self.subTest(request=body[:80]), self.assertRaises(ValueError):
                         training.requested_training_set("fixture-bucket", self.batch_id, directory)

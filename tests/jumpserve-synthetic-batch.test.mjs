@@ -88,7 +88,7 @@ async function fixture(t, paperIds = ['A', 'B', 'C']) {
 }
 
 test('batch inventory selects one set and reads legacy Training Set 1 packages', async t => {
-  const { cases: [legacy, setOne, setTwo], output } = await fixture(t, ['A', 'B', 'C']);
+  const { cases: [legacy, setOne, setTwo, setThree], output } = await fixture(t, ['A', 'B', 'C', 'D']);
   const root = dirname(output);
   const papers = join(root, 'pdfs', 'synthetic_papers');
   const keys = join(root, 'answer-keys');
@@ -105,6 +105,8 @@ test('batch inventory selects one set and reads legacy Training Set 1 packages',
   await assert.rejects(inventoryTrainingSet(root, '../other'), /Unknown training set/);
   await install(setTwo, join(papers, 'training-set-2'), join(keys, 'training-set-2'));
   assert.deepEqual((await inventoryTrainingSet(root, 'training-set-2')).map(item => item.paperId), ['C']);
+  await install(setThree, join(papers, 'training-set-3'), join(keys, 'training-set-3'));
+  assert.deepEqual((await inventoryTrainingSet(root, 'training-set-3')).map(item => item.paperId), ['D']);
 
   const setOnePapers = join(papers, 'training-set-1');
   const setOneKeys = join(keys, 'training-set-1');

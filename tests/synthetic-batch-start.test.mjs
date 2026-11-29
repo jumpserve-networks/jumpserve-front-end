@@ -163,8 +163,14 @@ test('the authenticated owner can request only the fixed SSM document on the con
   const streamedEmptyPost = request({ body: new Uint8Array(0) });
   assert.ok(streamedEmptyPost.body);
   const ids = [];
-  const setTwoPost = request({ body: JSON.stringify({ trainingSet: 'training-set-2' }) });
-  for (const [post, trainingSet] of [[request(), 'training-set-1'], [streamedEmptyPost, 'training-set-1'], [setTwoPost, 'training-set-2']]) {
+  const selections = [
+    [request(), 'training-set-1'],
+    [streamedEmptyPost, 'training-set-1'],
+    ...['training-set-2', 'training-set-3'].map(trainingSet => [
+      request({ body: JSON.stringify({ trainingSet }) }), trainingSet,
+    ]),
+  ];
+  for (const [post, trainingSet] of selections) {
     const result = await POST(post);
     assert.equal(result.status, 202);
     assert.equal(result.headers.get('cache-control'), 'private, no-store');
@@ -178,8 +184,8 @@ test('the authenticated owner can request only the fixed SSM document on the con
     assert.equal(state.status, 'requested');
     assert.equal(state.trainingSet, trainingSet);
   }
-  assert.deepEqual(ids, [1, 2, 3]);
-  assert.equal(send.mock.callCount(), 3);
+  assert.deepEqual(ids, [1, 2, 3, 4]);
+  assert.equal(send.mock.callCount(), 4);
 });
 
 test('concurrent starts reserve distinct integer IDs and preserve each request', async t => {

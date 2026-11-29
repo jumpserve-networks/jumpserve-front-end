@@ -2,8 +2,8 @@
 
 The configured owner starts a batch from **Training Batches** at
 `/research-verification/training-batches` by clicking **Start synthetic batch**
-and choosing **Training Set 1** or **Training Set 2**. The site assigns the next positive
-integer ID, records the request and dispatches a fixed AWS Systems Manager
+and choosing **Training Set 1**, **Training Set 2**, or **Training Set 3**. The
+site assigns the next positive integer ID, records the request and dispatches a fixed AWS Systems Manager
 command. The selected set appears in batch history and details. The browser opens
 `/research-verification/training-batch/<id>` after
 the request is recorded. Concurrent launches reserve distinct IDs using a
@@ -51,8 +51,9 @@ codex mcp login jumpserve --no-browser --scopes assessments:share,assessments:re
 
 Open the printed link yourself and approve the connection. When the owner requests a run, call
 `start_training_batch` with a freshly generated `request_id` UUID. Pass
-`training_set: "training-set-2"` to use Training Set 2. An omitted set uses
-Training Set 1. It returns the numeric ID, selected set, and detail URL.
+`training_set: "training-set-2"` or `training_set: "training-set-3"` to select
+that set. An omitted set uses Training Set 1. The tool returns the numeric ID,
+selected set, and detail URL.
 Reuse the same UUID and set if the response is lost or the start is unconfirmed.
 The UUID maps to the same batch, and the coordinator guards
 against running that batch twice. Use the numeric ID for subsequent progress
@@ -110,9 +111,9 @@ in the separate Codex client container.
 
 Deploy the coordinator stack with `EnableWebBatchStart=true` and install the
 matching coordinator package. Apply the coordinator request-object read policy
-and install both corpora privately before releasing the website and MCP set
-selectors. The coordinator package builder includes both corpora when run in a
-checkout containing the private inputs. Install `jumpserve-training-batch@.service`
+and install the registered corpora privately before releasing the website and
+MCP selectors. The coordinator package builder includes all registered sets
+when run in a checkout containing the private inputs. Install `jumpserve-training-batch@.service`
 under `/etc/systemd/system/`, then run `sudo systemctl daemon-reload`. The
 coordinator's SSM Agent must support command-document environment variable
 interpolation (version 3.3.2746.0 or later).
@@ -187,6 +188,9 @@ coordinator has no active batch, set these in its
 - `JUMPSERVE_WORKER_SECURITY_GROUP_ID` uses `TrainingWorkerSecurityGroupId`.
 
 ### Operations
+
+The coordinator runner accepts `--training-set training-set-3` to select Training
+Set 3. An omitted flag uses Training Set 1.
 
 Inspect a numbered unit with `sudo journalctl -u jumpserve-training-batch@<id>.service`.
 Cancel it with `sudo systemctl stop jumpserve-training-batch@<id>.service`.
