@@ -9,7 +9,7 @@ import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-ser
 import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/shared-local-paper-assessment";
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
 import { mcpConfig } from "@/lib/jumpserve-mcp-oauth";
-import { isSharedSkillAssessmentOwner, readAssessmentPreview, readAssessmentVerifierResults, readSharedSkillAssessment } from "@/lib/jumpserve-mcp-store";
+import { isSharedSkillAssessmentOwner, readAssessmentVerifierResults, readCompletedSkillAssessment, readSharedSkillAssessment } from "@/lib/jumpserve-mcp-store";
 import { decodeAssessmentCursor } from "@/lib/research-assessment-cursor";
 
 export const dynamic = "force-dynamic";
@@ -26,13 +26,12 @@ export default async function AssessmentPage({ params, searchParams }: { params:
   const connector = !gap ? mcpConfig() : null;
   const [sharedSkill, user] = await Promise.all([
     gap ? null : readSharedSkillAssessment(assessmentId).catch(() => null),
-    connector ? getGoogleUser().catch(() => null) : undefined,
+    gap ? null : getGoogleUser().catch(() => null),
   ]);
-  const preview = !sharedSkill && user ? await readAssessmentPreview(user.id, assessmentId).catch(() => null) : null;
-  const privateSkill = preview && !preview.studyId ? preview : null;
+  const privateSkill = !sharedSkill && user ? await readCompletedSkillAssessment(user.id, assessmentId).catch(() => null) : null;
   const bundle = sharedSkill ?? privateSkill?.bundle;
   if (bundle) {
-    const owner = user && (sharedSkill ? await isSharedSkillAssessmentOwner(user.id, assessmentId).catch(() => false) : privateSkill);
+    const owner = sharedSkill && user ? await isSharedSkillAssessmentOwner(user.id, assessmentId).catch(() => false) : privateSkill?.owner;
     const before = query.step === "verifier-results" && typeof query.verifier_before === "string"
       ? decodeAssessmentCursor(query.verifier_before) ?? undefined : undefined;
     const verifier = connector && owner && user ? {
@@ -48,7 +47,7 @@ export default async function AssessmentPage({ params, searchParams }: { params:
     </main>;
   }
   const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);
-  if (local.status === "available" && (user === undefined ? await getGoogleUser() : user)?.id !== local.owner) return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessment-detail">
+  if (local.status === "available" && user?.id !== local.owner) return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessment-detail">
     <AssessmentDetail assessmentId={assessmentId} embedded />
     <SharedLocalPaperAssessment value={local.value} />
   </main>;

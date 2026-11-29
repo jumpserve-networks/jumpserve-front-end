@@ -18,7 +18,13 @@ const replacements = {
   '@/lib/local-paper-assessment-server': "export async function loadSharedLocalPaperAssessment(id){globalThis.__routeState.localReads=(globalThis.__routeState.localReads??0)+1;return globalThis.__routeState.localAssessment??{status:'absent'};}",
   '@/lib/jumpserve-mcp-store': `
     export async function readSharedSkillAssessment(){return globalThis.__routeState.skillAssessment??null;}
-    export async function readAssessmentPreview(owner,id){const state=globalThis.__routeState;state.previewReads??=[];state.previewReads.push({owner,id});return owner===state.previewOwner?state.preview??null:null;}
+    export async function readCompletedSkillAssessment(viewerId,id){
+      const state=globalThis.__routeState;
+      state.previewReads??=[];state.previewReads.push({viewerId,id});
+      if (!state.preview || state.preview.studyId || state.preview.completed === false) return null;
+      const owner=viewerId===state.previewOwner;
+      return {bundle:state.preview.bundle,owner,pdfReady:owner&&state.preview.pdfReady};
+    }
     export async function isSharedSkillAssessmentOwner(owner,id){return owner===globalThis.__routeState.previewOwner;}
     export async function readAssessmentVerifierResults(owner,id,before){const state=globalThis.__routeState;state.verifierReads??=[];state.verifierReads.push({owner,id,before});if(state.verifierError)throw state.verifierError;return state.verifierResults;}
     export async function readLocalAssessmentSource(owner,assessmentId){globalThis.__routeState.sourceReads??=[];globalThis.__routeState.sourceReads.push({owner,assessmentId});return globalThis.__routeState.source??null;}
@@ -124,7 +130,7 @@ test('shared skill assessments use the canonical page and its approved projectio
   assert.equal(capture('PaperAssessment'), undefined);
 });
 
-test('the canonical assessment renders a private skill bundle only for its signed-in owner', async () => {
+test('signed-in viewers can read completed assessments and only the owner gets PDF and Verifier controls', async () => {
   process.env.JUMPSERVE_MCP_ENABLED = 'true';
   process.env.NEXT_PUBLIC_SITE_URL = 'https://jumpserve.example.test';
   const owner = google();
@@ -140,13 +146,14 @@ test('the canonical assessment renders a private skill bundle only for its signe
   assert.equal(capture('SkillAssessment'), undefined);
 
   state.user = { ...owner, id: OTHER };
-  await renderPage('review', options);
-  assert.deepEqual(state.previewReads, [{ owner: OTHER, id: ID }]);
-  assert.equal(capture('SkillAssessment'), undefined);
+  const viewerDocument = await renderPage('review', options);
+  assert.deepEqual(state.previewReads, [{ viewerId: OTHER, id: ID }]);
+  assert.deepEqual(capture('SkillAssessment'), { bundle, path, query, pdfReady: false, verifier: undefined });
+  assert.equal(viewerDocument.querySelector('meta[name="robots"]')?.content, 'noindex, nofollow');
 
   state.user = owner;
   const document = await renderPage('review', options);
-  assert.deepEqual(state.previewReads.at(-1), { owner: owner.id, id: ID });
+  assert.deepEqual(state.previewReads.at(-1), { viewerId: owner.id, id: ID });
   assert.deepEqual(capture('SkillAssessment'), { bundle, path, query, pdfReady: true, verifier: {
     assessmentId: ID, connectionsUrl: 'https://jumpserve.example.test/oauth/jumpserve/connections', results: undefined,
   } });
@@ -154,10 +161,13 @@ test('the canonical assessment renders a private skill bundle only for its signe
   assert.doesNotMatch(document.body.textContent, /Private|Public sharing includes|Share publicly/i);
   assert.equal(document.querySelector('main form'), null);
 
-  state.captures = [];
-  state.preview.studyId = ID;
-  await renderPage('review', options);
-  assert.equal(capture('SkillAssessment'), undefined);
+  state.user = { ...owner, id: OTHER };
+  for (const preview of [{ ...state.preview, studyId: ID }, { ...state.preview, completed: false }]) {
+    state.captures = [];
+    state.preview = preview;
+    await renderPage('review', options);
+    assert.equal(capture('SkillAssessment'), undefined);
+  }
 });
 
 test('Verifier results are read only on Step 7 for the owner, including on a shared assessment', async () => {

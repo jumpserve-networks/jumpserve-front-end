@@ -10,7 +10,7 @@ import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import type { PublishedSkillInstructions, SkillRole } from "@/lib/jumpserve-skill-instructions";
-import { validPaperAuthors, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { validPaperAuthors, type AssessmentCatalogScope, type PaperCatalog } from "@/lib/research-paper-catalog";
 import type { prepareGeneratorResult, prepareVerifierResult, VerifierScorecard } from "@/lib/jumpserve-verification";
 import type { prepareCoachReport } from "@/lib/jumpserve-coach";
 
@@ -242,6 +242,18 @@ export async function readAssessmentPreview(owner: string, id: string) {
   return { bundle, studyId: data.study_id as string | null, pdfReady };
 }
 
+export async function readCompletedSkillAssessment(viewerId: string, id: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_skill_submissions")
+    .select("bundle,owner_id").eq("id", id).is("study_id", null).not("completed_at", "is", null).maybeSingle();
+  if (error) throw new Error("JumpServe could not load the saved assessment.");
+  if (!data) return null;
+  const { bundle } = prepareAssessmentBundle(data.bundle);
+  const owner = data.owner_id === viewerId;
+  const pdfReady = owner && !!bundle.paper.pdf_copy && await verifiedPdf(db, viewerId, id);
+  return { bundle, owner, pdfReady };
+}
+
 export async function isSharedSkillAssessmentOwner(owner: string, assessmentId: string) {
   const db = await serviceDatabase();
   const { data, error } = await db.from("research_skill_submissions").select("id")
@@ -311,11 +323,12 @@ export async function saveCoachReport(owner: string, { report, hash }: ReturnTyp
   return id;
 }
 
-export async function readPrivateAssessmentCatalog(owner: string, before?: AssessmentCursor): Promise<PaperCatalog> {
+export async function readPrivateAssessmentCatalog(viewerId: string, before?: AssessmentCursor, scope: AssessmentCatalogScope = "mine"): Promise<PaperCatalog> {
   const db = await serviceDatabase();
   let query = db.from("research_skill_submissions")
-    .select("id,completed_at,title:bundle->paper->>title,authors:bundle->paper->authors")
-    .eq("owner_id", owner).is("study_id", null).not("completed_at", "is", null);
+    .select("id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors")
+    .is("study_id", null).not("completed_at", "is", null);
+  if (scope === "mine") query = query.eq("owner_id", viewerId);
   if (before) {
     query = query.or(`completed_at.lt.${before.created_at},and(completed_at.eq.${before.created_at},id.lt.${before.id})`);
   }
@@ -325,12 +338,12 @@ export async function readPrivateAssessmentCatalog(owner: string, before?: Asses
     id: row.id,
     title: row.title,
     authors: validPaperAuthors(row.authors) ? row.authors : null,
-    initiated_by: "You",
+    initiated_by: row.owner_id === viewerId ? "You" : null,
     created_at: row.completed_at,
     workflow_status: null,
   }));
   return {
-    version: "research-paper-catalog-v1", access: "owner-read-only", papers,
+    version: "research-paper-catalog-v1", access: scope === "mine" ? "owner-read-only" : "authenticated-read-only", papers,
     coverage: { papers: papers.length }, next_cursor: data.length > 10 ? encodeAssessmentCursor(papers[9]) : null,
   };
 }

@@ -362,6 +362,28 @@ test('private assessments link to the canonical assessment in both views and sta
   result.unmount();
  }
 });
+
+test('All Assessments shows signed-in readers completed assessments and clears the list on sign-out',async()=>{
+ const previewId='22222222-2222-4222-8222-222222222222';
+ globalThis.__assessmentPreferences={userId:id};
+ const requests=[];
+ globalThis.__assessmentLoad=async options=>{
+   requests.push(options);
+   return catalog(options.userId?[paper({id:previewId,title:'Saved assessment',authors:null,private_preview:true})]:[paper()]);
+ };
+ const {rerender}=show();
+ const saved=await screen.findByRole('link',{name:'Saved assessment'});
+ assert.equal(saved.getAttribute('href'),`/research-verification/assessment/${previewId}`);
+ assert.equal(requests.at(-1).userId,id);
+ assert.equal(requests.at(-1).mine,false);
+ assert.equal(screen.queryByRole('button',{name:/Delete assessment/}),null);
+
+ globalThis.__assessmentPreferences={userId:null};
+ rerender(React.createElement(Assessments));
+ assert.equal(screen.queryByRole('link',{name:'Saved assessment'}),null);
+ await screen.findByRole('link',{name:'Synthetic networking paper'});
+ assert.equal(requests.at(-1).userId,undefined);
+});
 test('unavailable progress keeps the assessment list usable and retries without guessing a step',async()=>{
  let calls=0;globalThis.__assessmentProgress=async ids=>{if(++calls===1)throw new Error('Explicit outage');return{assessments:ids.map(id=>({id,step:3}))};};
  show();await screen.findByText('Step unavailable');assert.ok(screen.getByRole('link',{name:'Synthetic networking paper'}));assert.equal(screen.queryByText('Step 1 · Paper Upload'),null);
@@ -427,7 +449,7 @@ test('card view, personal scope and name filters survive view and pagination lin
   assert.equal(new URL(screen.getByRole('link', {name: 'Newest assessments'}).href).searchParams.has('before'), false);
   assert.equal(container.querySelector('input[name="mine"]').value, '1');
   assert.equal(container.querySelector('input[name="view"]').value, 'card');
-  assert.deepEqual(requests[0].options, {userId: 'owner', before: 'older-page', name: 'Fixture'});
+  assert.deepEqual(requests[0].options, {userId: 'owner', mine: true, before: 'older-page', name: 'Fixture'});
   assert.equal(requests[0].signal.aborted, false);
   assert.ok(screen.getByRole('button', {name: 'Clear'}));
 });

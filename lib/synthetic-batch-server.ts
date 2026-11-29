@@ -166,7 +166,10 @@ async function getRecord<T>(bucket: string, key: string, abortSignal = AbortSign
 }
 
 export async function readTrainingBatch(source: BatchHistorySource, id: number, viewerId?: string): Promise<TrainingBatch | null> {
-  if (source.kind === "local") return readLocalTrainingBatch(source.directory, id);
+  if (source.kind === "local") {
+    const batch = await readLocalTrainingBatch(source.directory, id);
+    return batch && viewerId ? { ...batch, canViewAssessmentLinks: true } : batch;
+  }
   const { bucket } = source;
   const [requestObject, progressObject] = await Promise.all([
     getRecord<BatchRequest>(bucket, requestKey(id)),
@@ -183,8 +186,8 @@ export async function readTrainingBatch(source: BatchHistorySource, id: number, 
     stale: false, versions: { generator: null, verifier: null }, papers: [],
   };
   const { status, updatedAt, startedAt, finishedAt, stopPhase, versions, papers } = snapshot;
-  const canViewAssessmentLinks = viewerId !== undefined && request.ownerId === viewerId;
-  const canStop = canViewAssessmentLinks && isTrainingBatchStoppable(status) &&
+  const canViewAssessmentLinks = Boolean(viewerId);
+  const canStop = canViewAssessmentLinks && request.ownerId === viewerId && isTrainingBatchStoppable(status) &&
     getSyntheticBatchConfiguration()?.ownerId === viewerId;
   // Legacy coordinators only run Set 1 and first report papers without a set ID.
   const trainingSet = isTrainingSetId(snapshot.trainingSet) ? snapshot.trainingSet
