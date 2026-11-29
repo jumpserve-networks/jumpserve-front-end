@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { isIPv4 } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -43,8 +44,8 @@ function mount(source, destination, readOnly = true) {
   return ['--mount', `type=bind,source=${source},destination=${destination}${readOnly ? ',readonly' : ''}`];
 }
 
-function containerArgs(name, network, workdir, { detached = false, nestedSandbox = false } = {}) {
-  return ['run', '--rm', '--init', detached ? '--detach' : '--interactive', '--name', name, '--pull', 'never', '--read-only',
+function containerArgs(name, network, workdir, { detached = false, nestedSandbox = false, create = false } = {}) {
+  return [create ? 'create' : 'run', '--rm', '--init', detached ? '--detach' : '--interactive', '--name', name, '--pull', 'never', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '3g',
     // The Verifier's nested, read-only bubblewrap sandbox needs user namespaces.
     ...(nestedSandbox ? ['--security-opt', 'seccomp=unconfined'] : []),
@@ -225,7 +226,13 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
           if (created.status !== 0) throw new Error('Could not create the isolated experiment network.');
         }
         await startExecutor(executor, input, workdir, false, isolatedNetwork);
-        let serverUrl = isolatedNetwork ? `ws://${executor}:${executorPort}` : executorUrl;
+        let serverUrl = executorUrl;
+        if (isolatedNetwork) {
+          const network = docker(['inspect', '--format', '{{json .NetworkSettings.Networks}}', executor], { timeout: 15_000 });
+          const address = network.status === 0 ? JSON.parse(network.stdout)[isolatedNetwork]?.IPAddress : undefined;
+          if (typeof address !== 'string' || !isIPv4(address)) throw new Error('The isolated executor has no private IPv4 address.');
+          serverUrl = `ws://${address}:${executorPort}`;
+        }
         if (onTerminal && useChatgpt) {
           proxy = startTerminalProxy(proxyName, executor, image, onTerminal);
           if (await proxy.ready) serverUrl = `ws://127.0.0.1:${proxyPort}`;
@@ -236,8 +243,8 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
         // At the pinned Codex version this URL also removes the local execution environment.
         const observed = useChatgpt && onActivity;
         if (observed && !isGenerator) messageDirectory = await mkdtemp(join(dirname(output), '.codex-message-'));
-        const args = [...containerArgs(name, isolatedNetwork ?? `container:${executor}`, '/tmp'),
-          ...(isolatedNetwork ? ['--network', 'bridge'] : []), ...credentials,
+        const args = [...containerArgs(name, isolatedNetwork ? 'bridge' : `container:${executor}`, '/tmp',
+          { create: !!isolatedNetwork }), ...credentials,
           // Codex resolves the working directory locally before passing it to the remote environment.
           ...(isGenerator ? ['--tmpfs', '/work:rw,nosuid,nodev,noexec,size=1m'] : []),
           ...(messageDirectory ? mount(messageDirectory, '/last-message', false) : []),
@@ -251,11 +258,20 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
           'Reserve time to finish, validate, and hand off the bundle before the deadline. ' +
           'Record any acquisition that cannot finish in time and preserve its limitations and available evidence.' : prompt;
         const options = { env, input: timedPrompt, timeout: timeoutMs };
+        let execution = args;
+        if (isolatedNetwork) {
+          // Docker 25 accepts one network at creation. Attach the second before starting Codex.
+          const created = docker(args, { env, timeout: 15_000 });
+          if (created.status !== 0) throw new Error(`Could not create the isolated Codex client (${errorCode(created)}).`);
+          const connected = docker(['network', 'connect', isolatedNetwork, name], { timeout: 15_000 });
+          if (connected.status !== 0) throw new Error(`Could not connect the Codex client to the experiment network (${errorCode(connected)}).`);
+          execution = ['start', '--attach', '--interactive', name];
+        }
         if (observed) {
           onActivity({ kind: 'codex_started' });
-          result = await observeDocker(args, options, onActivity);
+          result = await observeDocker(execution, options, onActivity);
         } else {
-          result = docker(args, options);
+          result = docker(execution, options);
         }
         if (messageDirectory && result.status === 0 && !result.error) {
           try { finalMessage = await readFile(join(messageDirectory, 'response'), 'utf8'); }
