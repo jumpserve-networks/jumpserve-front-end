@@ -1,8 +1,8 @@
 # Synthetic training batches
 
 The configured owner starts a batch from **Training Batches** at
-`/research-verification/training-batches` by choosing **Training Set 1** or
-**Training Set 2** and clicking **Start synthetic batch**. The site assigns the next positive
+`/research-verification/training-batches` by clicking **Start synthetic batch**
+and choosing **Training Set 1** or **Training Set 2**. The site assigns the next positive
 integer ID, records the request and dispatches a fixed AWS Systems Manager
 command. The selected set appears in batch history and details. The browser opens
 `/research-verification/training-batch/<id>` after
@@ -206,6 +206,8 @@ To show the same history on localhost as in production, set
 `TrainingBatchBucketName`. Set `JUMPSERVE_TRAINING_BATCH_AWS_PROFILE` to a
 local AWS profile that can list the bucket and read its request and progress
 objects. This profile applies to the development training-batch S3 client.
+On machines with the `jumpserve-training-automation` profile, use it for local
+history. It renews its AWS credentials through the configured credential process.
 
 With no S3 bucket configured, Next.js development can display archived CLI
 journals. Set `JUMPSERVE_LOCAL_TRAINING_BATCH_DIRECTORY` to the journal parent
