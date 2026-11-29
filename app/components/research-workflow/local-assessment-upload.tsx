@@ -151,7 +151,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   if (refresh || (notice?.dismissed && notice.unavailable)) return <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p>;
   if (currentStatus === "completed") return null;
   if (currentStatus === "queued" || currentStatus === "running") return <p role="status" className="text-sm text-muted-foreground">
-    {!notice || notice.dismissed ? currentStatus === "queued" ? "Queued for an EC2 worker. " : "Generator running on EC2. " : null}
+    {!notice || notice.dismissed ? currentStatus === "queued" ? "Queued for an EC2 worker. " : "A virtual machine has been started to assess this paper. " : null}
     You can close this page and return later.
   </p>;
   return source ? <div className="space-y-2">

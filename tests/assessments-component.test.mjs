@@ -581,6 +581,7 @@ test('the in-progress tab preserves its destination through sign-in', t => {
 
 test('the in-progress tab refreshes its own runs even when the browser never tracked them', async t => {
   const anotherId = '3705a384-081d-4d8c-b75d-7e576c149151';
+  const paperTitle = 'Measuring the Internet’s Readiness for DNS over IPv6';
   const requested_at = '2026-11-29T12:00:00Z';
   let runs = [{ assessment_id: id, status: 'queued', requested_at }, { assessment_id: anotherId, status: 'running', requested_at }];
   let poll;
@@ -589,15 +590,24 @@ test('the in-progress tab refreshes its own runs even when the browser never tra
     if (delay === 10_000) { poll = callback; return 1; }
     return schedule(callback, delay);
   });
-  const fetch = t.mock.method(globalThis, 'fetch', async () => runs
-    ? Response.json({ assessments: runs }) : new Response(null, { status: 503 }));
+  const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const query = new URL(path, window.location.origin).searchParams;
+    if (query.get('action') === 'title') {
+      assert.equal(options.headers.Authorization, 'Bearer owner-token');
+      return Response.json({ title: query.get('assessment_id') === anotherId ? paperTitle : null });
+    }
+    return runs ? Response.json({ assessments: runs }) : new Response(null, { status: 503 });
+  });
   globalThis.__assessmentPreferences = { userId: 'owner' };
   globalThis.__assessmentRuns = [{ assessmentId: id, ownerId: 'owner', fileName: 'networking.pdf' }];
   globalThis.__assessmentLoad = async () => assert.fail('Loaded the completed catalogue');
   const {rerender} = show({ inProgress: true });
   const rowLink = await screen.findByRole('link', { name: 'networking.pdf' });
   assert.equal(rowLink.getAttribute('href'), '/research-verification/new-assessment?assessment=' + id);
-  assert.equal(screen.getByRole('link', { name: anotherId }).getAttribute('href'), '/research-verification/new-assessment?assessment=' + anotherId);
+  const titledLink = await screen.findByRole('link', { name: paperTitle });
+  assert.equal(titledLink.getAttribute('href'), '/research-verification/new-assessment?assessment=' + anotherId);
+  assert.equal(screen.queryByText(id), null);
+  assert.equal(screen.queryByText(anotherId), null);
   assert.ok(screen.getByText('Queued'));
   assert.ok(screen.getByText('Running'));
   const [url, options] = fetch.mock.calls[0].arguments;
@@ -613,7 +623,8 @@ test('the in-progress tab refreshes its own runs even when the browser never tra
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })));
   assert.equal(screen.queryByRole('alert'), null);
   assert.equal(screen.queryByText('Queued'), null);
-  assert.equal(screen.queryByRole('link', { name: anotherId }), null);
+  assert.equal(screen.queryByRole('link', { name: paperTitle }), null);
+  assert.equal(fetch.mock.calls.filter(call => call.arguments[0].includes('action=title')).length, 2);
 
   globalThis.__assessmentPreferences = { userId: 'other' };
   runs = [];

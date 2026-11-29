@@ -67,7 +67,7 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
 
 const uploadedStatus = {
   queued: ["Assessment queued", "Waiting for an EC2 worker."],
-  running: ["Assessment running", "The Generator is assessing your paper on EC2."],
+  running: ["Assessment running", "A virtual machine has been started to assess this paper."],
   completed: ["Assessment complete", "Your results are saved in JumpServe."],
   failed: ["Assessment failed", "Open the assessment details to upload the paper again."],
 } as const;

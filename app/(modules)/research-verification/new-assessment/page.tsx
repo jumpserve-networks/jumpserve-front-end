@@ -2,6 +2,7 @@ import { ResearchHeader } from "@/app/components/research-workflow/header";
 import { AssessmentPrompt } from "@/app/components/research-workflow/assessment-prompt";
 import { LocalAssessmentUpload, UploadedAssessmentProgress } from "@/app/components/research-workflow/local-assessment-upload";
 import { PaperAssessmentSteps } from "@/app/components/research-workflow/paper-assessment-steps";
+import { Button } from "@/app/components/ui/button";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
@@ -42,10 +43,17 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
             status={run ?? null} unavailable={run === undefined} />
             : <AssessmentPrompt value={localAssessmentPrompt(assessmentId)} />}
         </> : <>
-          <p className="text-sm text-muted-foreground">Upload an academic research paper in PDF format.  JumpServe will run experiments to verify the claims in the paper.</p>
+          <p className="text-sm text-muted-foreground">
+            Upload an academic research paper in PDF format.
+            {hosted ? " JumpServe will run experiments to verify the claims in the paper." : null}
+          </p>
           {result?.error ? <p role="alert" className="text-sm text-destructive">{result.error}</p> : null}
           {owner ? <LocalAssessmentUpload ownerId={owner.id} hosted={hosted} /> : <Link href={signIn} className="text-primary underline underline-offset-4">Sign in with Google to upload</Link>}
         </>}
+        {!hosted && !run ? <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Button type="button" variant="secondary" disabled aria-describedby="assessment-start-unavailable">Start assessment</Button>
+          <p id="assessment-start-unavailable" className="text-sm text-muted-foreground">Starting assessments from this site is unavailable in this environment.</p>
+        </div> : null}
       </section>
     </main>
   );

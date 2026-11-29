@@ -1,6 +1,6 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
 import { isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -69,16 +69,21 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const assessmentId = params.get("assessment_id");
   if (!isResearchId(assessmentId)) return failure("A valid assessment ID is required.", 400);
-  if (params.get("action") === "status") {
+  const action = params.get("action");
+  if (action === "status" || action === "title") {
     const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) return failure("Sign in with Google to check the assessment.", 401);
     try {
       const owner = await getGoogleUser(token);
       if (!owner) return failure("Sign in with Google to check the assessment.", 401);
+      if (action === "title") {
+        const paper = await readLocalAssessmentSourceTitle(owner.id, assessmentId);
+        return paper ? Response.json(paper, { headers }) : failure("Private PDF not found.", 404);
+      }
       const status = await readUploadedAssessmentStatus(owner.id, assessmentId);
       return status ? Response.json({ status }, { headers }) : failure("Assessment run not found.", 404);
     } catch {
-      return failure("Assessment status is temporarily unavailable.", 503);
+      return failure(action === "title" ? "Paper title is temporarily unavailable." : "Assessment status is temporarily unavailable.", 503);
     }
   }
   const owner = await requireGoogleUser(localAssessmentSourcePage(assessmentId));

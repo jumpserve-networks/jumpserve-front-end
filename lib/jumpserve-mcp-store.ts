@@ -70,12 +70,18 @@ function matchesPdf(bytes: Buffer, sha256: string) {
     createHash("sha256").update(bytes).digest("hex") === sha256;
 }
 
-async function verifiedPdfObject(storage: PaperStorage, path: string, sha256: string, size: number) {
+async function verifiedPdfBytes(storage: PaperStorage, path: string, sha256: string, size: number) {
   if (!(await storage.exists(path)).data) return null;
   const { data, error } = await storage.download(path);
   if (error || !data) throw new Error("JumpServe could not read the private PDF.");
   if (data.size < 1 || data.size > PAPER_UPLOAD_MAX_BYTES || data.size !== size) return null;
-  return matchesPdf(Buffer.from(await data.arrayBuffer()), sha256) ? { sha256, byte_count: data.size } : null;
+  const bytes = Buffer.from(await data.arrayBuffer());
+  return matchesPdf(bytes, sha256) ? bytes : null;
+}
+
+async function verifiedPdfObject(storage: PaperStorage, path: string, sha256: string, size: number) {
+  const bytes = await verifiedPdfBytes(storage, path, sha256, size);
+  return bytes && { sha256, byte_count: bytes.length };
 }
 
 async function sourceIdentity(db: ServiceDatabase, owner: string, assessmentId: string): Promise<LocalAssessmentSource | null> {
@@ -89,6 +95,17 @@ export async function readLocalAssessmentSource(owner: string, assessmentId: str
   const db = await serviceDatabase();
   const source = await sourceIdentity(db, owner, assessmentId);
   return source && await verifiedPdfObject(db.storage.from(PAPER_UPLOAD_BUCKET), sourceObject(owner, source.sha256), source.sha256, source.byte_count);
+}
+
+export async function readLocalAssessmentSourceTitle(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const source = await sourceIdentity(db, owner, assessmentId);
+  if (!source) return null;
+  const bytes = await verifiedPdfBytes(db.storage.from(PAPER_UPLOAD_BUCKET),
+    sourceObject(owner, source.sha256), source.sha256, source.byte_count);
+  if (!bytes) return null;
+  const { extractPaperPDFTitle } = await import("@/lib/paper-intake-pdf");
+  return { title: await extractPaperPDFTitle(bytes).catch(() => null) };
 }
 
 export async function reserveLocalAssessmentSource(owner: string, assessmentId: string, { sha256, byte_count }: LocalAssessmentSource) {
