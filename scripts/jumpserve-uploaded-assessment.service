@@ -1,10 +1,10 @@
 [Unit]
-Description=Run one queued JumpServe paper assessment
+Description=Run queued JumpServe paper assessments using the session pool
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=oneshot
+Type=exec
 User=ec2-user
 WorkingDirectory=/home/ec2-user/jumpserve-batch/current
 Environment=HOME=/home/ec2-user
@@ -16,6 +16,5 @@ UMask=0077
 ExecStartPre=/usr/bin/mkdir -p ${JUMPSERVE_RUNS_DIRECTORY}
 ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 --no-fork ${JUMPSERVE_RUNS_DIRECTORY}/batch.lock /usr/bin/env node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/lib/register-typescript.mjs scripts/run-jumpserve-uploaded-assessment.mjs
 KillMode=mixed
-TimeoutStartSec=110min
 TimeoutStopSec=360
 NoNewPrivileges=yes

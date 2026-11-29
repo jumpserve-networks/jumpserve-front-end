@@ -335,8 +335,13 @@ test('profile and idea intake require the exact resumable Google action before r
   assert.equal(capture('OwnerStudies')?.kind, undefined); // Denied page rendered no controls.
 });
 
-test('assessment list passes safe cursor and trimmed name with table as the default view', async () => {
-  for (const [query, expected] of [[{}, {before: undefined, mine: false, name: '', view: 'table'}], [{before: ['first', 'second'], mine: ['1'], name: ['unexpected'], view: ['card']}, {before: 'invalid', mine: false, name: '', view: 'table'}], [{before: 'recorded-cursor', mine: '1', name: '  Example Ω  ', view: 'card'}, {before: 'recorded-cursor', mine: true, name: 'Example Ω', view: 'card'}]]) {
+test('assessment list passes safe filters and selects the in-progress tab', async () => {
+  for (const [query, expected] of [
+    [{}, {before: undefined, mine: false, inProgress: false, name: '', view: 'table'}],
+    [{before: ['first', 'second'], mine: ['1'], name: ['unexpected'], status: ['in-progress'], view: ['card']}, {before: 'invalid', mine: false, inProgress: false, name: '', view: 'table'}],
+    [{before: 'recorded-cursor', mine: '1', name: '  Example Ω  ', view: 'card'}, {before: 'recorded-cursor', mine: true, inProgress: false, name: 'Example Ω', view: 'card'}],
+    [{status: 'in-progress', before: 'old', mine: '1'}, {before: undefined, mine: false, inProgress: true, name: '', view: 'table'}],
+  ]) {
     await renderPage('assessments', props({}, query)); assert.deepEqual(capture('Assessments'), expected);
   }
   assert.deepEqual(state.authPaths, []);
@@ -455,6 +460,7 @@ test('Step 1 shows the hosted run to its uploader and opens the canonical assess
  const upload = await renderPage('newPaper', props());
  assert.ok(upload.querySelector('[data-boundary="LocalAssessmentUpload"]'));
  assert.equal(capture('LocalAssessmentUpload').hosted, true);
+ state.coordinator=null;
  state.uploadStatus='running';
  const running = await renderPage('newPaper', props({}, {assessment:ID}));
  assert.equal(capture('UploadedAssessmentProgress').status, 'running');

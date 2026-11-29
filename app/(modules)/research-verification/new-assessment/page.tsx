@@ -19,7 +19,7 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
   const resumePath = assessmentId ? localAssessmentSourcePage(assessmentId) : NEW_ASSESSMENT_PATH;
   const signIn = `/login?${new URLSearchParams({ next: resumePath })}`;
   const hosted = !!uploadedAssessmentCoordinator();
-  const run = hosted && owner && assessmentId
+  const run = owner && assessmentId
     ? await readUploadedAssessmentStatus(owner.id, assessmentId).catch(() => undefined) : null;
   if (run === "completed" && assessmentId) redirect(researchAssessmentPath(assessmentId));
   const result = owner && assessmentId && !run ? await readLocalAssessmentSource(owner.id, assessmentId)
@@ -38,7 +38,7 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
             <a href={`${LOCAL_ASSESSMENT_SOURCE_API}?assessment_id=${assessmentId}`} className="text-primary underline underline-offset-4">Download PDF</a>
             <Link href={NEW_ASSESSMENT_PATH} className="text-primary underline underline-offset-4">Upload another paper</Link>
           </div>
-          {hosted ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={owner.id} source={result?.source ?? null}
+          {hosted || run ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={owner.id} source={result?.source ?? null}
             status={run ?? null} unavailable={run === undefined} />
             : <AssessmentPrompt value={localAssessmentPrompt(assessmentId)} />}
         </> : <>

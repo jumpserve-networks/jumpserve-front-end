@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPaperSha256 } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { PAPER_UPLOAD_MAX_BYTES } from '../lib/research-paper-upload.ts';
@@ -14,17 +15,49 @@ import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const timeoutMs = 65 * 60_000;
 
-function workerSettings(env) {
-  const workerAuthVolume = (env.JUMPSERVE_WORKER_AUTH_VOLUMES || env.JUMPSERVE_WORKER_AUTH_VOLUME || '').split(',')[0].trim();
+export function workerSettings(env) {
+  const volumes = (env.JUMPSERVE_WORKER_AUTH_VOLUMES || env.JUMPSERVE_WORKER_AUTH_VOLUME || '')
+    .split(',').map(volume => volume.trim()).filter(Boolean);
   const workerZone = env.JUMPSERVE_WORKER_ZONE;
   const workerSubnet = env.JUMPSERVE_WORKER_SUBNET_ID;
   const workerSecurityGroup = env.JUMPSERVE_WORKER_SECURITY_GROUP_ID;
-  if (!/^vol-[a-f0-9]{17}$/.test(workerAuthVolume) || !/^us-east-1[a-z]$/.test(workerZone ?? '') ||
+  if (!volumes.length || volumes.some(volume => !/^vol-[a-f0-9]{17}$/.test(volume)) ||
+      new Set(volumes).size !== volumes.length || !/^us-east-1[a-z]$/.test(workerZone ?? '') ||
       !/^subnet-[a-f0-9]{17}$/.test(workerSubnet ?? '') || !/^sg-[a-f0-9]{17}$/.test(workerSecurityGroup ?? '')) {
-    throw new Error('The uploaded-assessment runner requires a signed-in volume and a dedicated worker subnet.');
+    throw new Error('The uploaded-assessment runner requires distinct signed-in volumes and a dedicated worker subnet.');
   }
-  return { profile: 'jumpserve-experiment', region: 'us-east-1', instanceProfile: 'JumpServeExperimentWorkload-SSM',
-    instanceType: 't3.medium', workerAuthVolume, workerZone, workerSubnet, workerSecurityGroup };
+  return { volumes, settings: { profile: 'jumpserve-experiment', region: 'us-east-1',
+    instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: 't3.medium', workerZone, workerSubnet, workerSecurityGroup } };
+}
+
+export async function runUploadedAssessmentPool(volumes, { claim, run, signal,
+  waitForWork = signal => delay(15_000, undefined, { signal }) }) {
+  const active = new Map();
+  const failed = new Set();
+  try {
+    while (!signal.aborted) {
+      for (const volume of volumes) {
+        if (signal.aborted) break;
+        if (active.has(volume) || failed.has(volume)) continue;
+        const lease = randomUUID();
+        // Fetch only when a slot is free and stop probing at the first empty response.
+        const job = await claim(lease);
+        if (job === null) break;
+        const task = run(job, lease, volume).catch(() => {
+          // An unsuccessful worker may still be tearing down its volume attachment.
+          failed.add(volume);
+        }).finally(() => active.delete(volume));
+        active.set(volume, task);
+      }
+      if (!active.size || signal.aborted) break;
+      await waitForWork(signal);
+    }
+  } catch (error) {
+    if (!signal.aborted || error?.name !== 'AbortError') throw error;
+  } finally {
+    await Promise.all(active.values());
+  }
+  return !signal.aborted && failed.size === 0;
 }
 
 async function downloadPaper(source, signal) {
@@ -47,21 +80,7 @@ async function downloadPaper(source, signal) {
   return bytes;
 }
 
-async function main() {
-  const key = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
-  if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
-  // Keep the service credential out of worker and Docker subprocess environments.
-  delete process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
-  const settings = workerSettings(process.env);
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
-  const { signal } = controller;
-  const lease = randomUUID();
-  const results = privateResultsClient();
-  const job = await results.claimUploadedAssessment(lease, key);
-  if (job === null) return;
+async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal }) {
   const source = job?.source;
   const assessmentId = source?.assessment_id;
   if (!isResearchId(assessmentId)) throw new Error('Invalid uploaded-assessment claim.');
@@ -83,7 +102,7 @@ async function main() {
     const { guidance, workflowFiles } = await stageBatchGuidance({ skillsDirectory, snapshot,
       published: { generator: job.guidance }, roles: ['generator'] });
     const { version_number: versionNumber, ...pinned } = guidance.generator;
-    inspectEc2Batch(settings);
+    await checkRuntime();
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}.`);
     await createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true })
       .generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
@@ -93,12 +112,38 @@ async function main() {
     console.log(`Saved uploaded assessment ${assessmentId}.`);
   } catch (error) {
     await results.failUploadedAssessment(assessmentId, lease, key).catch(() => {});
+    console.error(`Uploaded assessment ${assessmentId} did not complete.`);
     throw error;
   }
 }
 
-main().catch(() => {
-  // Keep signed URLs, paper text, and worker output out of the coordinator journal.
-  console.error('The uploaded-assessment coordinator could not complete its work.');
-  process.exitCode = 1;
-});
+async function main() {
+  const key = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
+  if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
+  // Keep the service credential out of worker and Docker subprocess environments.
+  delete process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
+  const { volumes, settings } = workerSettings(process.env);
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  const { signal } = controller;
+  const results = privateResultsClient();
+  let runtime;
+  const checkRuntime = () => runtime ??= Promise.resolve().then(() => inspectEc2Batch(settings));
+  const completed = await runUploadedAssessmentPool(volumes, {
+    signal,
+    claim: lease => results.claimUploadedAssessment(lease, key),
+    run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal,
+      settings: { ...settings, workerAuthVolume } }),
+  });
+  if (!completed) process.exitCode = 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => {
+    // Keep signed URLs, paper text, and worker output out of the coordinator journal.
+    console.error('The uploaded-assessment coordinator could not complete its work.');
+    process.exitCode = 1;
+  });
+}

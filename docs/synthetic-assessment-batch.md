@@ -201,11 +201,12 @@ up normal worker teardown.
 
 Any signed-in Google user can queue their own verified PDF through
 **Assess a Paper** when hosted assessments are enabled. Each upload ID queues
-one run. The coordinator claims the oldest queued upload, pins published
-Generator guidance, and starts a fresh EC2 worker. It verifies the PDF digest,
-keeps experiments on an isolated network, and uses the same worker teardown
-as a training batch. The Generator records unavailable external prerequisites
-as limitations. This flow needs only the paper and the Generator.
+one run. The coordinator claims queued uploads in order, pins published
+Generator guidance for each, and starts a fresh EC2 worker per assessment. It
+verifies the PDF digest, keeps experiments on an isolated network, and uses the
+same worker teardown as a training batch. The Generator records unavailable
+external prerequisites as limitations. This flow needs only the paper and the
+Generator.
 
 The status page is visible to the uploader. Completion commits the validated
 assessment and Generator result together in Supabase under the original
@@ -217,10 +218,17 @@ Apply `202611290002_jumpserve_uploaded_assessment_runs.sql` after the private
 assessment and Generator result migrations. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
-The service uses the coordinator's existing private results session and first
-signed-in worker volume. It takes the training batch lock, so uploaded
-assessments wait during an active training batch and training start reports
-the coordinator busy while it handles an upload.
+The service uses the coordinator's existing private results session and the
+same `JUMPSERVE_WORKER_AUTH_VOLUMES` as training batches. Each signed-in volume
+can run one uploaded assessment at a time. When a slot is free, the coordinator
+checks for new uploads while other assessments run. When it finishes the queue,
+the timer resumes checking every 15 seconds. The service uses the existing
+single volume setting if no pool is configured. Each EC2 worker has its own
+execution deadline and cleanup lease.
+
+The service takes the training batch lock to protect the shared session pool.
+Uploaded assessments wait during an active training batch, and training start
+reports the coordinator busy while uploaded assessments are running.
 
 Set `JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY` to the same random
 64-character lowercase hexadecimal value in the website's existing

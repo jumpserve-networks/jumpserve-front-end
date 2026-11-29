@@ -3,11 +3,12 @@ import { loadMyPaperCatalog, loadPaperCatalog, loadPaperMetadata, loadPrivatePap
 import { encodeAssessmentCursor, newestAssessmentFirst } from "@/lib/research-assessment-cursor";
 
 export type AssessmentView = "card" | "table";
-export type AssessmentListOptions = { before?: string; mine?: boolean; name?: string; view?: AssessmentView };
+export type AssessmentListOptions = { before?: string; mine?: boolean; inProgress?: boolean; name?: string; view?: AssessmentView };
 
-export function assessmentListPath({ before, mine = false, name = "", view = "table" }: AssessmentListOptions = {}) {
+export function assessmentListPath({ before, mine = false, inProgress = false, name = "", view = "table" }: AssessmentListOptions = {}) {
   const query = new URLSearchParams();
-  if (mine) query.set("mine", "1");
+  if (inProgress) query.set("status", "in-progress");
+  else if (mine) query.set("mine", "1");
   if (view === "card") query.set("view", "card");
   if (name.trim()) query.set("name", name.trim());
   if (before) query.set("before", before);
