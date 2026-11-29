@@ -244,7 +244,7 @@ class TrainingBatchTest(unittest.TestCase):
     def test_supervisor_reports_a_stopped_journal_without_private_artifacts(self):
         state = {
             "status": "stopped",
-            "runtime": {"skill_snapshot": "/private/fixture"},
+            "runtime": {"skill_snapshot": "/private/fixture", "training_set": "training-set-2"},
             "started_at": "2026-11-01T00:00:00Z",
             "finished_at": "2026-11-01T01:00:00Z",
             "guidance": {"generator": {"version_number": 4, "sha256": "private"}, "verifier": {"version_number": 2}},
@@ -261,7 +261,13 @@ class TrainingBatchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / "batch.json").write_text(json.dumps(state))
+            def download(command, **_kwargs):
+                self.assertIn("get-object", command)
+                self.assertIn(f"requests/{self.batch_id}.json", command)
+                Path(command[-1]).write_text('{"trainingSet":"training-set-2"}')
+
             with patch.object(training, "publish") as publish, patch.object(training.signal, "signal"), \
+                    patch.object(training.subprocess, "run", side_effect=download), \
                     patch.object(training.subprocess, "Popen") as popen, patch.dict(os.environ, {
                         "JUMPSERVE_WORKER_AUTH_VOLUMES": "fixture-volume-1,fixture-volume-2",
                         "JUMPSERVE_WORKER_ZONE": "us-east-1a",
@@ -277,8 +283,10 @@ class TrainingBatchTest(unittest.TestCase):
                 ])
                 self.assertIn("fixture-subnet", popen.call_args.args[0])
                 self.assertIn("--parallel", popen.call_args.args[0])
+                self.assertEqual(popen.call_args.args[0][-4:], ["--training-set", "training-set-2", "--output", str(path)])
         snapshots = [call.args[3] for call in publish.call_args_list]
         self.assertEqual([value["status"] for value in snapshots], ["preparing", "stopped"])
+        self.assertEqual(snapshots[-1]["trainingSet"], "training-set-2")
         self.assertEqual(snapshots[-1]["stopPhase"], "verifying")
         self.assertEqual(snapshots[-1]["papers"][0]["score"], {"earned": 9, "maximum": 10})
         self.assertEqual(snapshots[-1]["papers"][0]["assessmentId"], self.assessment_id)
@@ -289,6 +297,18 @@ class TrainingBatchTest(unittest.TestCase):
         self.assertEqual(snapshots[-1]["papers"][1]["status"], "interrupted")
         self.assertEqual(snapshots[-1]["papers"][2]["status"], "generation_error")
         self.assertNotIn("private", json.dumps(snapshots))
+
+    def test_training_set_request_defaults_only_when_the_field_is_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def download(command, **_kwargs):
+                Path(command[-1]).write_text(body)
+
+            with patch.object(training.subprocess, "run", side_effect=download):
+                body = '{"dispatch":"requested"}'
+                self.assertEqual(training.requested_training_set("fixture-bucket", self.batch_id, directory), "training-set-1")
+                for body in ('null', '{"trainingSet":null}', '{"trainingSet":"../other"}', ' ' * 4097):
+                    with self.subTest(request=body[:80]), self.assertRaises(ValueError):
+                        training.requested_training_set("fixture-bucket", self.batch_id, directory)
 
     def test_active_run_and_redelivery_cannot_start_another_batch(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {

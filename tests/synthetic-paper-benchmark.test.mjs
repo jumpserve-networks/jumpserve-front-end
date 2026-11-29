@@ -13,7 +13,7 @@ import {SYNTHETIC_PAPERS,reviewedSyntheticCase,syntheticQualityChecks} from '../
 
 for(const spec of SYNTHETIC_PAPERS){
  test(`${spec.id}: reviewed benchmark citations match actual PDF pages`,async()=>{
-  const paper=await extractPaperPDF(new Uint8Array(await readFile(new URL('../pdfs/synthetic_papers/'+spec.file,import.meta.url))));
+  const paper=await extractPaperPDF(new Uint8Array(await readFile(new URL('../pdfs/synthetic_papers/training-set-1/'+spec.file,import.meta.url))));
   const c=reviewedSyntheticCase(spec.id,paper);
   const citations=[...c.breakdown.provenance.citations,...Object.values(c.breakdown.sections).flatMap(items=>items.flatMap(i=>i.citations)),...c.breakdown.implementation_choices.flatMap(i=>i.citations)];
   for(const citation of citations)assert.ok(paper.pages[citation.page-1].text.includes(citation.quote),citation.quote);
