@@ -349,7 +349,7 @@ test('a real MCP SDK client discovers and calls the JumpServe tools', async () =
     const [readBatch, startBatch] = tools.slice(-2);
     assert.equal(readBatch.annotations.readOnlyHint, true);
     assert.equal(startBatch.annotations.idempotentHint, true);
-    assert.deepEqual(startBatch.inputSchema.properties.training_set.enum, ['training-set-1', 'training-set-2']);
+    assert.deepEqual(startBatch.inputSchema.properties.training_set.enum, ['training-set-1', 'training-set-2', 'training-set-3']);
     const batchUrl = origin + '/research-verification/training-batch/12';
     assert.deepEqual((await client.callTool({ name: readBatch.name, arguments: { batch_id: 12 } })).structuredContent,
       { ...batch, batch_url: batchUrl });
@@ -515,6 +515,13 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
     const selectedStart = (await selected.json()).result.structuredContent;
     assert.equal(selectedStart.batch_id, 13);
     assert.equal(selectedStart.training_set, 'training-set-2');
+    const setThree = await batchCall('s', 'start_training_batch', {
+      request_id: 'ba60067a-ccd2-4865-b864-7ce2742224c3', training_set: 'training-set-3',
+    });
+    assert.equal(setThree.status, 200);
+    const setThreeStart = (await setThree.json()).result.structuredContent;
+    assert.equal(setThreeStart.batch_id, 14);
+    assert.equal(setThreeStart.training_set, 'training-set-3');
     const invalid = await batchCall('s', 'start_training_batch', { request_id: id, training_set: '../other' });
     assert.equal((await invalid.json()).result.isError, true);
   } finally {

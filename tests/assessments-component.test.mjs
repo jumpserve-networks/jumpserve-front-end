@@ -104,18 +104,19 @@ test('the batch launcher asks for a training set before submitting one request',
   const dialog = await screen.findByRole('dialog', { name: 'Choose a training set' });
   assert.ok(within(dialog).getByRole('button', { name: 'Start Training Set 1' }));
   assert.ok(within(dialog).getByRole('button', { name: 'Start Training Set 2' }));
+  assert.ok(within(dialog).getByRole('button', { name: 'Start Training Set 3' }));
   assert.equal(fetch.mock.callCount(), 0);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
   await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal(container.querySelector('.training-batch-launch-graphic'), null);
   fireEvent.click(button);
-  const setTwo = await screen.findByRole('button', { name: 'Start Training Set 2' });
-  fireEvent.click(setTwo);
-  fireEvent.click(setTwo);
+  const setThree = await screen.findByRole('button', { name: 'Start Training Set 3' });
+  fireEvent.click(setThree);
+  fireEvent.click(setThree);
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(fetch.mock.calls[0].arguments, ['/research-verification/api/synthetic-batch/start', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"trainingSet":"training-set-2"}',
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"trainingSet":"training-set-3"}',
   }]);
   assert.ok(screen.getByRole('button', { name: 'Requesting start…' }).disabled);
   await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
