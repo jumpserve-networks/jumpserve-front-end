@@ -201,7 +201,8 @@ My Assessments filter. Enforce Google session and ownership checks on writes,
 including batch starts and stops. See `docs/shared-assessment-details-v1.md` for
 assessment access rules and verification.
 
-Completed local skill assessments stay private without expiration. Public sharing
+Signed-in Google users can browse and read completed local skill assessments.
+Unpublished source PDFs and Verifier scorecards require the owner's session. Public sharing
 requires owner approval of the exact saved assessment. Use the wizard step as
 progress and the canonical assessment route for private and public papers.
 Old report URLs redirect there. Ignore legacy publication flags at the client

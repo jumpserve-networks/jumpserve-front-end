@@ -319,7 +319,8 @@ test('local development opens CLI journals and returns only safe progress fields
     score: { earned: 9, maximum: 10 }, steps: { generator: { status: 'completed', durationMs: 3_650 } } });
   assert.equal(detail.papers[1].assessmentId, null);
   assert.equal(detail.papers[1].steps, undefined);
-  assert.equal(detail.canViewAssessmentLinks, undefined);
+  assert.equal(detail.canViewAssessmentLinks, true);
+  assert.equal(detail.canStop, undefined);
   assert.doesNotMatch(JSON.stringify(detail), /private|generator_result_id/);
   assert.ok(!JSON.stringify(detail).includes(ownerId));
   process.env.NODE_ENV = 'production';
@@ -365,7 +366,8 @@ test('an uncertain dispatch keeps the same progress URL and can reconcile a late
   assert.equal(sharedProgress.status, 200);
   const shared = await sharedProgress.json();
   assert.deepEqual(shared.papers[0], state.papers[0]);
-  assert.equal(shared.canViewAssessmentLinks, undefined);
+  assert.equal(shared.canViewAssessmentLinks, true);
+  assert.equal(shared.canStop, undefined);
   assert.doesNotMatch(JSON.stringify(shared), /private|ownerId/);
   assert.equal((await status()).status, 404);
   globalThis.__syntheticBatchUser = null;

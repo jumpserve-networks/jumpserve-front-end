@@ -92,12 +92,14 @@ test('personal catalogue interleaves private and shared results without leaks, d
  const calls=[];
  const fetcher=async(url,options)=>{
   const u=new URL(url,'https://jumpserve.example.test');calls.push(u.pathname);
-  const mine=u.hostname==='jumpserve.example.test'||u.searchParams.get('mine')==='1';
-  assert.equal(options.headers.Authorization,mine?'Bearer synthetic-test-token':undefined);
+  const local=u.hostname==='jumpserve.example.test';
+  const authenticated=local||u.searchParams.get('mine')==='1';
+  assert.equal(options.headers.Authorization,authenticated?'Bearer synthetic-test-token':undefined);
   const before=u.searchParams.get('before'),edge=before?JSON.parse(Buffer.from(before,'base64url').toString()):null;
-  const rows=(u.hostname==='jumpserve.example.test'?privateRows:shared).filter(p=>!edge||newestAssessmentFirst(p,edge)>0).sort(newestAssessmentFirst);
+  const rows=(local?privateRows:shared).filter(p=>!edge||newestAssessmentFirst(p,edge)>0).sort(newestAssessmentFirst);
   const page=rows.slice(0,10);
-  return Response.json({...fixture(),access:mine?'owner-read-only':'public-read-only',papers:page,coverage:{papers:page.length},next_cursor:rows.length>10?encodeAssessmentCursor(page[9]):null});
+  const access=u.searchParams.get('scope')==='all'?'authenticated-read-only':authenticated?'owner-read-only':'public-read-only';
+  return Response.json({...fixture(),access,papers:page,coverage:{papers:page.length},next_cursor:rows.length>10?encodeAssessmentCursor(page[9]):null});
  };
  let before, results=[];
  do {
@@ -109,6 +111,9 @@ test('personal catalogue interleaves private and shared results without leaks, d
  assert.deepEqual(results.filter(x=>x.private_preview).map(x=>x.id),[...privateRows.slice(1)].sort(newestAssessmentFirst).map(x=>x.id));
  const matches=await loadAssessmentList({userId:id,name:'Paper 23'},undefined,fetcher);
  assert.equal(matches.papers[0].private_preview,true);
+ const all=await loadAssessmentList({userId:id,mine:false,name:'Paper 23'},undefined,fetcher);
+ assert.equal(all.access,'authenticated-read-only');
+ assert.deepEqual(all.papers,matches.papers);
  assert.ok(calls.every(path=>path==='/research/papers'||path==='/research-verification/api/private-assessments'));
  calls.length=0;await loadAssessmentList({},undefined,fetcher);
  assert.deepEqual(calls,['/research/papers']);

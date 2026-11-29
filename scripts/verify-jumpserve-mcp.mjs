@@ -197,9 +197,11 @@ const fixture = createServer(async (req, res) => {
     const actor = [owner, other].find(id => req.headers.authorization === 'Bearer ' + token(id));
     return send(actor ? 200 : 401, actor ? authUser(actor) : { message: 'Sign-in required' });
   }
-  if (url.pathname === '/research/papers' && url.searchParams.get('mine') === '1') {
-    assert.equal(req.headers.authorization, 'Bearer ' + token(owner));
-    return send(200, { version: 'research-paper-catalog-v1', access: 'owner-read-only', papers: [], coverage: { papers: 0 }, next_cursor: null });
+  if (url.pathname === '/research/papers') {
+    const mine = url.searchParams.get('mine') === '1';
+    if (mine) assert.equal(req.headers.authorization, 'Bearer ' + token(owner));
+    return send(200, { version: 'research-paper-catalog-v1', access: mine ? 'owner-read-only' : 'public-read-only',
+      papers: [], coverage: { papers: 0 }, next_cursor: null });
   }
   const path = url.pathname.replace('/rest/v1/', '');
   if (path === 'profiles') return send(200, []);
@@ -313,11 +315,18 @@ const fixture = createServer(async (req, res) => {
       const record = previews.get(url.searchParams.get('study_id').slice(3));
       return send(200, record?.study_id && url.searchParams.get('owner_id') === 'eq.' + record.owner_id ? [{ id: record.id }] : []);
     }
-    if (url.searchParams.get('select') === 'id,completed_at,title:bundle->paper->>title,authors:bundle->paper->authors') {
+    if (url.searchParams.get('select') === 'id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors') {
       assert.equal(url.searchParams.get('completed_at'), 'not.is.null');
       assert.equal(url.searchParams.get('study_id'), 'is.null');
-      const rows = [...previews.values()].filter(row => !row.study_id && row.completed_at && url.searchParams.get('owner_id') === 'eq.' + row.owner_id);
-      return send(200, rows.map(row => ({ id: row.id, completed_at: row.completed_at, title: row.bundle.paper.title, authors: row.bundle.paper.authors })));
+      const owner = url.searchParams.get('owner_id');
+      const rows = [...previews.values()].filter(row => !row.study_id && row.completed_at && (!owner || owner === 'eq.' + row.owner_id));
+      return send(200, rows.map(row => ({ id: row.id, completed_at: row.completed_at, owner_id: row.owner_id,
+        title: row.bundle.paper.title, authors: row.bundle.paper.authors })));
+    if (url.searchParams.get('select') === 'bundle,owner_id') {
+      assert.equal(url.searchParams.get('completed_at'), 'not.is.null');
+      assert.equal(url.searchParams.get('study_id'), 'is.null');
+      return send(200, record?.completed_at && !record.study_id ? [{ bundle: record.bundle, owner_id: record.owner_id }] : []);
+    }
     }
     const record = previews.get(url.searchParams.get('id')?.slice(3));
     if (!record || url.searchParams.get('owner_id') !== 'eq.' + record.owner_id) return send(200, []);
@@ -705,7 +714,13 @@ try {
   const otherContext = await browser.newContext();
   await otherContext.addCookies([cookie(other)]);
   const otherReview = await otherContext.request.get(review_url);
-  assert.ok(!(await otherReview.text()).includes(bundle.paper.title));
+  assert.match(otherReview.headers()['cache-control'], /\bno-store\b/);
+  const otherReviewHtml = await otherReview.text();
+  assert.ok(otherReviewHtml.includes(bundle.paper.title));
+  assert.match(otherReviewHtml, /<meta name="robots" content="noindex, nofollow"\s*\/?\s*>/);
+  const otherVerifierHtml = await (await otherContext.request.get(verifierUrl)).text();
+  assert.ok(otherVerifierHtml.includes(bundle.paper.title));
+  assert.ok(!otherVerifierHtml.includes(grade.claims[0].finding));
   const oldLink = await context.request.get(oldReview + '?step=results', { maxRedirects: 0 });
   assert.equal(oldLink.status(), 308);
   assert.equal(new URL(oldLink.headers().location, origin).href, review_url + '?step=results');
@@ -867,14 +882,25 @@ try {
   assert.equal(uploadTickets, ticketsAfterStepOne);
   assert.ok(previews.get(autoAttached.preview_id).pdf_verified_at);
   previews.get(assessmentId).expires_at = new Date(Date.now() - 60_000).toISOString();
+  assert.equal((await viewer.request.get(myPrivate + '?scope=all')).status(), 401);
+  assert.equal((await catalogueRequest(other, '?scope=all&scope=mine')).status(), 400);
   const myPrivate = origin + '/research-verification/api/private-assessments';
-  const catalogueRequest = actor => context.request.get(myPrivate, { headers: { Authorization: `Bearer ${token(actor)}` } });
+  const catalogueRequest = (actor, query = '') => context.request.get(myPrivate + query, { headers: { Authorization: `Bearer ${token(actor)}` } });
   assert.equal((await viewer.request.get(myPrivate)).status(), 401);
   const mine = await catalogueRequest(owner);
   assert.equal(mine.status(), 200);
   assert.equal(mine.headers()['cache-control'], 'private, no-store');
   const mineRows = (await mine.json()).papers;
   assert.ok(mineRows.some(paper => paper.id === assessmentId));
+  const signedInCatalog = await catalogueRequest(other, '?scope=all');
+  assert.equal(signedInCatalog.status(), 200);
+  assert.equal(signedInCatalog.headers()['cache-control'], 'private, no-store');
+  assert.match(signedInCatalog.headers()['vary'], /\bAuthorization\b/i);
+  const signedInRows = await signedInCatalog.json();
+  assert.equal(signedInRows.access, 'authenticated-read-only');
+  assert.deepEqual(signedInRows.papers.find(paper => paper.id === assessmentId),
+    { ...mineRows.find(paper => paper.id === assessmentId), initiated_by: null });
+  assert.ok(!signedInRows.papers.some(paper => paper.id === unuploadedId));
   assert.ok(!mineRows.some(paper => paper.id === unuploadedId));
   for (const paper of mineRows) assert.deepEqual(Object.keys(paper).sort(), ['authors', 'created_at', 'id', 'initiated_by', 'title', 'workflow_status']);
   assert.deepEqual((await (await catalogueRequest(other)).json()).papers, []);
@@ -884,7 +910,18 @@ try {
   const oldDownload = await context.request.get(oldPaper, { maxRedirects: 0 });
   assert.equal(oldDownload.status(), 308);
   assert.equal(new URL(oldDownload.headers().location, origin).href, privatePaper);
+  const nonOwnerPage = await nonOwner.newPage();
+  await nonOwnerPage.goto(origin + '/research-verification/assessments');
+  await nonOwnerPage.getByRole('link', { name: sourceBundle.paper.title, exact: true }).click();
+  await nonOwnerPage.waitForURL(autoAttached.review_url);
+  await nonOwnerPage.getByRole('heading', { name: sourceBundle.paper.title, exact: true }).waitFor();
+  await nonOwnerPage.goto(autoAttached.review_url + '?step=results');
+  await nonOwnerPage.getByText(sourceBundle.summary, { exact: true }).waitFor();
+  assert.equal(await nonOwnerPage.getByRole('link', { name: 'Download source PDF', exact: true }).count(), 0);
+  assert.equal(await nonOwnerPage.getByRole('link', { name: /Verifier Results/ }).count(), 0);
   const nonOwner = await browser.newContext();
+  const signedOutDetail = await viewer.request.get(autoAttached.review_url + '?step=results');
+  assert.ok(!(await signedOutDetail.text()).includes(sourceBundle.summary));
   await nonOwner.addCookies([cookie(other)]);
   assert.equal((await nonOwner.request.get(privatePaper)).status(), 404);
   await nonOwner.close();
@@ -912,7 +949,7 @@ try {
   previews.get(assessmentId).deleted = true;
   assert.equal((await viewer.request.get(publicPaper)).status(), 404);
   assert.equal((await context.request.get(publicPaper)).status(), 404);
-  console.log('PASS owner-only catalogue retains completed private assessments and omits them after sharing');
+  console.log('PASS signed-in viewers can open completed assessments while owner-only PDF and Verifier access remain protected');
   console.log('PASS one assessment ID and one PDF upload across Step 1, private saving and public sharing');
 } finally {
   await client?.close();

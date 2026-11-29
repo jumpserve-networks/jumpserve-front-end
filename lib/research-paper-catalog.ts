@@ -7,7 +7,8 @@ const PAPER_WORKFLOW_STATUSES = ["running", "completed", "completed-with-blocker
 export type PaperWorkflowStatus = typeof PAPER_WORKFLOW_STATUSES[number];
 export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; private_preview?: true };
 export type PaperMetadata = { title: string; authors: string[] | null };
-export type PaperCatalog = { version: "research-paper-catalog-v1"; access: "public-read-only" | "owner-read-only"; papers: PaperAssessment[]; coverage: { papers: number }; next_cursor: string | null };
+export type AssessmentCatalogScope = "mine" | "all";
+export type PaperCatalog = { version: "research-paper-catalog-v1"; access: "public-read-only" | "owner-read-only" | "authenticated-read-only"; papers: PaperAssessment[]; coverage: { papers: number }; next_cursor: string | null };
 export type PaperDetail = { version: "research-paper-detail-v1"; access: "public-read-only"; paper: PaperAssessment; preparation_status: "preparing" | "ready" | "failed" | "confirmed" | null };
 const fields = (v: unknown, keys: string[]): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 const title = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 4000;
@@ -118,18 +119,23 @@ export async function loadMyPaperCatalog(userId: string, before?: string, signal
   return result;
 }
 
-export async function loadPrivatePaperCatalog(userId: string, before?: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
+export async function loadPrivatePaperCatalog({ userId, before, scope }: {
+  userId: string; before?: string; scope: AssessmentCatalogScope;
+}, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
   if (before !== undefined && !cursor(before)) throw new Error("The assessment page link is invalid.");
   signal?.throwIfAborted();
-  const token = await requireAccessToken("Sign in to view your assessments.", userId);
-  const path = before ? `${PRIVATE_ASSESSMENTS_API_PATH}?${new URLSearchParams({ before })}` : PRIVATE_ASSESSMENTS_API_PATH;
+  const token = await requireAccessToken("Sign in to view saved assessments.", userId);
+  const query = new URLSearchParams();
+  if (before) query.set("before", before);
+  if (scope === "all") query.set("scope", scope);
+  const path = query.size ? `${PRIVATE_ASSESSMENTS_API_PATH}?${query}` : PRIVATE_ASSESSMENTS_API_PATH;
   const timeout = AbortSignal.timeout(30000);
   const response = await fetcher(path, {
     cache: "no-store", credentials: "omit", headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok) throw new Error("Private assessments could not be loaded. Try again.");
-  const result = validatePaperCatalog(await response.json(), "owner-read-only");
+  const result = validatePaperCatalog(await response.json(), scope === "mine" ? "owner-read-only" : "authenticated-read-only");
   if (before && result.next_cursor === before) fail();
   return { ...result, papers: result.papers.map(paper => ({ ...paper, private_preview: true })) };
 }

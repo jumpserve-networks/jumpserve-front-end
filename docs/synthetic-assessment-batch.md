@@ -16,9 +16,8 @@ the request. If the response from AWS is uncertain, the same progress page can
 pick up a later report. The service lock allows one batch at a time and
 redelivery of a request leaves that batch's outcome in place.
 
-Signed-in Google users can browse the full batch history, view progress and see
-the assessment ID for each saved result. The account that started a batch also
-sees links to its saved private assessments. Select any batch row to see its
+Signed-in Google users can browse the full batch history, view progress and open
+the completed assessments linked from each paper. Select any batch row to see its
 details. The outcome squares show each paper's status.
 The configured owner can use **Stop Batch** on a batch they started once the
 coordinator reports preparation or execution. The request stops the numbered

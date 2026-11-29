@@ -17,26 +17,29 @@ export function assessmentListPath({ before, mine = false, name = "", view = "ta
 const normalize = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 const matches = (paper: PaperAssessment, name: string) => normalize([paper.title, ...(paper.authors ?? []), paper.initiated_by].filter(Boolean).join(" ")).includes(name);
 
-async function personalPage(userId: string, before: string | undefined, signal: AbortSignal | undefined, fetcher: typeof fetch) {
+async function signedInPage(userId: string, mine: boolean, before: string | undefined, signal: AbortSignal | undefined, fetcher: typeof fetch) {
   const [catalog, privateCatalog] = await Promise.all([
-    loadMyPaperCatalog(userId, before, signal, fetcher),
-    loadPrivatePaperCatalog(userId, before, signal, fetcher),
+    mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher),
+    loadPrivatePaperCatalog({ userId, before, scope: mine ? "mine" : "all" }, signal, fetcher),
   ]);
   // A preview may be shared while the two catalogues are loading. Keep the
   // canonical assessment if both snapshots contain the same identity.
   const merged = new Map([...privateCatalog.papers, ...catalog.papers].map(paper => [paper.id, paper]));
   const papers = Array.from(merged.values()).sort(newestAssessmentFirst).slice(0, 10);
   const more = merged.size > 10 || catalog.next_cursor !== null || privateCatalog.next_cursor !== null;
-  return { ...catalog, papers, coverage: { papers: papers.length }, next_cursor: more ? encodeAssessmentCursor(papers[9]) : null };
+  return { ...privateCatalog, papers, coverage: { papers: papers.length }, next_cursor: more ? encodeAssessmentCursor(papers[9]) : null };
 }
 
-// Search the same public/owner catalogue used for cards. A matching page can
+// Search the same catalogue used for cards. A matching page can
 // span several catalogue pages; its cursor belongs to the last displayed match,
 // so lookahead never skips matches that share the underlying page.
-export async function loadAssessmentList({ before, userId, name = "" }: { before?: string; userId?: string; name?: string }, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
+export async function loadAssessmentList({ before, userId, mine = Boolean(userId), name = "" }: {
+  before?: string; userId?: string; mine?: boolean; name?: string;
+}, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
   if (name.length > 200) throw new Error("Use at most 200 characters in the name filter.");
   const search = normalize(name);
-  const read = (cursor: string | undefined, readSignal = signal) => userId ? personalPage(userId, cursor, readSignal, fetcher) : loadPaperCatalog(cursor, readSignal, fetcher);
+  const read = (cursor: string | undefined, readSignal = signal) => userId
+    ? signedInPage(userId, mine, cursor, readSignal, fetcher) : loadPaperCatalog(cursor, readSignal, fetcher);
   if (!search) return read(before);
   const controller = new AbortController();
   const relay = () => controller.abort(signal?.reason);
