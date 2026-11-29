@@ -197,6 +197,43 @@ Reconcile uncertain worker cleanup using the stage's recorded AWS lease and
 the existing `aws_testbed.py cleanup --lease` command. Scheduled deletion backs
 up normal worker teardown.
 
+## Uploaded paper assessments
+
+Any signed-in Google user can queue their own verified PDF through
+**Assess a Paper** when hosted assessments are enabled. Each upload ID queues
+one run. The coordinator claims the oldest queued upload, pins published
+Generator guidance, and starts a fresh EC2 worker. It verifies the PDF digest,
+keeps experiments on an isolated network, and uses the same worker teardown
+as a training batch. The Generator records unavailable external prerequisites
+as limitations. This flow needs only the paper and the Generator.
+
+The status page is visible to the uploader. Completion commits the validated
+assessment and Generator result together in Supabase under the original
+assessment ID. The completed page uses the normal signed-in assessment access
+rules. The source PDF is still owner-only. Raw evidence and worker logs stay
+on the private coordinator under `uploaded-assessments/` in its runs directory.
+
+Apply `202611290002_jumpserve_uploaded_assessment_runs.sql` after the private
+assessment and Generator result migrations. Install the matching coordinator
+package and copy `scripts/jumpserve-uploaded-assessment.service` and
+`scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
+The service uses the coordinator's existing private results session and first
+signed-in worker volume. It takes the training batch lock, so uploaded
+assessments wait during an active training batch and training start reports
+the coordinator busy while it handles an upload.
+
+Set `JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY` to the same random
+64-character lowercase hexadecimal value in the website's existing
+`PAPER_INTAKE_SECRET_ID` Secrets Manager value and the coordinator's root-owned
+`/etc/jumpserve-uploaded-assessment.env` with mode `0600`.
+For a local website use the server-only `.env.local` variable.
+The website also needs `JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID` for the
+coordinator's results account. Enable `JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED=true`
+on the website after the migration and coordinator are ready. Reload systemd
+and enable the timer with
+`sudo systemctl daemon-reload` and
+`sudo systemctl enable --now jumpserve-uploaded-assessment.timer`.
+
 To retry a private result save, use the original evidence and
 `database.assessment_id` from `batch.json`. For a Verifier save, use the recorded
 `runtime.verifier_skill_version` and `scorecard.validated.json` when available.

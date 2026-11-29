@@ -5,6 +5,7 @@ export const PRIVATE_EVALUATION_RESULTS_API = `${RESEARCH_WORKFLOW_MODULE_PATH}/
 export const PAPER_UPLOAD_BUCKET = "research-paper-uploads";
 
 export type LocalAssessmentSource = { sha256: string; byte_count: number };
+export type UploadedAssessmentStatus = "queued" | "running" | "completed" | "failed";
 
 export function isPaperSha256(value: unknown): value is string {
   return typeof value === "string" && value.length === 64 && /^[a-f0-9]+$/.test(value);

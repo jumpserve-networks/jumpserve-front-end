@@ -1,13 +1,15 @@
 import { ResearchHeader } from "@/app/components/research-workflow/header";
 import { AssessmentPrompt } from "@/app/components/research-workflow/assessment-prompt";
-import { LocalAssessmentUpload } from "@/app/components/research-workflow/local-assessment-upload";
+import { LocalAssessmentUpload, UploadedAssessmentProgress } from "@/app/components/research-workflow/local-assessment-upload";
 import { PaperAssessmentSteps } from "@/app/components/research-workflow/paper-assessment-steps";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
 import { getGoogleUser } from "@/lib/auth";
-import { readLocalAssessmentSource } from "@/lib/jumpserve-mcp-store";
+import { readLocalAssessmentSource, readUploadedAssessmentStatus, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
 import { LOCAL_ASSESSMENT_SOURCE_API, localAssessmentPrompt, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
+import { researchAssessmentPath } from "@/lib/research-pathways";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +18,11 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
   const assessmentId = isResearchId(query.assessment) ? query.assessment : undefined;
   const resumePath = assessmentId ? localAssessmentSourcePage(assessmentId) : NEW_ASSESSMENT_PATH;
   const signIn = `/login?${new URLSearchParams({ next: resumePath })}`;
-  const result = owner && assessmentId ? await readLocalAssessmentSource(owner.id, assessmentId)
+  const hosted = !!uploadedAssessmentCoordinator();
+  const run = hosted && owner && assessmentId
+    ? await readUploadedAssessmentStatus(owner.id, assessmentId).catch(() => undefined) : null;
+  if (run === "completed" && assessmentId) redirect(researchAssessmentPath(assessmentId));
+  const result = owner && assessmentId && !run ? await readLocalAssessmentSource(owner.id, assessmentId)
     .then(source => ({ source, error: source ? undefined : "This PDF is unavailable in your account. Upload the PDF to continue." }))
     .catch(() => ({ source: null, error: "Private PDF storage is temporarily unavailable. Reload the page to try again." })) : null;
 
@@ -26,17 +32,19 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
       <PaperAssessmentSteps />
       <section className="content-panel space-y-3 rounded-xl border p-6" aria-labelledby="paper-upload">
         <h2 id="paper-upload" className="text-lg font-semibold">Upload the research paper</h2>
-        {result?.source && assessmentId ? <>
+        {owner && assessmentId && (run || result?.source) ? <>
           <p className="break-all text-sm">Assessment ID <code>{assessmentId}</code></p>
           <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
             <a href={`${LOCAL_ASSESSMENT_SOURCE_API}?assessment_id=${assessmentId}`} className="text-primary underline underline-offset-4">Download PDF</a>
             <Link href={NEW_ASSESSMENT_PATH} className="text-primary underline underline-offset-4">Upload another paper</Link>
           </div>
-          <AssessmentPrompt value={localAssessmentPrompt(assessmentId)} />
+          {hosted ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={owner.id} source={result?.source ?? null}
+            status={run ?? null} unavailable={run === undefined} />
+            : <AssessmentPrompt value={localAssessmentPrompt(assessmentId)} />}
         </> : <>
           <p className="text-sm text-muted-foreground">Upload an academic research paper in PDF format.  JumpServe will run experiments to verify the claims in the paper.</p>
           {result?.error ? <p role="alert" className="text-sm text-destructive">{result.error}</p> : null}
-          {owner ? <LocalAssessmentUpload ownerId={owner.id} /> : <Link href={signIn} className="text-primary underline underline-offset-4">Sign in with Google to upload</Link>}
+          {owner ? <LocalAssessmentUpload ownerId={owner.id} hosted={hosted} /> : <Link href={signIn} className="text-primary underline underline-offset-4">Sign in with Google to upload</Link>}
         </>}
       </section>
     </main>

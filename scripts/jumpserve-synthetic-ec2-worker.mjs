@@ -21,11 +21,15 @@ async function main() {
   const apiKey = mode ? undefined : readFileSync(0, 'utf8').trim();
   if (!mode && !apiKey) throw new Error('The stage requires a scoped Codex API key.');
   const job = JSON.parse(await readFile('job.json', 'utf8'));
+  if (job.offlineExperiments === true && (!chatgpt || job.role !== 'generator' || job.terminal)) {
+    throw new Error('Uploaded papers require an isolated Generator and a separate signed-in Codex client.');
+  }
   const review = batchCasePaths(join(process.cwd(), 'case'));
   const onActivity = chatgpt ? event => console.log(JSON.stringify({ ...event, at: new Date().toISOString() })) : undefined;
   const onTerminal = chatgpt && job.terminal === true ? line => process.stdout.write(line + '\n') : undefined;
   const workers = createContainerWorkers({ image: inspectBatchImage('jumpserve-batch'), snapshot: join(process.cwd(), 'skills'),
     workflowFiles: job.workflowFiles, timeoutMs: job.timeoutMs, apiKey,
+    offlineExperiments: job.offlineExperiments === true,
     chatgptAuthDirectory: chatgpt ? join(authVolume, 'session') : undefined, model: job.model, onActivity, onTerminal });
 
   let input;

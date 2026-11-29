@@ -81,7 +81,7 @@ async function executeStage(args, apiKey, terminal, { signal: cancellation, stag
 }
 
 export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, generatorTimeoutMs = timeoutMs,
-  model, apiKey, openTerminal }) {
+  model, apiKey, openTerminal, offlineExperiments = false }) {
   const workerAuth = settings.workerAuthVolume;
   const authMode = workerAuth ? 'worker-chatgpt' : apiKey === undefined ? 'chatgpt' : 'api-key';
   const live = Boolean(openTerminal && workerAuth);
@@ -121,6 +121,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         await copyFile(join(scripts, 'lib', file), join(payload, 'lib', file));
       }
       await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
+        ...(offlineExperiments ? { offlineExperiments: true } : {}),
         ...(isVerifier ? { expected: input.expected, rubric: input.rubric } : { paperSha256: input.paperSha256 }) }),
       { flag: 'wx', mode: 0o600 });
       if (authMode === 'chatgpt') {

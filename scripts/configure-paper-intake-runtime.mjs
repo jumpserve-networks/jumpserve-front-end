@@ -18,6 +18,7 @@ if (connector === 'true' || connector === 'false') updates.JUMPSERVE_MCP_ENABLED
 const batchOwnerKey = 'JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID';
 const batchInstanceKey = 'JUMPSERVE_SYNTHETIC_BATCH_INSTANCE_ID';
 const batchBucketKey = 'JUMPSERVE_TRAINING_BATCH_BUCKET';
+const uploadedAssessmentKey = 'JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED';
 const batchOwner = process.env[batchOwnerKey]?.trim().toLowerCase();
 const batchInstance = process.env[batchInstanceKey]?.trim();
 const batchBucket = process.env[batchBucketKey]?.trim();
@@ -34,10 +35,16 @@ if (batchBucket) {
  }
  updates[batchBucketKey] = batchBucket;
 }
+if (process.env[uploadedAssessmentKey] === 'true') {
+ if (!id || connector !== 'true' || !batchOwner) {
+  throw new Error('Uploaded assessments require the server secret reference and coordinator results account.');
+ }
+ updates[uploadedAssessmentKey] = 'true';
+}
 const path = '.env.production';
 const old = existsSync(path) ? readFileSync(path, 'utf8') : '';
 const lines = old.split(/\r?\n/);
-const batchKeys = [batchOwnerKey, batchInstanceKey, batchBucketKey];
+const batchKeys = [batchOwnerKey, batchInstanceKey, batchBucketKey, uploadedAssessmentKey];
 if (Object.keys(updates).length || lines.some(line => batchKeys.includes(line.split('=')[0]))) {
  const replaced = new Set([...Object.keys(updates), ...batchKeys]);
  const retained = lines.filter(line => !replaced.has(line.split('=')[0])).join('\n').trimEnd();

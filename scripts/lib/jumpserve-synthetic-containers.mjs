@@ -149,7 +149,7 @@ export function inspectControllerCodex(env) {
 }
 
 export function createContainerWorkers({ image, snapshot, workflowFiles, timeoutMs, apiKey, chatgptAuthDirectory,
-  model, onActivity, onTerminal }) {
+  model, onActivity, onTerminal, offlineExperiments = false }) {
   const generatorMount = mount(join(snapshot, BATCH_SKILLS.generator), generatorSkill);
   const skills = [
     ...generatorMount,
@@ -161,12 +161,13 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
       : [...mount(paper, review.paper), ...skills, ...mount(key, review.key), ...mount(artifactDirectory, review.artifactDirectory)];
   }
 
-  async function startExecutor(name, input, workdir, publish = false) {
+  async function startExecutor(name, input, workdir, publish = false, isolatedNetwork) {
     const nestedSandbox = input.role === 'verifier';
     const portMapping = `127.0.0.1::${executorPort}`;
-    const started = docker([...containerArgs(name, 'bridge', workdir, { detached: true, nestedSandbox }),
+    const started = docker([...containerArgs(name, isolatedNetwork ?? 'bridge', workdir, { detached: true, nestedSandbox }),
+      ...(isolatedNetwork ? ['--dns', '127.0.0.1'] : []),
       ...inputsFor(input, workdir), ...(publish ? ['--publish', portMapping, ...(nestedSandbox ? ['--tmpfs', workdir] : [])] : []),
-      image, 'codex', 'exec-server', '--listen', publish ? `ws://0.0.0.0:${executorPort}` : executorUrl], { timeout: 15_000 });
+      image, 'codex', 'exec-server', '--listen', publish || isolatedNetwork ? `ws://0.0.0.0:${executorPort}` : executorUrl], { timeout: 15_000 });
     if (started.status !== 0) throw new Error(`Could not start the isolated Codex executor (${errorCode(started)}).`);
     const version = docker(['exec', name, 'codex', '--version'], { timeout: 15_000 });
     if (version.status !== 0 || version.stdout.trim() !== isolatedCodexVersion) {
@@ -214,22 +215,29 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
       }
       const executor = `${name}-executor`;
       const proxyName = `${name}-terminal`;
+      const isolatedNetwork = offlineExperiments ? `${name}-internal` : undefined;
       let proxy;
       let messageDirectory;
       try {
-        await startExecutor(executor, input, workdir);
-        let serverUrl = executorUrl;
+        if (isolatedNetwork) {
+          const created = docker(['network', 'create', '--internal',
+            '--opt', 'com.docker.network.bridge.name=js-assessment', isolatedNetwork], { timeout: 15_000 });
+          if (created.status !== 0) throw new Error('Could not create the isolated experiment network.');
+        }
+        await startExecutor(executor, input, workdir, false, isolatedNetwork);
+        let serverUrl = isolatedNetwork ? `ws://${executor}:${executorPort}` : executorUrl;
         if (onTerminal && useChatgpt) {
           proxy = startTerminalProxy(proxyName, executor, image, onTerminal);
           if (await proxy.ready) serverUrl = `ws://127.0.0.1:${proxyPort}`;
           else onTerminal(terminalPrefix + JSON.stringify({ stream: 'notice', text: 'Live terminal capture is unavailable for this stage.\n' }));
         }
 
-        // Share only networking. The executor alone gets case mounts. The client alone gets model auth.
+        // The executor alone gets case mounts. The client alone gets model auth and, for uploads, internet access.
         // At the pinned Codex version this URL also removes the local execution environment.
         const observed = useChatgpt && onActivity;
         if (observed && !isGenerator) messageDirectory = await mkdtemp(join(dirname(output), '.codex-message-'));
-        const args = [...containerArgs(name, `container:${executor}`, '/tmp'), ...credentials,
+        const args = [...containerArgs(name, isolatedNetwork ?? `container:${executor}`, '/tmp'),
+          ...(isolatedNetwork ? ['--network', 'bridge'] : []), ...credentials,
           // Codex resolves the working directory locally before passing it to the remote environment.
           ...(isGenerator ? ['--tmpfs', '/work:rw,nosuid,nodev,noexec,size=1m'] : []),
           ...(messageDirectory ? mount(messageDirectory, '/last-message', false) : []),
@@ -238,6 +246,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
           ...(messageDirectory ? ['--output-last-message', '/last-message/response'] : []), '-'];
         const deadline = new Date(Date.now() + timeoutMs).toISOString();
         const timedPrompt = isGenerator ? `${prompt}\n` +
+          (isolatedNetwork ? 'Experiment commands have no internet access. Use isolated testbeds and record external prerequisites that could not be met.\n' : '') +
           `This worker ends the Codex session at ${deadline} (UTC). Check the UTC clock before starting long work. ` +
           'Reserve time to finish, validate, and hand off the bundle before the deadline. ' +
           'Record any acquisition that cannot finish in time and preserve its limitations and available evidence.' : prompt;
@@ -260,6 +269,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
           await Promise.race([proxy.closed, delay(2_000, undefined, { ref: false })]);
         }
         removeContainer(executor);
+        if (isolatedNetwork) docker(['network', 'rm', isolatedNetwork], { timeout: 15_000, stdio: 'ignore' });
         if (messageDirectory) await rm(messageDirectory, { force: true, recursive: true });
       }
     }

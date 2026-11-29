@@ -14,10 +14,11 @@ const digest = /^[a-f0-9]{64}$/;
 const recoverableFormats = new Set(['/evidence_integrity', '/']
   .map(path => `Scorecard does not match jumpserve-verifier-scorecard-v1 at ${path}.`));
 
-export async function stageBatchGuidance({ skillsDirectory, snapshot, published, previous }) {
+export async function stageBatchGuidance({ skillsDirectory, snapshot, published, previous, roles = Object.keys(BATCH_SKILLS) }) {
   const guidance = {};
   const workflowFiles = {};
-  for (const [role, directory] of Object.entries(BATCH_SKILLS)) {
+  for (const role of roles) {
+    const directory = BATCH_SKILLS[role];
     const revision = (previous ?? published)?.[role];
     const legacy = previous && revision?.source === 'bundled';
     const legacyFile = 'references/workflow.md';
@@ -34,7 +35,7 @@ export async function stageBatchGuidance({ skillsDirectory, snapshot, published,
     } else {
       if (revision?.role !== role || typeof revision.instructions !== 'string' || !revision.instructions.trim() ||
           Buffer.byteLength(revision.instructions) > 24_000) {
-        throw new Error(`Published ${role} guidance is required to start a training batch.`);
+        throw new Error(`Published ${role} guidance is required.`);
       }
       bytes = revision.instructions;
     }
@@ -49,8 +50,9 @@ export async function stageBatchGuidance({ skillsDirectory, snapshot, published,
     workflowFiles[role] = workflowFile;
   }
   if (!previous) {
-    // Verify both revisions before creating either skill snapshot.
-    for (const [role, directory] of Object.entries(BATCH_SKILLS)) {
+    // Verify every selected revision before creating any skill snapshot.
+    for (const role of roles) {
+      const directory = BATCH_SKILLS[role];
       const staged = join(snapshot, directory);
       await cp(join(skillsDirectory, directory), staged, { recursive: true, errorOnExist: true, force: false });
       await writeFile(join(staged, workflowFiles[role]), published[role].instructions, { flag: 'wx', mode: 0o600 });
@@ -184,7 +186,7 @@ function reviewInputs(caseDirectory, guidance, rubric) {
   return { ...batchCasePaths(caseDirectory), guidance, rubric };
 }
 
-async function checkedArtifact(testCase, review, guidance) {
+export async function readCheckedGeneratorArtifact(testCase, review, guidance) {
   const artifact = await readArtifact(join(review.artifactDirectory, 'jumpserve-assessment.json'), MAX_REVIEWED_ASSESSMENT_BYTES);
   const { size } = await stat(review.paper);
   validatePaperOutput(() => {
@@ -329,7 +331,7 @@ async function runBatch({ output, cases, guidance, runtime, generate, preflight,
     }
     const testCase = cases[index];
     const review = reviewInputs(join(output, testCase.paperId), verifierGuidance, testCase.rubric);
-    const artifact = await checkedArtifact(testCase, review, generatorGuidance);
+    const artifact = await readCheckedGeneratorArtifact(testCase, review, generatorGuidance);
     const checked = await checkedPreflight(testCase, artifact, review, workerPool[0].preflight);
     const { grade, corrected } = await readGrade(review, checked);
     const { scorecard, status, problem } = evaluateScorecard(testCase, artifact, grade, checked, verifierGuidance);
@@ -382,7 +384,7 @@ async function runBatch({ output, cases, guidance, runtime, generate, preflight,
       signal.throwIfAborted();
       await generate({ assessmentId: item.database?.assessment_id, paper: review.paper, output: review.artifactDirectory,
         paperSha256: testCase.paperSha256, guidance: generatorGuidance, ...workerCancellation });
-      const artifact = await checkedArtifact(testCase, review, generatorGuidance);
+      const artifact = await readCheckedGeneratorArtifact(testCase, review, generatorGuidance);
       phase = 'saving_generator';
       await saveGenerator(item, review.paper, artifact);
       finishStep('completed');
