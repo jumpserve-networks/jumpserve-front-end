@@ -89,6 +89,45 @@ Keep this file and its reference inputs with the retained evidence. For a
 material change to the design, freeze a new protocol in a separate assessment
 workspace and retain the earlier protocol and results with their original digest.
 
+## Preflight and resume claim comparisons
+
+Add an `acquisitions` list to the frozen protocol when preparing claim-level
+preflight. Each entry has an `id`, an `experiment_ids` list, and a `requires`
+list. Group experiments under one acquisition only when the same retained
+observations can satisfy their source, controls, timing, and coverage. Give
+experiments with independent prerequisites their own acquisition so they can run
+as soon as they are ready. Use an empty `requires` list for a self-contained
+acquisition.
+
+- An artifact requirement has `kind: "artifact"`, `file`, `source`, and
+  `revision` matching an approved manifest entry. Include `sha256` when the
+  required edition has a known digest.
+- A check requirement has `kind: "check"`, `id`, and `description` specifying
+  the prerequisite to verify. Run the prescribed probe for the current environment.
+  Keep its raw output and `<id>.json` together under `evidence/preflight/`. The
+  receipt has `id`, `protocol_sha256`, `status` of `passed` or `failed`, and
+  `observation` with the raw output's workspace-relative `path` and `sha256`.
+  Supply the receipt directory from the current preflight each time.
+
+Run `claim_preflight.py` from the assessment directory with `--expected-sha256`
+and the frozen digest. Pass `--artifacts` for the approved pack and `--checks`
+for the current preflight receipts when available.
+
+```sh
+python3 -B "$SKILL_DIR/scripts/claim_preflight.py" --expected-sha256 "$PROTOCOL_SHA256" status
+python3 -B "$SKILL_DIR/scripts/claim_preflight.py" --expected-sha256 "$PROTOCOL_SHA256" record "$ACQUISITION_ID" "$OBSERVATION"
+```
+
+Use `status` to choose ready acquisitions. If a prerequisite remains blocked,
+record it for the affected claims and continue the ready work. After a completed
+acquisition, call `record` with its retained observation files under `evidence/`
+and the same prerequisite options used for `status`. On resume, keep the frozen
+protocol and workspace, supply any newly approved input and current check
+receipts, and run `status` again. Use recorded observations for all eligible
+linked comparisons. The checkpoint verifies file identity. Apply each claim's
+own eligibility, coverage and decision rule before saving a verdict. Continue
+to use the run receipts below for fresh evidence in the assessment bundle.
+
 ## Run and interpret the experiments
 
 Check that the environment and instruments satisfy the design. Run the
