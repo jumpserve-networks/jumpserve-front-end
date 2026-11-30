@@ -28,7 +28,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator, listInProgressAssessments, readLocalAssessmentSourceTitle } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator, listInProgressAssessments, readLocalAssessmentSourceTitle, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -97,6 +97,31 @@ test('assessment status requires the uploader and returns only the current phase
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await response.json(), { status: 'running' });
+});
+
+test('progress exposes only the uploader’s recorded milestones and timestamps', async t => {
+  mockSupabaseEnvironment(t);
+  const requested_at = '2026-11-30T10:00:00Z';
+  const started_at = '2026-11-30T10:01:00Z';
+  const milestones = { provisioning: '2026-11-30T10:02:00Z', generating: '2026-11-30T10:03:00Z' };
+  const get = bearer => source(new Request(origin + '/research-verification/api/assessment-source?action=progress&assessment_id=' + assessmentId, {
+    headers: { Authorization: `Bearer ${bearer}` },
+  }));
+  const reads = t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
+    assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
+    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones');
+    return Response.json(url.searchParams.get('owner_id') === 'eq.' + uploader ? [{
+      status: 'running', requested_at, started_at, finished_at: null, milestones: { ...milestones, private_log: 'discarded' },
+    }] : []);
+  });
+  assert.equal((await get('wrong-session')).status, 401);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal((await get('other-access')).status, 404);
+  const response = await get('uploader-access');
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), { status: 'running', requested_at, started_at, finished_at: null, milestones });
 });
 
 test('the in-progress endpoint queries only active rows for the verified user and follows the ID cursor', async t => {
@@ -185,4 +210,26 @@ test('worker operations require the coordinator key and its scoped CLI session',
   const finish = { action: 'finish_uploaded_assessment', assessment_id: assessmentId, lease_id: leaseId, bundle: {} };
   const response = await post(finish, '1'.repeat(43), key);
   assert.deepEqual(await response.json(), { status: 'saved_private', assessment_id: assessmentId, generator_result_id: assessmentId });
+});
+
+test('only a scoped coordinator with the active lease can record an allowed stage', async t => {
+  mockSupabaseEnvironment(t);
+  const body = { action: 'record_uploaded_assessment_milestone', assessment_id: assessmentId, lease_id: leaseId, stage: 'generating' };
+  const post = (value, bearer, coordinatorKey = key) => worker(request(
+    '/research-verification/api/assessment-results', value, bearer, coordinatorKey,
+  ));
+  const writes = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).pathname, '/rest/v1/rpc/research_record_uploaded_assessment_milestone');
+    const input = JSON.parse(options.body);
+    assert.deepEqual(input, { p_assessment: assessmentId, p_lease: input.p_lease, p_stage: 'generating' });
+    return Response.json(input.p_lease === leaseId);
+  });
+  const bearer = '1'.repeat(43);
+  assert.equal((await post(body, '2'.repeat(43))).status, 403);
+  assert.equal((await post(body, bearer, 'c'.repeat(64))).status, 403);
+  assert.equal((await post({ ...body, stage: 'private terminal line' }, bearer)).status, 400);
+  assert.equal((await post({ ...body, command: 'extra field' }, bearer)).status, 400);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal((await post({ ...body, lease_id: assessmentId }, bearer)).status, 409);
+  assert.deepEqual(await (await post(body, bearer)).json(), { status: 'recorded' });
 });

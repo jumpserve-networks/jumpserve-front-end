@@ -42,8 +42,8 @@ function originUrl(value) {
   return url.origin;
 }
 
-function request(url, init) {
-  return fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+function request(url, init, timeoutMs = 30_000) {
+  return fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
 }
 
 function sessionPath(origin, access) {
@@ -176,14 +176,14 @@ function connectorPost(origin, access) {
     }).finally(() => { refresh = undefined; });
     return refresh;
   }
-  return async (input, coordinatorKey) => {
+  return async (input, coordinatorKey, timeoutMs) => {
     let current = await currentSession();
     if (current.expires_at <= Date.now() + 30_000) current = await renew(current.access_token);
     const post = () => request(new URL(access.resource, origin), {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${current.access_token}`,
         ...(coordinatorKey ? { 'x-jumpserve-coordinator-key': coordinatorKey } : {}) },
       body: JSON.stringify(input),
-    });
+    }, timeoutMs);
     let response = await post().catch(() => null);
     // All operations use stable identifiers or content digests, including retries after a lost response.
     if (!response || response.status >= 500) response = await post();
@@ -263,6 +263,8 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId }, key);
       return response.job;
     },
+    recordUploadedAssessmentMilestone: (id, leaseId, stage, key) => post({ action: 'record_uploaded_assessment_milestone',
+      assessment_id: id, lease_id: leaseId, stage }, key, 3_000),
     finishUploadedAssessment: (id, leaseId, bundle, key) => receipt({ action: 'finish_uploaded_assessment',
       assessment_id: id, lease_id: leaseId, bundle }, 'generator_result_id', key),
     failUploadedAssessment: (id, leaseId, key) => post({ action: 'fail_uploaded_assessment',

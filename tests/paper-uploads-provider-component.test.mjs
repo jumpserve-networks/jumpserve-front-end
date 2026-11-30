@@ -84,6 +84,8 @@ test('a confirmed hosted upload opens the shared status box and updates across n
  let acceptStart;
  const startResponse = new Promise(resolve => { acceptStart = resolve; });
  let currentStatus;
+ let detailError = false;
+ const started = new Date(Date.now() - 30_000).toISOString();
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method === 'POST') {
@@ -96,18 +98,34 @@ test('a confirmed hosted upload opens the shared status box and updates across n
      return action === 'verify' ? Response.json({status:'ready'}) : startResponse;
    }
    const url = new URL(path, window.location.origin);
-   assert.equal(url.searchParams.get('action'), 'status');
+   const action = url.searchParams.get('action');
+   assert.ok(action === 'status' || action === 'progress');
    assert.equal(url.searchParams.get('assessment_id'), assessmentId);
    assert.equal(options.cache, 'no-store');
-   return currentStatus ? Response.json({status:currentStatus}) : Response.json({}, {status:503});
+   if (!currentStatus || (action === 'progress' && detailError)) return Response.json({}, {status:503});
+   if (action === 'status') return Response.json({status:currentStatus});
+   return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
+     milestones:{provisioning:started, generating:started}});
  });
- let poll;
+ const polls = new Map();
+ let nextTimer = -1;
  const schedule = window.setTimeout.bind(window);
+ const cancel = window.clearTimeout.bind(window);
  t.mock.method(window, 'setTimeout', (fn, delay, ...args) => {
    if (delay !== 5000) return schedule(fn, delay, ...args);
-   poll = fn;
-   return 1;
+   const id = nextTimer--;
+   polls.set(id, fn);
+   return id;
  });
+ t.mock.method(window, 'clearTimeout', id => {
+   if (id < 0) polls.delete(id);
+   else cancel(id);
+ });
+ const poll = () => {
+   const ready = [...polls.values()];
+   polls.clear();
+   return Promise.all(ready.map(fn => fn()));
+ };
  const page = content => React.createElement(PaperUploadsProvider, {}, content);
  const view = render(page(React.createElement(LocalAssessmentUpload, {ownerId, hosted:true})));
  const form = screen.getByRole('button',{name:'Upload and start assessment'}).closest('form');
@@ -127,10 +145,20 @@ test('a confirmed hosted upload opens the shared status box and updates across n
  currentStatus = 'running';
  await act(async () => poll());
  assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
+ const timeline = screen.getByRole('region',{name:'Assessment timeline'});
+ assert.match(timeline.textContent, /\d+ seconds elapsed/);
+ assert.equal(timeline.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
+ assert.equal(timeline.querySelectorAll('time').length, 4);
+ detailError = true;
+ await act(async () => poll());
+ assert.ok(screen.getByText(/Showing the last recorded progress/));
+ assert.ok(screen.getByText('Running the Generator'));
+ detailError = false;
  currentStatus = 'completed';
  await act(async () => poll());
  const result = '/research-verification/assessment/'+assessmentId;
  await waitFor(() => assert.equal(destinations.at(-1), result));
+ assert.equal(polls.size, 0);
  view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
  assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
  assert.equal(screen.getByRole('link',{name:'View assessment',exact:true}).getAttribute('href'), result);

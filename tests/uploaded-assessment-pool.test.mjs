@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+import { readWorkerMilestones, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
 
 const volumes = Array.from({ length: 20 }, (_, index) => `vol-${index.toString(16).padStart(17, '0')}`);
 const network = {
@@ -9,6 +12,24 @@ const network = {
   JUMPSERVE_WORKER_SUBNET_ID: 'subnet-0123456789abcdef0',
   JUMPSERVE_WORKER_SECURITY_GROUP_ID: 'sg-0123456789abcdef0',
 };
+
+test('the uploaded assessment publishes only fixed worker stages from complete log lines', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'jumpserve-upload-progress-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'activity.jsonl');
+  await writeFile(file, [
+    'x'.repeat(33_000),
+    '{"kind":"environment_building","secret":"discarded"}',
+    '{"kind":"command_started","program":"python"}',
+    '{"kind":"codex_started"}',
+    '{"kind":"codex_started"}',
+    '{"kind":"constructor"}',
+    '{"kind":"results_collecting"}',
+  ].join('\n'));
+  assert.deepEqual(await readWorkerMilestones(file), ['preparing_worker', 'generating']);
+  await writeFile(file, '\n', { flag: 'a' });
+  assert.deepEqual(await readWorkerMilestones(file), ['preparing_worker', 'generating', 'collecting']);
+});
 
 test('upload workers use the full configured pool and retain single-session compatibility', () => {
   assert.deepEqual(workerSettings({ ...network, JUMPSERVE_WORKER_AUTH_VOLUMES: volumes.join(', ') }).volumes, volumes);
