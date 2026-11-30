@@ -5,7 +5,7 @@ import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorAct
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256 } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
-import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
+import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
 export const runtime = "nodejs";
 
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
 
     if ((action === "reserve" || action === "verify") && fields === "action,assessment_id,byte_count,sha256") {
       const { sha256, byte_count } = input;
-      if (!isPaperSha256(sha256) || !Number.isSafeInteger(byte_count) || byte_count < 1 || byte_count > PAPER_UPLOAD_MAX_BYTES) {
+      if (!isPaperSha256(sha256) || !Number.isSafeInteger(byte_count) || byte_count < 1 || byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
         return reply({ error: "Valid PDF metadata is required." }, 400);
       }
       if (action === "reserve") {

@@ -3,7 +3,7 @@ import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from
 import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
 import { isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
-import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
+import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
 export const runtime = "nodejs";
 
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
   }
   if (!body || Object.keys(body).sort().join(",") !== "action,assessment_id,byte_count,sha256" || !isResearchId(body.assessment_id) ||
       !isPaperSha256(body.sha256) || !Number.isInteger(body.byte_count) ||
-      body.byte_count < 1 || body.byte_count > PAPER_UPLOAD_MAX_BYTES) {
+      body.byte_count < 1 || body.byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
     return failure("A valid assessment ID and PDF metadata are required.", 400);
   }
 

@@ -8,7 +8,7 @@ import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
-import { paperUploadMetadata } from "@/lib/research-paper-upload";
+import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 
@@ -42,7 +42,7 @@ export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: st
     try {
       const file = new FormData(event.currentTarget).get("paper");
       if (!(file instanceof File)) throw new Error("Choose a PDF to upload.");
-      const metadata = await paperUploadMetadata(file);
+      const metadata = await paperUploadMetadata(file, LOCAL_ASSESSMENT_PDF_MAX_BYTES);
       const assessmentId = reservation.current?.sha256 === metadata.sha256 ? reservation.current.id : crypto.randomUUID();
       reservation.current = { id: assessmentId, sha256: metadata.sha256 };
       const token = await requireAccessToken("Sign in with Google to upload a paper.", ownerId);
@@ -87,7 +87,7 @@ export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: st
     <form onSubmit={upload} className="max-w-xl space-y-3">
       <label htmlFor="assessment-source-pdf" className="text-sm font-medium">Research paper PDF</label>
       <Input id="assessment-source-pdf" name="paper" type="file" accept=".pdf,application/pdf" required disabled={busy} aria-describedby="assessment-source-hint" />
-      <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to 10 MB. Your upload is private.</p>
+      <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to 25 MB. Your upload is private.</p>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={busy}>{hosted ? "Upload and start assessment" : "Upload PDF"}</Button>
         <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening assessment…" : "")}</span>

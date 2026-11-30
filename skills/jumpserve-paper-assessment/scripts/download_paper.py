@@ -23,7 +23,7 @@ def paper_identity(assessment_id, ticket):
     if (not re.fullmatch(UUID, assessment_id) or ticket.get("assessment_id") != assessment_id or
             ticket.get("filename") != filename or not isinstance(digest, str) or
             not re.fullmatch(r"[0-9a-f]{64}", digest) or
-            type(size) is not int or not 1 <= size <= 10_000_000):
+            type(size) is not int or not 1 <= size <= 25_000_000):
         raise ValueError("The download ticket does not identify this assessment's PDF.")
     return filename, digest, size
 

@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPaperSha256 } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
-import { PAPER_UPLOAD_MAX_BYTES } from '../lib/research-paper-upload.ts';
+import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
 import { readCheckedGeneratorArtifact, sha256, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
 import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2.mjs';
@@ -88,7 +88,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   try {
     signal.throwIfAborted();
     if (!isPaperSha256(source.sha256) || !Number.isSafeInteger(source.byte_count) ||
-        source.byte_count < 1 || source.byte_count > PAPER_UPLOAD_MAX_BYTES) {
+        source.byte_count < 1 || source.byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
       throw new Error('The claimed PDF identity is invalid.');
     }
     const bytes = await downloadPaper(source, signal);

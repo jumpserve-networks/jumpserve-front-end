@@ -1,13 +1,14 @@
 export const PAPER_UPLOAD_MAX_BYTES = 10_000_000;
+export const LOCAL_ASSESSMENT_PDF_MAX_BYTES = 25_000_000;
 const PAPER_UPLOAD_VERSION = "research-paper-upload-v2";
 export const PAPER_REVIEW_VERSION = "research-paper-review-v1";
 export type PaperUploadTicket = { version: typeof PAPER_UPLOAD_VERSION; id: string; status: "pending"; bucket: "research-paper-uploads"; path: string; token: string; sha256: string; byte_count: number; maximum_bytes: number };
 type Request = <T = unknown>(path: string, options?: RequestInit) => Promise<T>;
 type Intake = { id: string; review_version: string; status: string; stage?: string; reason?: string | null };
 
-export async function paperUploadMetadata(file: File) {
+export async function paperUploadMetadata(file: File, maximumBytes = PAPER_UPLOAD_MAX_BYTES) {
   if (!file || typeof file.arrayBuffer !== "function" || !file.name.toLowerCase().endsWith(".pdf") || file.name.length > 200 || /[\/\\\x00-\x1f\x7f]/.test(file.name)) throw new Error("Choose a PDF file with a filename of at most 200 characters.");
-  if (file.size < 1 || file.size > PAPER_UPLOAD_MAX_BYTES) throw new Error("Choose a PDF no larger than 10 MB.");
+  if (file.size < 1 || file.size > maximumBytes) throw new Error(`Choose a PDF no larger than ${maximumBytes / 1_000_000} MB.`);
   const raw = await file.arrayBuffer();
   if (!new TextDecoder().decode(raw.slice(0, 1024)).trimStart().startsWith("%PDF-")) throw new Error("The selected file has no PDF signature. Choose a PDF document.");
   const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", raw))].map(value => value.toString(16).padStart(2, "0")).join("");

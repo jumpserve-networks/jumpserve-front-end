@@ -6,7 +6,7 @@ import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
 import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
-import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
+import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
@@ -74,7 +74,7 @@ async function verifiedPdfBytes(storage: PaperStorage, path: string, sha256: str
   if (!(await storage.exists(path)).data) return null;
   const { data, error } = await storage.download(path);
   if (error || !data) throw new Error("JumpServe could not read the private PDF.");
-  if (data.size < 1 || data.size > PAPER_UPLOAD_MAX_BYTES || data.size !== size) return null;
+  if (data.size < 1 || data.size > LOCAL_ASSESSMENT_PDF_MAX_BYTES || data.size !== size) return null;
   const bytes = Buffer.from(await data.arrayBuffer());
   return matchesPdf(bytes, sha256) ? bytes : null;
 }
