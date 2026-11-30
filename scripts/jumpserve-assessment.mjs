@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CLI_CLIENT_ID, CLI_RESULTS_CLIENT_ID, CLI_RESULTS_SCOPE, CLI_SCOPE, isOpaqueCredential, MCP_AUTHORIZE_PATH, MCP_TOKEN_PATH, verifierChallenge } from '../lib/jumpserve-mcp-oauth.ts';
 import { LOCAL_ASSESSMENT_SOURCE_API, localAssessmentPrompt, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, PRIVATE_EVALUATION_RESULTS_API } from '../lib/local-assessment-source.ts';
-import { paperUploadMetadata } from '../lib/research-paper-upload.ts';
+import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from '../lib/research-paper-upload.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { PRODUCTION_SITE_ORIGIN } from '../lib/site-url.ts';
 import { isVerifierVersion } from '../lib/jumpserve-verification.ts';
@@ -210,7 +210,7 @@ function uploadUrl(value, sha256) {
 
 async function uploadPaper(post, filename, id, expected) {
   const blob = await openAsBlob(filename, { type: 'application/pdf' });
-  const { sha256, byte_count } = await paperUploadMetadata(new File([blob], basename(filename)));
+  const { sha256, byte_count } = await paperUploadMetadata(new File([blob], basename(filename)), LOCAL_ASSESSMENT_PDF_MAX_BYTES);
   if (expected && (expected.sha256 !== sha256 || expected.byte_count !== byte_count)) {
     throw new Error('The PDF does not match the Generator assessment.');
   }
