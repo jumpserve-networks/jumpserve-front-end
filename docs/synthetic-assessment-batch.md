@@ -213,6 +213,8 @@ assessment and Generator result together in Supabase under the original
 assessment ID. The completed page uses the normal signed-in assessment access
 rules. The source PDF is still owner-only. Raw evidence and worker logs stay
 on the private coordinator under `uploaded-assessments/` in its runs directory.
+`View progress` shows elapsed time and timestamped milestones recorded through
+the active coordinator lease. A failed run retains its last recorded stage.
 
 To stage approved author data, point `JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY` at
 an operator-curated catalog in the coordinator environment. Each pack is a
@@ -226,7 +228,9 @@ The isolated Generator executor mounts the pack read-only at
 `/author-artifacts`. Uploads without a matching pack continue with the PDF.
 
 Apply `202611290002_jumpserve_uploaded_assessment_runs.sql` after the private
-assessment and Generator result migrations. Install the matching coordinator
+assessment and Generator result migrations. Apply
+`202611300002_jumpserve_uploaded_assessment_progress.sql` before deploying
+progress readers and coordinator writers. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the

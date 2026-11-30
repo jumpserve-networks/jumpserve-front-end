@@ -6,10 +6,11 @@ import { useEffect, useRef, useState, useTransition, type FormEvent } from "reac
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
+import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 
 async function requestSource(action: "reserve" | "verify" | "start", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string) {
@@ -109,9 +110,13 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const { runs, track } = useUploadedAssessments();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState<UploadedAssessmentRunProgress | null>(null);
+  const [detailUnavailable, setDetailUnavailable] = useState(false);
   const notice = runs.find(run => run.assessmentId === assessmentId && run.ownerId === ownerId);
-  const currentStatus = notice?.status ?? status;
-  const refresh = unavailable && !notice;
+  const trackedStatus = notice?.status ?? status;
+  const currentStatus = trackedStatus === "completed" || trackedStatus === "failed" ? trackedStatus : detail?.status ?? trackedStatus;
+  const monitor = Boolean(trackedStatus) || unavailable;
+  const refresh = unavailable && !notice && !detail;
 
   useEffect(() => {
     if (status) track({ assessmentId, ownerId, status });
@@ -120,6 +125,41 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   useEffect(() => {
     if (currentStatus === "completed") router.replace(researchAssessmentPath(assessmentId));
   }, [assessmentId, currentStatus, router]);
+
+  useEffect(() => {
+    if (!monitor) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function poll() {
+      if (!document.hidden) {
+        try {
+          const token = await requireAccessToken("Sign in to check your assessment.", ownerId);
+          signal.throwIfAborted();
+          const query = new URLSearchParams({ action: "progress", assessment_id: assessmentId });
+          const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          });
+          const update: UploadedAssessmentRunProgress = await response.json();
+          if (!response.ok || !isUploadedAssessmentStatus(update?.status) ||
+              typeof update.requested_at !== "string" || !update.milestones) {
+            throw new Error("Assessment progress is unavailable.");
+          }
+          if (signal.aborted) return;
+          setDetail(update);
+          setDetailUnavailable(false);
+          if (update.status === "completed" || update.status === "failed") return;
+        } catch {
+          if (!signal.aborted) setDetailUnavailable(true);
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [assessmentId, monitor, ownerId]);
 
   useEffect(() => {
     if (!refresh) return;
@@ -145,17 +185,70 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     }
   }
 
-  if (currentStatus === "failed") return <p role="alert" className="text-sm text-destructive">
-    The assessment could not be completed. Upload the paper again to start a new run.
-  </p>;
-  if (refresh || (notice?.dismissed && notice.unavailable)) return <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p>;
   if (currentStatus === "completed") return null;
-  if (currentStatus === "queued" || currentStatus === "running") return <p role="status" className="text-sm text-muted-foreground">
-    {!notice || notice.dismissed ? currentStatus === "queued" ? "Queued for an EC2 worker. " : "A virtual machine has been started to assess this paper. " : null}
-    You can close this page and return later.
-  </p>;
+  if (currentStatus) return <div className="space-y-3">
+    {currentStatus === "failed" ? <p role="alert" className="text-sm text-destructive">
+      The assessment could not be completed. Upload the paper again to start a new run.
+    </p> : null}
+    {detail ? <UploadedAssessmentTimeline progress={detail} status={currentStatus} /> : currentStatus !== "failed"
+      ? <p role="status" className="text-sm text-muted-foreground">
+        {currentStatus === "queued" ? "Waiting for a worker to become available." : "The assessment is running."}
+      </p> : null}
+    {detailUnavailable ? <p role="status" className="text-sm text-muted-foreground">
+      {detail ? "Updates are temporarily unavailable. Showing the last recorded progress." : "Detailed progress is temporarily unavailable."}
+    </p> : null}
+    {currentStatus !== "failed" ? <p className="text-sm text-muted-foreground">The assessment continues in the background.</p> : null}
+  </div>;
+  if (refresh) return <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p>;
   return source ? <div className="space-y-2">
     <Button onClick={start} disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
   </div> : null;
+}
+
+const milestoneLabels: Record<UploadedAssessmentStage, string> = {
+  provisioning: "Starting virtual machine",
+  preparing_worker: "Preparing worker environment",
+  generating: "Running the Generator",
+  collecting: "Collecting worker output",
+  validating: "Validating the assessment",
+  saving: "Saving the assessment",
+};
+
+function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAssessmentRunProgress; status: UploadedAssessmentStatus }) {
+  const active = status === "queued" || status === "running";
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+
+  const steps = [{ label: "Queued for a worker", at: progress.requested_at }];
+  if (progress.started_at) steps.push({ label: "Preparing paper and guidance", at: progress.started_at });
+  for (const stage of uploadedAssessmentStages) {
+    const at = progress.milestones[stage];
+    if (at) steps.push({ label: milestoneLabels[stage], at });
+  }
+  const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now : NaN;
+  const elapsed = end - Date.parse(progress.requested_at);
+
+  return <section aria-label="Assessment timeline" className="space-y-3 border-t pt-4">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <h3 className="font-semibold">Run progress</h3>
+      {Number.isFinite(elapsed) ? <p className="text-sm tabular-nums text-muted-foreground">
+        {formatTrainingBatchDuration(Math.max(0, elapsed))} elapsed
+      </p> : null}
+    </div>
+    <ol className="space-y-2 border-l pl-4">
+      {steps.map(({ label, at }, index) => {
+        const last = index === steps.length - 1;
+        return <li key={label} aria-current={last && active ? "step" : undefined}
+          className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+          <span className={last ? "font-medium" : "text-muted-foreground"}>{label}{last && !active ? " (last recorded stage)" : ""}</span>
+          <time className="tabular-nums text-muted-foreground" dateTime={at}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" })}</time>
+        </li>;
+      })}
+    </ol>
+  </section>;
 }

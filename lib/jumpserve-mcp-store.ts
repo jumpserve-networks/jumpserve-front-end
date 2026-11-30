@@ -5,7 +5,7 @@ import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -163,6 +163,23 @@ export async function readUploadedAssessmentStatus(owner: string, assessmentId: 
   return data?.status ?? null;
 }
 
+export async function readUploadedAssessmentProgress(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_uploaded_assessment_runs")
+    .select("status,requested_at,started_at,finished_at,milestones")
+    .eq("owner_id", owner).eq("assessment_id", assessmentId).maybeSingle()
+    .overrideTypes<UploadedAssessmentRunProgress, { merge: false }>();
+  if (error) throw new Error("JumpServe could not load assessment progress.");
+  if (!data) return null;
+  const { status, requested_at, started_at, finished_at } = data;
+  const milestones: UploadedAssessmentRunProgress["milestones"] = {};
+  for (const stage of uploadedAssessmentStages) {
+    const at = data.milestones?.[stage];
+    if (typeof at === "string" && Number.isFinite(Date.parse(at))) milestones[stage] = at;
+  }
+  return { status, requested_at, started_at, finished_at, milestones };
+}
+
 export async function listInProgressAssessments(owner: string) {
   const db = await serviceDatabase();
   const assessments: InProgressAssessment[] = [];
@@ -196,6 +213,15 @@ export async function failUploadedAssessment(assessmentId: string, lease: string
   const db = await serviceDatabase();
   const { error } = await db.rpc("research_fail_uploaded_assessment", { p_assessment: assessmentId, p_lease: lease });
   if (error) throw new Error("JumpServe could not record the assessment failure.");
+}
+
+export async function recordUploadedAssessmentMilestone(assessmentId: string, lease: string, stage: UploadedAssessmentStage) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_record_uploaded_assessment_milestone", {
+    p_assessment: assessmentId, p_lease: lease, p_stage: stage,
+  });
+  if (error) throw new Error("JumpServe could not record assessment progress.");
+  return data === true;
 }
 
 export async function claimUploadedAssessment(lease: string) {

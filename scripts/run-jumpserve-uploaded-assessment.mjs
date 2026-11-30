@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,6 +15,55 @@ import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const timeoutMs = 65 * 60_000;
+const workerMilestones = {
+  environment_building: 'preparing_worker',
+  codex_started: 'generating',
+  results_collecting: 'collecting',
+};
+
+export async function readWorkerMilestones(filename) {
+  const file = await open(filename, 'r');
+  try {
+    const { size } = await file.stat();
+    const offset = Math.max(0, size - 32_768);
+    const buffer = Buffer.alloc(size - offset);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
+    const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
+    // Ignore incomplete lines at the edges of the bounded read.
+    lines.pop();
+    if (offset) lines.shift();
+    const stages = new Set();
+    for (const line of lines) {
+      try {
+        const { kind } = JSON.parse(line);
+        if (typeof kind === 'string' && Object.hasOwn(workerMilestones, kind)) stages.add(workerMilestones[kind]);
+      } catch { /* An invalid log line carries no milestone. */ }
+    }
+    return [...stages];
+  } finally {
+    await file.close();
+  }
+}
+
+async function withWorkerMilestones(filename, report, run) {
+  const monitor = new AbortController();
+  const read = async () => {
+    for (const stage of await readWorkerMilestones(filename).catch(() => [])) report(stage);
+  };
+  const watch = (async () => {
+    while (!monitor.signal.aborted) {
+      await read();
+      await delay(4_000, undefined, { signal: monitor.signal }).catch(() => {});
+    }
+  })();
+  try {
+    return await run();
+  } finally {
+    monitor.abort();
+    await watch;
+    await read();
+  }
+}
 
 export function workerSettings(env) {
   const volumes = (env.JUMPSERVE_WORKER_AUTH_VOLUMES || env.JUMPSERVE_WORKER_AUTH_VOLUME || '')
@@ -85,6 +134,15 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   const source = job?.source;
   const assessmentId = source?.assessment_id;
   if (!isResearchId(assessmentId)) throw new Error('Invalid uploaded-assessment claim.');
+  const reported = new Set();
+  let milestoneWrites = Promise.resolve();
+  const report = stage => {
+    if (reported.has(stage)) return;
+    reported.add(stage);
+    milestoneWrites = milestoneWrites.then(() => results.recordUploadedAssessmentMilestone(assessmentId, lease, stage, key))
+      .catch(() => { console.warn(`Could not record ${stage} for uploaded assessment ${assessmentId}.`); });
+  };
+  const flush = () => Promise.race([milestoneWrites, delay(4_000, undefined, { ref: false })]);
   try {
     signal.throwIfAborted();
     if (!isPaperSha256(source.sha256) || !Number.isSafeInteger(source.byte_count) ||
@@ -107,13 +165,19 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const { version_number: versionNumber, ...pinned } = guidance.generator;
     await checkRuntime();
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}.`);
-    await createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true })
-      .generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
-        guidance: pinned, assessmentId, signal, authorArtifacts });
+    const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true });
+    report('provisioning');
+    await withWorkerMilestones(join(directory, 'ec2-generator', 'activity.jsonl'), report, () =>
+      workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
+        guidance: pinned, assessmentId, signal, authorArtifacts }));
+    report('validating');
     const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, paths, pinned);
+    report('saving');
+    await flush();
     await results.finishUploadedAssessment(assessmentId, lease, JSON.parse(artifact), key);
     console.log(`Saved uploaded assessment ${assessmentId}.`);
   } catch (error) {
+    await flush();
     await results.failUploadedAssessment(assessmentId, lease, key).catch(() => {});
     console.error(`Uploaded assessment ${assessmentId} did not complete.`);
     throw error;

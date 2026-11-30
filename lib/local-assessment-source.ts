@@ -7,6 +7,17 @@ export const PAPER_UPLOAD_BUCKET = "research-paper-uploads";
 
 export type LocalAssessmentSource = { sha256: string; byte_count: number };
 export type UploadedAssessmentStatus = "queued" | "running" | "completed" | "failed";
+export const uploadedAssessmentStages = [
+  "provisioning", "preparing_worker", "generating", "collecting", "validating", "saving",
+] as const;
+export type UploadedAssessmentStage = typeof uploadedAssessmentStages[number];
+export type UploadedAssessmentRunProgress = {
+  status: UploadedAssessmentStatus;
+  requested_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  milestones: Partial<Record<UploadedAssessmentStage, string>>;
+};
 export type InProgressAssessment = {
   assessment_id: string;
   status: "queued" | "running";
@@ -15,6 +26,10 @@ export type InProgressAssessment = {
 
 export function isUploadedAssessmentStatus(value: unknown): value is UploadedAssessmentStatus {
   return value === "queued" || value === "running" || value === "completed" || value === "failed";
+}
+
+export function isUploadedAssessmentStage(value: unknown): value is UploadedAssessmentStage {
+  return uploadedAssessmentStages.some(stage => stage === value);
 }
 
 export function isPaperSha256(value: unknown): value is string {

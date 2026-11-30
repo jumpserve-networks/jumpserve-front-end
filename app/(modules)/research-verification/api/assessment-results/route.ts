@@ -1,9 +1,9 @@
 import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
-import { isPaperSha256 } from "@/lib/local-assessment-source";
+import { isPaperSha256, isUploadedAssessmentStage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
@@ -40,7 +40,8 @@ export async function POST(request: Request) {
   const { action, assessment_id } = input;
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
 
-  if (action === "claim_uploaded_assessment" || action === "finish_uploaded_assessment" || action === "fail_uploaded_assessment") {
+  if (action === "claim_uploaded_assessment" || action === "finish_uploaded_assessment" ||
+      action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone") {
     const { lease_id } = input;
     try {
       if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
@@ -51,6 +52,11 @@ export async function POST(request: Request) {
         return reply({ job: await claimUploadedAssessment(lease_id) });
       }
       if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
+      if (action === "record_uploaded_assessment_milestone" && fields === "action,assessment_id,lease_id,stage" &&
+          isUploadedAssessmentStage(input.stage)) {
+        const recorded = await recordUploadedAssessmentMilestone(assessment_id, lease_id, input.stage);
+        return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease is unavailable." }, 409);
+      }
       if (action === "finish_uploaded_assessment" && fields === "action,assessment_id,bundle,lease_id") {
         const id = await finishUploadedAssessment(assessment_id, lease_id, input.bundle);
         return id ? saved({ assessment_id, generator_result_id: id }) : reply({ error: "The assessment lease is unavailable." }, 409);

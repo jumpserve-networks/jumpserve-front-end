@@ -1,6 +1,6 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
 import { isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -70,7 +70,7 @@ export async function GET(request: Request) {
   const assessmentId = params.get("assessment_id");
   if (!isResearchId(assessmentId)) return failure("A valid assessment ID is required.", 400);
   const action = params.get("action");
-  if (action === "status" || action === "title") {
+  if (action === "status" || action === "title" || action === "progress") {
     const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) return failure("Sign in with Google to check the assessment.", 401);
     try {
@@ -79,6 +79,10 @@ export async function GET(request: Request) {
       if (action === "title") {
         const paper = await readLocalAssessmentSourceTitle(owner.id, assessmentId);
         return paper ? Response.json(paper, { headers }) : failure("Private PDF not found.", 404);
+      }
+      if (action === "progress") {
+        const progress = await readUploadedAssessmentProgress(owner.id, assessmentId);
+        return progress ? Response.json(progress, { headers }) : failure("Assessment run not found.", 404);
       }
       const status = await readUploadedAssessmentStatus(owner.id, assessmentId);
       return status ? Response.json({ status }, { headers }) : failure("Assessment run not found.", 404);
