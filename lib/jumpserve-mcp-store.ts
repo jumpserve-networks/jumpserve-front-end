@@ -10,7 +10,7 @@ import { PAPER_UPLOAD_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
-import { validPaperAuthors, type AssessmentCatalogScope, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { validPaperAuthors, type AssessmentCatalogScope, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
 import type { prepareGeneratorResult, prepareVerifierResult, VerifierScorecard } from "@/lib/jumpserve-verification";
 import type { prepareCoachReport } from "@/lib/jumpserve-coach";
 
@@ -455,23 +455,37 @@ export async function saveCoachReport(owner: string, { report, hash }: ReturnTyp
 
 export async function readPrivateAssessmentCatalog(viewerId: string, before?: AssessmentCursor, scope: AssessmentCatalogScope = "mine"): Promise<PaperCatalog> {
   const db = await serviceDatabase();
-  let query = db.from("research_skill_submissions")
-    .select("id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors")
-    .is("study_id", null).not("completed_at", "is", null);
-  if (scope === "mine") query = query.eq("owner_id", viewerId);
-  if (before) {
-    query = query.or(`completed_at.lt.${before.created_at},and(completed_at.eq.${before.created_at},id.lt.${before.id})`);
+  type Row = {
+    id: string; title: string | null; authors: unknown; owner_id: string; completed_at: string;
+  } & Partial<Record<`${keyof ClaimCounts}_claim_count`, number | null>>;
+  const base = "id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors";
+  const claimColumns = "reproduced_claim_count,discrepant_claim_count,inconclusive_claim_count,untested_claim_count";
+  function readPage(columns: string) {
+    let query = db.from("research_skill_submissions").select(columns).is("study_id", null).not("completed_at", "is", null);
+    if (scope === "mine") query = query.eq("owner_id", viewerId);
+    if (before) {
+      query = query.or(`completed_at.lt.${before.created_at},and(completed_at.eq.${before.created_at},id.lt.${before.id})`);
+    }
+    return query.order("completed_at", { ascending: false }).order("id", { ascending: false })
+      .limit(11).overrideTypes<Row[], { merge: false }>();
   }
-  const { data, error } = await query.order("completed_at", { ascending: false }).order("id", { ascending: false }).limit(11);
+  const result = await readPage(`${base},${claimColumns}`);
+  const { data, error } = result.error?.code === "42703" ? await readPage(base) : result;
   if (error || !data) throw new Error("JumpServe could not load private assessments.");
-  const papers = data.slice(0, 10).map(row => ({
-    id: row.id,
-    title: row.title,
-    authors: validPaperAuthors(row.authors) ? row.authors : null,
-    initiated_by: row.owner_id === viewerId ? "You" : null,
-    created_at: row.completed_at,
-    workflow_status: null,
-  }));
+  const papers = data.slice(0, 10).map(row => {
+    const { reproduced_claim_count: reproduced, discrepant_claim_count: discrepant,
+      inconclusive_claim_count: inconclusive, untested_claim_count: untested } = row;
+    return {
+      id: row.id,
+      title: row.title,
+      authors: validPaperAuthors(row.authors) ? row.authors : null,
+      initiated_by: row.owner_id === viewerId ? "You" : null,
+      created_at: row.completed_at,
+      workflow_status: null,
+      claim_counts: reproduced == null || discrepant == null || inconclusive == null || untested == null
+        ? null : { reproduced, discrepant, inconclusive, untested },
+    };
+  });
   return {
     version: "research-paper-catalog-v1", access: scope === "mine" ? "owner-read-only" : "authenticated-read-only", papers,
     coverage: { papers: papers.length }, next_cursor: data.length > 10 ? encodeAssessmentCursor(papers[9]) : null,

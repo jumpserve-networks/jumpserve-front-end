@@ -37,6 +37,12 @@ async function main() {
     const paperSha256 = createHash('sha256').update(await readFile(review.paper)).digest('hex');
     if (paperSha256 !== job.paperSha256) throw new Error('The EC2 Generator PDF does not match the staged paper.');
     input = { paper: review.paper, output: review.artifactDirectory, paperSha256, guidance: job.guidance };
+    if (job.authorArtifacts === true) {
+      if (!job.offlineExperiments) throw new Error('Author artifacts require an isolated Generator worker.');
+      const { verifyAuthorArtifacts } = await import('./lib/jumpserve-author-artifacts.mjs');
+      input.authorArtifacts = join(review.caseDirectory, 'author-artifacts');
+      await verifyAuthorArtifacts(input.authorArtifacts, paperSha256);
+    }
   } else if (job.role === 'verifier') {
     input = { ...review, guidance: job.guidance, rubric: job.rubric };
     onActivity?.({ kind: 'review_preflight' });

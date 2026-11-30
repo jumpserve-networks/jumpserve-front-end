@@ -101,6 +101,11 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
     await mkdir(imageContext, { mode: 0o700 });
     try {
       await copyFile(input.paper, staged.paper);
+      if (input.authorArtifacts) {
+        if (isVerifier || !offlineExperiments) throw new Error('Author artifacts require an isolated Generator worker.');
+        await cp(input.authorArtifacts, join(staged.caseDirectory, 'author-artifacts'), { recursive: true, errorOnExist: true, force: false });
+        await copyFile(join(scripts, 'lib', 'jumpserve-author-artifacts.mjs'), join(payload, 'lib', 'jumpserve-author-artifacts.mjs'));
+      }
       for (const skill of isVerifier ? Object.values(BATCH_SKILLS) : [BATCH_SKILLS.generator]) {
         await cp(join(snapshot, skill), join(payload, 'skills', skill), { recursive: true, errorOnExist: true, force: false });
       }
@@ -122,6 +127,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       }
       await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
         ...(offlineExperiments ? { offlineExperiments: true } : {}),
+        ...(input.authorArtifacts ? { authorArtifacts: true } : {}),
         ...(isVerifier ? { expected: input.expected, rubric: input.rubric } : { paperSha256: input.paperSha256 }) }),
       { flag: 'wx', mode: 0o600 });
       if (authMode === 'chatgpt') {

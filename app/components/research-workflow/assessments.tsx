@@ -10,7 +10,7 @@ import { Input } from "@/app/components/ui/input";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/app/components/ui/table";
 import { NEW_ASSESSMENT_PATH, ASSESSMENTS_PATH } from "@/lib/test-modules";
 import { researchAssessmentPath } from "@/lib/research-pathways";
-import { type PaperCatalog } from "@/lib/research-paper-catalog";
+import { CLAIM_OUTCOMES, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
 import { assessmentStepLabel, loadAssessmentWizardProgress, type AssessmentStep } from "@/lib/assessment-wizard-progress";
 import { assessmentListPath, loadAssessmentList, type AssessmentListOptions, type AssessmentView } from "@/lib/research-assessment-list";
 import { PaperAuthors, usePaperBibliography } from "./paper-bibliography";
@@ -59,6 +59,16 @@ export function Assessments({ before, mine = false, inProgress = false, name = "
 function AssessmentStepBadge({ step, unavailable, privatePreview }: { step: AssessmentStep | null | undefined; unavailable: boolean; privatePreview?: true }) {
   const label = privatePreview ? "Private" : step ? assessmentStepLabel(step) : step === null || unavailable ? "Step unavailable" : "Checking step…";
   return <Badge variant="secondary">{label}</Badge>;
+}
+
+function AssessmentClaimCounts({ counts }: { counts?: ClaimCounts | null }) {
+  if (!counts) return <span className="text-xs text-muted-foreground">No claim outcomes recorded</span>;
+  return <dl aria-label="Claim outcomes" className="grid w-fit grid-cols-2 gap-x-4 gap-y-1 text-xs">
+    {CLAIM_OUTCOMES.map(outcome => <div key={outcome} className="flex items-baseline gap-1.5">
+      <dt className="order-2 capitalize text-muted-foreground">{outcome}</dt>
+      <dd className="font-medium tabular-nums">{counts[outcome]}</dd>
+    </div>)}
+  </dl>;
 }
 
 function withoutDeleted(data: PaperCatalog, ids: Set<string>): PaperCatalog {
@@ -137,12 +147,13 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
       {progressError ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm"><p>Assessment steps could not be refreshed. Previously retrieved steps may be stale.</p><Button size="sm" variant="outline" onClick={() => setProgressRevision(value => value + 1)}>Retry steps</Button></div> : null}
       {!page ? loadError ?? <p role="status">{name ? "Filtering assessments…" : "Loading paper assessments…"}</p> : <>
         {loadError}
-        {!page.data.papers.length ? <section className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <div aria-busy={paging} className="content-panel rounded-lg border"><Table className="min-w-[48rem]">
+        {!page.data.papers.length ? <section className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <div aria-busy={paging} className="content-panel rounded-lg border"><Table className="min-w-[58rem]">
           <TableCaption className="sr-only">Assessments</TableCaption>
-          <TableHeader><TableRow><TableHead scope="col">Assessment</TableHead><TableHead scope="col">Status</TableHead><TableHead scope="col">Initiated by</TableHead><TableHead scope="col">Submitted</TableHead>{ownerId ? <TableHead scope="col">Actions</TableHead> : null}</TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead scope="col">Assessment</TableHead><TableHead scope="col">Status</TableHead><TableHead scope="col">Claim outcomes</TableHead><TableHead scope="col">Initiated by</TableHead><TableHead scope="col">Submitted</TableHead>{ownerId ? <TableHead scope="col">Actions</TableHead> : null}</TableRow></TableHeader>
           <TableBody>{papers?.map(paper => <TableRow key={paper.id} data-paper-id={paper.id} className="relative focus-within:bg-muted/50">
             <TableCell className="min-w-64 max-w-lg space-y-2 whitespace-normal align-top"><Link className="break-words font-semibold underline after:absolute after:inset-0" href={researchAssessmentPath(paper.id)} prefetch={paper.private_preview ? false : undefined}>{paper.displayTitle}</Link><PaperAuthors authors={paper.authors} loading={paper.authorsLoading} /></TableCell>
             <TableCell className="min-w-44 max-w-56 whitespace-normal align-top"><AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} privatePreview={paper.private_preview} /></TableCell>
+            <TableCell className="align-top"><AssessmentClaimCounts counts={paper.claim_counts} /></TableCell>
             <TableCell className="max-w-48 whitespace-normal break-words align-top">{paper.initiated_by ?? "Name unavailable"}</TableCell>
             <TableCell className="whitespace-normal align-top"><LocalDateTime value={paper.created_at} /></TableCell>
             {ownerId ? <TableCell className="align-top">{paper.private_preview ? null : <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} />}</TableCell> : null}
@@ -153,6 +164,7 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
               <h2 className="break-words font-semibold"><Link className="underline after:absolute after:inset-0 after:rounded-lg" href={assessment} prefetch={paper.private_preview ? false : undefined}>{paper.displayTitle}</Link></h2>
               <PaperAuthors authors={paper.authors} loading={paper.authorsLoading} />
               <AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} privatePreview={paper.private_preview} />
+              <AssessmentClaimCounts counts={paper.claim_counts} />
               <p className="break-words text-xs text-muted-foreground">Initiated by: {paper.initiated_by ?? "Name unavailable"}</p>
               <p className="text-xs text-muted-foreground">Submitted <LocalDateTime value={paper.created_at} /></p>
               {ownerId && !paper.private_preview ? <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} /> : null}

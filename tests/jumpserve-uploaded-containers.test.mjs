@@ -33,7 +33,8 @@ if (args[0] === 'start' && !fs.readFileSync(0, 'utf8').includes('Experiment comm
   t.after(() => { process.env.PATH = path; });
   const worker = createContainerWorkers({ image: 'fixture', snapshot: directory, workflowFiles: { generator: 'guidance.md' },
     timeoutMs: 15_000, chatgptAuthDirectory: auth, offlineExperiments: true });
-  await worker.generate({ paper: join(directory, 'paper.pdf'), output, paperSha256: 'a'.repeat(64), guidance: {} });
+  const authorArtifacts = join(directory, 'author-artifacts');
+  await worker.generate({ paper: join(directory, 'paper.pdf'), output, paperSha256: 'a'.repeat(64), guidance: {}, authorArtifacts });
 
   const calls = (await readFile(journal, 'utf8')).trim().split('\n').map(JSON.parse);
   const network = calls.find(call => call[0] === 'network' && call[1] === 'create');
@@ -49,6 +50,8 @@ if (args[0] === 'start' && !fs.readFileSync(0, 'utf8').includes('Experiment comm
   assert.ok(client.some(arg => arg.includes('/codex-credentials')));
   assert.ok(!executor.some(arg => arg.includes('/codex-credentials')));
   assert.ok(!client.some(arg => arg.includes('/paper.pdf')));
+  assert.ok(executor.includes(`type=bind,source=${authorArtifacts},destination=/author-artifacts,readonly`));
+  assert.ok(!client.some(arg => arg.includes('/author-artifacts')));
   const name = client[client.indexOf('--name') + 1];
   assert.deepEqual(attach, ['network', 'connect', isolated, name]);
   assert.deepEqual(start, ['start', '--attach', '--interactive', name]);

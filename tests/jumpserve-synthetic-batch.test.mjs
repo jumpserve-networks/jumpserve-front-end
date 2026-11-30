@@ -721,13 +721,22 @@ if (auth === 'chatgpt') {
   assert.match(session.prompt, /Follow the JumpServe/);
 }
 if (auth === 'worker-chatgpt') {
-  const volumes = { 'A': 'vol-00000000000000001', 'B': 'vol-00000000000000002' };
+  const volumes = { 'A': 'vol-00000000000000001', 'B': 'vol-00000000000000002', 'artifact-case': 'vol-00000000000000001' };
   assert.equal(arg('--worker-auth-volume'), volumes[require('node:path').basename(require('node:path').dirname(stage))]);
   assert.equal(arg('--worker-zone'), 'us-east-1a');
   assert.equal(arg('--worker-subnet'), 'subnet-00000000000000001');
   assert.equal(arg('--worker-security-group'), 'sg-00000000000000001');
 }
 assert.ok(existsSync(join(payload, 'case/paper.pdf')));
+const hasAuthorArtifacts = role === 'generator' && require('node:path').basename(require('node:path').dirname(stage)) === 'artifact-case';
+assert.equal(job.authorArtifacts, hasAuthorArtifacts ? true : undefined);
+assert.equal(existsSync(join(payload, 'lib/jumpserve-author-artifacts.mjs')), hasAuthorArtifacts);
+assert.equal(existsSync(join(payload, 'case/author-artifacts')), hasAuthorArtifacts);
+if (hasAuthorArtifacts) {
+  assert.equal(auth, 'worker-chatgpt');
+  assert.equal(job.offlineExperiments, true);
+  assert.equal(readFileSync(join(payload, 'case/author-artifacts/series.csv'), 'utf8'), 'trial,value\\n1,2\\n');
+}
 assert.equal(existsSync(join(payload, 'case/answer-key.json')), role === 'verifier');
 assert.equal(existsSync(join(payload, 'skills/jumpserve-assessment-verifier')), role === 'verifier');
 assert.equal(existsSync(join(payload, 'case/generator/retained.json')), role === 'verifier');
@@ -814,6 +823,25 @@ if (fixture.startsWith('failed-') || readinessFailed) {
     artifactDirectory: chatgptArtifacts, output: chatgptOutput, guidance: lab.guidance.verifier,
     rubric: lab.cases[0].rubric, expected }), expected);
   await assert.rejects(readFile(join(chatgptDirectory, 'ec2-generator/session.json')), { code: 'ENOENT' });
+
+  const artifactCase = join(root, 'artifact-case');
+  const uploadedOutput = join(artifactCase, 'generator');
+  const authorArtifacts = join(artifactCase, 'author-artifacts');
+  const uploadedVerifier = join(artifactCase, 'verifier');
+  await mkdir(uploadedOutput, { recursive: true });
+  await mkdir(authorArtifacts);
+  await mkdir(uploadedVerifier);
+  await writeFile(join(authorArtifacts, 'series.csv'), 'trial,value\n1,2\n');
+  const uploaded = createEc2Workers({ settings: { profile: 'fixture', region: 'us-east-1',
+    instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: 't3.medium', workerZone: 'us-east-1a',
+    workerAuthVolume: 'vol-00000000000000001', workerSubnet: 'subnet-00000000000000001',
+    workerSecurityGroup: 'sg-00000000000000001' }, snapshot, workflowFiles: {},
+    timeoutMs: 30 * 60_000, generatorTimeoutMs: 40 * 60_000, offlineExperiments: true });
+  await uploaded.generate({ assessmentId, paper, output: uploadedOutput, paperSha256: lab.cases[0].paperSha256,
+    guidance: lab.guidance.generator, authorArtifacts });
+  assert.deepEqual(await workers.reviewOnInstance({ assessmentId, caseDirectory: artifactCase, paper, key,
+    artifactDirectory: uploadedOutput, output: uploadedVerifier, guidance: lab.guidance.verifier,
+    rubric: lab.cases[0].rubric, expected }), expected);
 
   const volumes = { A: 'vol-00000000000000001', B: 'vol-00000000000000002' };
   await Promise.all(Object.entries(volumes).map(async ([id, workerAuthVolume]) => {

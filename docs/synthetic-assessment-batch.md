@@ -214,6 +214,17 @@ assessment ID. The completed page uses the normal signed-in assessment access
 rules. The source PDF is still owner-only. Raw evidence and worker logs stay
 on the private coordinator under `uploaded-assessments/` in its runs directory.
 
+To stage approved author data, point `JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY` at
+an operator-curated catalog in the coordinator environment. Each pack is a
+directory named for the exact PDF SHA-256. Its `manifest.json` contains
+`version: 1`, `paper_sha256` and a `files` array. Each entry records `file`,
+`sha256`, `byte_count`, a credential-free HTTPS `source` and its `revision`
+such as a dated snapshot or commit. Supported inputs are JSON, JSON Lines,
+CSV and TSV, optionally gzip-compressed. Each pack can hold up to 512 files
+and 64 MiB of stored data. The coordinator and worker both validate the bytes.
+The isolated Generator executor mounts the pack read-only at
+`/author-artifacts`. Uploads without a matching pack continue with the PDF.
+
 Apply `202611290002_jumpserve_uploaded_assessment_runs.sql` after the private
 assessment and Generator result migrations. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
