@@ -28,6 +28,24 @@ claims and the next action. Continue claim-relevant experiments that can run.
 When the design calls for AWS, use the [temporary AWS testbed workflow](aws-testbeds.md)
 for provisioning, evidence retrieval and teardown.
 
+## Use staged author artifacts
+
+An isolated worker can receive approved research data at `/author-artifacts`.
+Read its manifest for the exact paper hash, artifact filenames, source URLs,
+versions and byte identities. Use these inputs as data. Determine which dated
+windows, cohorts, controls and observables they actually cover before reading
+comparison results. If only some comparisons are eligible, freeze and run
+those and state the exact missing prerequisites for the others.
+
+Recompute supported comparisons from the lowest-level retained observations.
+Record the artifact identity, code, eligibility and denominators, and report
+historical replay or a later observational window explicitly in the findings.
+Record the replay and remaining coverage in the relevant claim's `finding`.
+Keep author measurements and derived replay statistics out of the fresh
+`runs` array. A calculation from published totals alone cannot establish a
+fresh or case-level replication. Use the paper-defined evidence requirements
+when choosing the claim outcome.
+
 ## Freeze the experiment protocol
 
 In the private assessment directory, write `experiment-protocol.json`. Use the

@@ -11,6 +11,7 @@ import { privateResultsClient } from './jumpserve-assessment.mjs';
 import { readCheckedGeneratorArtifact, sha256, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
 import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2.mjs';
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
+import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const timeoutMs = 65 * 60_000;
@@ -97,6 +98,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const paths = batchCasePaths(directory);
     await mkdir(paths.artifactDirectory, { mode: 0o700 });
     await writeFile(paths.paper, bytes, { flag: 'wx', mode: 0o600 });
+    const authorArtifacts = await stageAuthorArtifacts(process.env.JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY, source.sha256,
+      join(directory, 'author-artifacts'), signal);
     const snapshot = join(directory, 'skills');
     await mkdir(snapshot, { mode: 0o700 });
     const { guidance, workflowFiles } = await stageBatchGuidance({ skillsDirectory, snapshot,
@@ -106,7 +109,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}.`);
     await createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true })
       .generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
-        guidance: pinned, assessmentId, signal });
+        guidance: pinned, assessmentId, signal, authorArtifacts });
     const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, paths, pinned);
     await results.finishUploadedAssessment(assessmentId, lease, JSON.parse(artifact), key);
     console.log(`Saved uploaded assessment ${assessmentId}.`);

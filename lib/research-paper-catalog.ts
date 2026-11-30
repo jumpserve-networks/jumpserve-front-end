@@ -5,7 +5,9 @@ import { PRIVATE_ASSESSMENTS_API_PATH } from "@/lib/test-modules";
 
 const PAPER_WORKFLOW_STATUSES = ["running", "completed", "completed-with-blockers", "deadline", "budget", "cancelled"] as const;
 export type PaperWorkflowStatus = typeof PAPER_WORKFLOW_STATUSES[number];
-export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; private_preview?: true };
+export const CLAIM_OUTCOMES = ["reproduced", "discrepant", "inconclusive", "untested"] as const;
+export type ClaimCounts = Record<typeof CLAIM_OUTCOMES[number], number>;
+export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; claim_counts?: ClaimCounts | null; private_preview?: true };
 export type PaperMetadata = { title: string; authors: string[] | null };
 export type AssessmentCatalogScope = "mine" | "all";
 export type PaperCatalog = { version: "research-paper-catalog-v1"; access: "public-read-only" | "owner-read-only" | "authenticated-read-only"; papers: PaperAssessment[]; coverage: { papers: number }; next_cursor: string | null };
@@ -15,6 +17,11 @@ const title = (v: unknown): v is string => typeof v === "string" && v.trim().len
 export const validPaperAuthors = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length <= 100 && value.every(name => typeof name === "string" && name.trim().length > 0 && [...name].length <= 200 && !/[\p{Cc}<>@]/u.test(name));
 const cursor = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(v);
 const fail = (): never => { throw new Error("The assessment list is invalid or incomplete. Assessment counts are unknown."); };
+const validClaimCounts = (value: unknown): value is ClaimCounts => fields(value, [...CLAIM_OUTCOMES]) &&
+  CLAIM_OUTCOMES.every(outcome => {
+    const count = value[outcome];
+    return typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= 2_147_483_647;
+  });
 
 export function validatePaperCatalog(value: unknown, access: PaperCatalog["access"] = "public-read-only"): PaperCatalog {
   const q = value as PaperCatalog;
@@ -22,8 +29,9 @@ export function validatePaperCatalog(value: unknown, access: PaperCatalog["acces
       !Array.isArray(q.papers) || q.papers.length > 10 || !fields(q.coverage, ["papers"]) || q.coverage.papers !== q.papers.length ||
       (q.next_cursor !== null && (!cursor(q.next_cursor) || q.papers.length !== 10))) fail();
   for (const p of q.papers) {
-    if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
+    if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
         (p.title !== null && !title(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
+        (p.claim_counts != null && !validClaimCounts(p.claim_counts)) ||
         (p.workflow_status !== null && !PAPER_WORKFLOW_STATUSES.includes(p.workflow_status))) fail();
   }
   if (new Set(q.papers.map(p => p.id)).size !== q.papers.length) fail();
@@ -57,7 +65,7 @@ async function read(path: string, signal?: AbortSignal, fetcher: typeof fetch = 
 
 export async function loadPaperCatalog(before?: string, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
   if (before !== undefined && !cursor(before)) throw new Error("The assessment page link is invalid.");
-  const query = new URLSearchParams({ bibliography: "1", initiator: "1" });
+  const query = new URLSearchParams({ bibliography: "1", initiator: "1", claim_counts: "1" });
   if (before) query.set("before", before);
   const result = validatePaperCatalog(await read(`/papers?${query}`, signal, fetcher));
   if (before && result.next_cursor === before) fail();
@@ -108,7 +116,7 @@ export async function loadMyPaperCatalog(userId: string, before?: string, signal
   if (before !== undefined && !cursor(before)) throw new Error("The assessment page link is invalid.");
   if (signal?.aborted) throw signal.reason;
   const token = await requireAccessToken("Sign in to view your assessments.", userId);
-  const query = new URLSearchParams({ bibliography: "1", initiator: "1", mine: "1" });
+  const query = new URLSearchParams({ bibliography: "1", initiator: "1", claim_counts: "1", mine: "1" });
   if (before) query.set("before", before);
   const value = await read(`/papers?${query}`, signal, fetcher, token);
   const legacy = !!value && typeof value === "object" && "access" in value && value.access === "public-read-only";

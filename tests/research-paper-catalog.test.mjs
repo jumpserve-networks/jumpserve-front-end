@@ -87,6 +87,7 @@ test('personal catalogue interleaves private and shared results without leaks, d
  const papers=Array.from({length:24},(_,index)=>({
   ...fixture().papers[0],id:`40000000-0000-4000-8000-${String(24-index).padStart(12,'0')}`,
   title:`Paper ${index}`,authors:index%2?null:['Shared Author'],created_at:`2026-11-01T00:00:00.123${String(index).padStart(3,'0')}+00:00`,
+  claim_counts:{reproduced:index,discrepant:0,inconclusive:1,untested:2},
  }));
  const shared=papers.filter((_,i)=>i%2===0), privateRows=[shared[0],...papers.filter((_,i)=>i%2===1)];
  const calls=[];
@@ -107,6 +108,7 @@ test('personal catalogue interleaves private and shared results without leaks, d
   results.push(...page.papers);before=page.next_cursor??undefined;
  } while(before);
  assert.deepEqual(results.map(x=>x.id),[...papers].reverse().map(x=>x.id));
+ assert.deepEqual(results.map(x=>x.claim_counts),[...papers].reverse().map(x=>x.claim_counts));
  assert.equal(results.find(x=>x.id===shared[0].id).private_preview,undefined);
  assert.deepEqual(results.filter(x=>x.private_preview).map(x=>x.id),[...privateRows.slice(1)].sort(newestAssessmentFirst).map(x=>x.id));
  const matches=await loadAssessmentList({userId:id,name:'Paper 23'},undefined,fetcher);
@@ -114,6 +116,7 @@ test('personal catalogue interleaves private and shared results without leaks, d
  const all=await loadAssessmentList({userId:id,mine:false,name:'Paper 23'},undefined,fetcher);
  assert.equal(all.access,'authenticated-read-only');
  assert.deepEqual(all.papers,matches.papers);
+ assert.deepEqual(all.papers[0].claim_counts,papers[23].claim_counts);
  assert.ok(calls.every(path=>path==='/research/papers'||path==='/research-verification/api/private-assessments'));
  calls.length=0;await loadAssessmentList({},undefined,fetcher);
  assert.deepEqual(calls,['/research/papers']);
@@ -144,7 +147,7 @@ test('public catalogue reads never send credentials',async()=>{
  try{
   const seen=[];const fetcher=async(url,options)=>{seen.push(url);assert.equal(options.method,'GET');assert.equal(options.credentials,'omit');assert.equal(options.cache,'no-store');assert.equal(options.headers.Authorization,undefined);return Response.json(fixture());};
   await loadPaperCatalog(undefined,undefined,fetcher);
-  assert.deepEqual(seen,['https://api.example.org/research/papers?bibliography=1&initiator=1']);
+  assert.deepEqual(seen,['https://api.example.org/research/papers?bibliography=1&initiator=1&claim_counts=1']);
  }finally{if(old===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL=old;}
 });
 
@@ -166,6 +169,22 @@ test('initiator attribution accepts only a display name and keeps legacy or abse
  delete q.papers[0].initiated_by;assert.equal(validatePaperCatalog(q).papers[0].initiated_by,undefined);
  for(const name of ['', 'name@example.org', {name:'Person',id:'private'},'line\nbreak','x'.repeat(202)]){q.papers[0].initiated_by=name;assert.throws(()=>validatePaperCatalog(q),/invalid or incomplete/);}
 });
+test('claim counts preserve zero and missing coverage across catalogue scopes', () => {
+  const counts = { reproduced: 3, discrepant: 1, inconclusive: 0, untested: 4 };
+  for (const access of ['public-read-only', 'owner-read-only', 'authenticated-read-only']) {
+    const value = { ...fixture(), access };
+    assert.equal(validatePaperCatalog(value, access).papers[0].claim_counts, undefined);
+    value.papers[0].claim_counts = null;
+    assert.equal(validatePaperCatalog(value, access).papers[0].claim_counts, null);
+    value.papers[0].claim_counts = counts;
+    assert.deepEqual(validatePaperCatalog(value, access).papers[0].claim_counts, counts);
+    for (const malformed of [{ ...counts, untested: -1 }, { ...counts, untested: 1.2 },
+      { ...counts, untested: '4' }, { ...counts, untested: 2_147_483_648 }, { ...counts, review: 1 }, {}]) {
+      value.papers[0].claim_counts = malformed;
+      assert.throws(() => validatePaperCatalog(value, access), /invalid or incomplete/);
+    }
+  }
+});
 test('invalid page and paper identities and aborted requests do not initiate reads',async()=>{
  const fetcher=()=>assert.fail('No request expected');
  await assert.rejects(()=>loadPaperCatalog('bad,cursor',undefined,fetcher),/invalid/);
@@ -179,7 +198,7 @@ test('personal catalogue uses verified authentication and never accepts public m
   globalThis.catalogAuthCalls=[];
   const q={...fixture(),access:'owner-read-only'};
   const result=await loadMyPaperCatalog(id,undefined,undefined,async(url,options)=>{
-   assert.equal(url,'https://api.example.org/research/papers?bibliography=1&initiator=1&mine=1');assert.equal(options.headers.Authorization,'Bearer synthetic-test-token');assert.equal(options.credentials,'omit');assert.equal(options.cache,'no-store');return Response.json(q);
+   assert.equal(url,'https://api.example.org/research/papers?bibliography=1&initiator=1&claim_counts=1&mine=1');assert.equal(options.headers.Authorization,'Bearer synthetic-test-token');assert.equal(options.credentials,'omit');assert.equal(options.cache,'no-store');return Response.json(q);
   });
   assert.equal(result.access,'owner-read-only');assert.deepEqual(globalThis.catalogAuthCalls,[{message:'Sign in to view your assessments.',userId:id}]);
   await assert.rejects(()=>loadMyPaperCatalog(id,undefined,undefined,async()=>Response.json(fixture())),/invalid or incomplete/);
