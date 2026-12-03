@@ -1,11 +1,13 @@
 import { assessmentBreakdownSteps, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
-import { EXPERIMENT_SETUP_TITLE, PAPER_ASSESSMENT_STEPS, parsePaperAssessmentStep } from "@/lib/paper-assessment-wizard";
+import { EXPERIMENT_SETUP_TITLE } from "@/lib/paper-assessment-wizard";
 import { paperDetailTree } from "@/lib/paper-detail-dependencies";
 import { PAPER_BREAKDOWN_SECTIONS } from "@/lib/research-paper-breakdown";
-import { researchSearchSuffix } from "@/lib/research-pathways";
+import { researchAssessmentPath, researchSearchSuffix } from "@/lib/research-pathways";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { PaperDetailOutline } from "./paper-detail-outline";
 import { ClaimFindings, groupExperimentRuns, RunMeasurements, SharedCommands, SkillExperimentOutline, type ExperimentEvidence } from "./skill-assessment-experiments";
+import { SkillAssessmentHeader } from "./skill-assessment-header";
+import { SkillReproducibilitySummary } from "./skill-assessment-reproducibility";
 
 type Wizard = NonNullable<AssessmentBundle["wizard"]>;
 type Stage = "breakdown" | "implementation" | "execution" | "results";
@@ -78,12 +80,14 @@ function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "meth
 
 function ExperimentResults({ summary, claims, runs, limitations, wizard }: Pick<AssessmentBundle, "summary" | "claims" | "runs" | "limitations" | "wizard">) {
   const claimsById = new Map(claims.map(claim => [claim.id, claim]));
-  const { byExperiment, unassigned } = groupExperimentRuns(wizard?.experiments ?? [], runs);
+  const experiments = wizard?.experiments ?? [];
+  const { byExperiment, unassigned } = groupExperimentRuns(experiments, runs);
   const experimentClaims = new Set(wizard?.experiments.flatMap(experiment => experiment.claim_ids));
   const otherClaims = claims.filter(claim => !experimentClaims.has(claim.id));
   return <section className="space-y-6" aria-labelledby="skill-results">
     <h2 id="skill-results" className="text-lg font-semibold">Experiment Results</h2>
-    <p className="whitespace-pre-wrap">{summary}</p>
+    <SkillReproducibilitySummary summary={summary} claims={claims} limitations={limitations}
+      experiments={experiments} byExperiment={byExperiment} />
     {wizard ? <AssessmentOutline wizard={wizard} stage="results" evidence={{ claims: claimsById, byExperiment }} /> : null}
     {otherClaims.length ? <section className="space-y-3">
       <h3 className="font-semibold">Claim findings</h3>
@@ -95,29 +99,18 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard }: Pick<
       {runs.length === 0 ? <p>No measurements were included in this assessment.</p> : null}
       {unassigned.map(run => <RunMeasurements key={run.id} run={run} claims={claimsById} />)}
     </section> : null}
-    {limitations.length ? <section className="space-y-2">
-      <h3 className="font-semibold">Limitations</h3>
-      <ul className="list-disc space-y-1 pl-5">{limitations.map((item, index) => <li key={index}>{item}</li>)}</ul>
-    </section> : null}
   </section>;
 }
 
-export function SkillAssessment({ bundle, path, query, pdfReady = true }: {
-  bundle: AssessmentBundle; path: string; query: Record<string, string | string[] | undefined>; pdfReady?: boolean;
+export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen }: {
+  bundle: AssessmentBundle; assessmentId: string; current: Stage; query: Record<string, string | string[] | undefined>; pdfReady?: boolean; chatInitiallyOpen?: boolean;
 }) {
   const { paper, claims, methods, wizard, summary, runs, limitations } = bundle;
-  const requested = parsePaperAssessmentStep(query.step);
-  const current = requested && requested !== "upload" ? requested : "breakdown";
-  const hrefs = Object.fromEntries(PAPER_ASSESSMENT_STEPS.map(step => [step.id, `${path}${researchSearchSuffix({ ...query, step: step.id })}`]));
+  const path = researchAssessmentPath(assessmentId);
   return <article className="min-w-0 space-y-7 break-words">
-    <PaperAssessmentSteps current={current} assessment implementation execution results hrefs={hrefs} />
-    <header className="space-y-2">
-      <h1 className="text-2xl font-semibold">{paper.title}</h1>
-      {paper.authors.length ? <p>{paper.authors.join(", ")}</p> : null}
-      <p className="text-sm">{paper.domain}</p>
-      {paper.url ? <a className="text-primary underline" href={paper.url} rel="noreferrer">Source paper</a> : null}
-      {paper.pdf_copy && pdfReady ? <p><a className="text-sm text-primary underline" href={`${path}/paper`}>Download source PDF</a></p> : null}
-    </header>
+    <PaperAssessmentSteps current={current} assessment implementation execution results path={path} suffix={researchSearchSuffix(query)} />
+    <SkillAssessmentHeader paper={paper} assessmentId={assessmentId} step={current} chatInitiallyOpen={chatInitiallyOpen}
+      pdfHref={paper.pdf_copy && pdfReady ? `${path}/paper` : undefined} />
     {current === "breakdown" ? <PaperBreakdown claims={claims} wizard={wizard} /> : null}
     {current === "implementation" || current === "execution" ? <ExperimentPlan methods={methods} wizard={wizard} stage={current} /> : null}
     {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations} wizard={wizard} /> : null}

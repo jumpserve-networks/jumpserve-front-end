@@ -88,11 +88,11 @@ async function verifyAssessmentWizard(page, url) {
   await experiment.waitFor();
   assert.equal(await action.count(), 0);
   await steps.getByRole('button', { name: 'Step 3: Experiment Steps' }).click();
-  await page.waitForURL(url + '?step=implementation');
+  await page.waitForURL(url + '/step/3');
   await action.getByText('Compare two matched counter values.').waitFor();
   assert.equal(await action.getByText('Commands for step 2.2.1', { exact: true }).count(), 0);
   await steps.getByRole('button', { name: 'Step 4: Experiment Setup' }).click();
-  await page.waitForURL(url + '?step=execution');
+  await page.waitForURL(url + '/step/4');
   await page.getByText('Setup commands', { exact: true }).click();
   await page.getByText('mkdir -p fixture-samples', { exact: true }).waitFor();
   await action.getByText('Commands for step 2.2.1', { exact: true }).click();
@@ -109,7 +109,7 @@ async function verifyAssessmentWizard(page, url) {
   assert.deepEqual(await readFile(await download.path()), Buffer.from(script.content));
   assert.equal(await page.getByRole('table').count(), 0);
   await steps.getByRole('button', { name: 'Step 5: Experiment Results' }).click();
-  await page.waitForURL(url + '?step=results');
+  await page.waitForURL(url + '/step/5');
   await page.getByRole('heading', { name: 'Experiment Results', exact: true }).waitFor();
   await experiment.getByText('Both counters measured zero.').waitFor();
   await experiment.getByRole('cell', { name: '0', exact: true }).first().waitFor();
@@ -130,6 +130,7 @@ const verifierResults = new Map();
 const coachReports = new Map();
 const papers = new Map();
 const sources = new Map();
+let activeRun;
 let uploadTickets = 0;
 let failNextSubmission = false;
 const fixture = createServer(async (req, res) => {
@@ -205,12 +206,24 @@ const fixture = createServer(async (req, res) => {
       papers: [], coverage: { papers: 0 }, next_cursor: null });
   }
   const path = url.pathname.replace('/rest/v1/', '');
-  if (path === 'profiles') return send(200, []);
+  if (path === 'profiles') {
+    if (!service) return send(200, []);
+    assert.equal(url.searchParams.get('select'), 'id,first_name,last_name');
+    const ids = url.searchParams.get('id').slice(4,-1).split(',');
+    return send(200, ids.includes(owner) ? [{id:owner, first_name:'Fixture', last_name:'Researcher'}] : []);
+  }
   if (path === 'rpc/research_skill_shared') {
     const record = previews.get(input.p_study);
     return send(200, record?.study_id && !record.deleted ? record.bundle : null);
   }
   if (!service) return send(403, { message: 'Fixture service only' });
+  if (path === 'research_uploaded_assessment_runs') {
+    const query = url.searchParams;
+    if (!activeRun || query.get('owner_id') !== 'eq.' + owner ||
+        (query.has('assessment_id') && query.get('assessment_id') !== 'eq.' + activeRun.assessment_id)) return send(200, []);
+    const fields = query.get('select').split(',');
+    return send(200, [Object.fromEntries(fields.map(field => [field, activeRun[field]]))]);
+  }
   if (path === 'jumpserve_mcp_codes') {
     if (req.method === 'POST') codes.set(input.code_hash, input);
     return send(200, null);
@@ -301,12 +314,14 @@ const fixture = createServer(async (req, res) => {
     assert.fail('Assessment pages must not fetch Verifier scorecards.');
   }
   if (path === 'research_skill_submissions') {
-    if (url.searchParams.get('select') === 'id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors') {
+    if (url.searchParams.get('select')?.startsWith('id,created_at:completed_at,title:bundle->paper->>title,authors:bundle->paper->authors')) {
       assert.equal(url.searchParams.get('completed_at'), 'not.is.null');
       assert.equal(url.searchParams.get('study_id'), 'is.null');
       const owner = url.searchParams.get('owner_id');
-      const rows = [...previews.values()].filter(row => !row.study_id && row.completed_at && (!owner || owner === 'eq.' + row.owner_id));
-      return send(200, rows.map(row => ({ id: row.id, completed_at: row.completed_at, owner_id: row.owner_id,
+      const visibility = url.searchParams.get('visibility');
+      const rows = [...previews.values()].filter(row => !row.study_id && row.completed_at &&
+        (!owner || owner === 'eq.' + row.owner_id) && (!visibility || visibility === 'eq.' + row.visibility));
+      return send(200, rows.map(row => ({ id: row.id, created_at: row.completed_at, owner_id: row.owner_id,
         title: row.bundle.paper.title, authors: row.bundle.paper.authors })));
     }
     const record = previews.get(url.searchParams.get('id')?.slice(3));
@@ -394,6 +409,7 @@ async function verifyCliAssessment(workspace, page, mcpToken) {
   const ready = JSON.parse(stdout);
   assert.equal(ready.assessment_id, assessmentId);
   assert.equal(ready.status, 'ready');
+  assert.equal(ready.setup_url, origin + '/research-verification/assessment/' + assessmentId + '/step/1');
   assert.match(ready.prompt, new RegExp(assessmentId));
   assert.deepEqual(papers.get(`research-paper-uploads/local-assessment-sources/${owner}/${source.sha256}.pdf`), pdf);
   assert.notEqual(JSON.parse(await readFile(saved, 'utf8')).access_token, session.access_token);
@@ -533,6 +549,19 @@ try {
   await page.goto(origin + '/research-verification/new-assessment');
   await page.getByRole('heading', { name: 'Upload the research paper' }).waitFor();
   assert.equal(await page.getByRole('button', { name: /Add Plugin to (Claude|Codex)/ }).count(), 0);
+  const originalViewport = page.viewportSize();
+  for (const width of [1600, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(origin + '/research-verification/new-assessment');
+    const newAssessmentHeading = await page.getByRole('heading', { name: 'Assess a Paper', exact: true }).boundingBox();
+    const uploadHeading = await page.getByRole('heading', { name: 'Upload the research paper', exact: true }).boundingBox();
+    await page.goto(origin + '/research-verification/assessments');
+    const catalogueHeading = await page.getByRole('heading', { name: 'Assessments', exact: true }).boundingBox();
+    assert.equal(newAssessmentHeading.x, catalogueHeading.x);
+    assert.equal(uploadHeading.x, catalogueHeading.x);
+  }
+  await page.setViewportSize(originalViewport);
+  console.log('PASS the new-assessment title and upload form align with the catalogue on desktop and mobile');
 
   await context.addCookies([cookie(owner)]);
   const verifier = 'v'.repeat(43);
@@ -583,7 +612,7 @@ try {
   const preview = await save(fixtureId, linkedBundle);
   const { preview_id, review_url } = preview.structuredContent;
   assert.equal(preview_id, fixtureId);
-  const resultsUrl = review_url + '?step=results';
+  const resultsUrl = review_url + '/step/5';
   const retiredVerifierUrl = review_url + '?step=verifier-results&verifier_before=previous-review';
   for (const url of [review_url + '?step=verifier', retiredVerifierUrl]) {
     await page.goto(url);
@@ -656,6 +685,45 @@ try {
   assert.equal(ownerReview.headers()['referrer-policy'], 'no-referrer');
   assert.match(await ownerReview.text(), /<meta name="robots" content="noindex, nofollow"\s*\/?\s*>/);
   await verifyAssessmentWizard(page, review_url);
+  const stepOneUrl = review_url + '/step/1';
+  await page.goto(stepOneUrl);
+  const uploadHeader = page.locator('header').filter({ has: page.getByRole('heading', { name: bundle.paper.title, exact: true }) });
+  await uploadHeader.getByText(bundle.paper.authors[0], { exact: true }).waitFor();
+  await uploadHeader.getByText(bundle.paper.domain, { exact: true }).waitFor();
+  const chatTrigger = uploadHeader.getByRole('button', { name: 'Chat with AI' });
+  const chatDrawer = page.getByRole('dialog', { name: 'Chat with AI' });
+  await chatTrigger.click();
+  await chatDrawer.getByText('Chat uses the saved paper details.', { exact: true }).waitFor();
+  assert.equal(await chatDrawer.getAttribute('data-side'), 'right');
+  assert.equal(page.url(), stepOneUrl);
+  const message = chatDrawer.getByRole('textbox', { name: 'Chat message' });
+  await message.fill('What metadata was saved?');
+  const chatEndpoint = '**/research-verification/api/assessment-chat';
+  await page.route(chatEndpoint, route => {
+    assert.equal(route.request().headers().authorization, 'Bearer ' + token(owner));
+    assert.deepEqual(route.request().postDataJSON(), {
+      assessment_id: preview_id, step: 'upload', messages: [{role:'user', content:'What metadata was saved?'}],
+    });
+    return route.fulfill({json:{response:'The saved paper metadata is available.'}});
+  });
+  await chatDrawer.getByRole('button', {name:'Send message'}).click();
+  await chatDrawer.getByText('The saved paper metadata is available.', {exact:true}).waitFor();
+  await page.unroute(chatEndpoint);
+  await page.keyboard.press('Escape');
+  await chatDrawer.waitFor({state:'hidden'});
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Chat with AI');
+  await chatTrigger.click();
+  await chatDrawer.getByText('The saved paper metadata is available.', {exact:true}).waitFor();
+  await chatDrawer.getByRole('button', {name:'Close'}).click();
+  await chatDrawer.waitFor({state:'hidden'});
+  assert.equal(page.url(), stepOneUrl);
+  await page.goto(review_url + '/chat?step=execution');
+  await page.waitForURL(review_url + '/step/4?chat=1');
+  await chatDrawer.getByRole('textbox', {name:'Chat message'}).waitFor();
+  assert.match(await chatDrawer.getByRole('textbox', {name:'Chat message'}).inputValue(), /setup and prerequisites/);
+  await chatDrawer.getByRole('button', {name:'Close'}).click();
+  await chatDrawer.waitFor({state:'hidden'});
+  console.log('PASS assessment chat opens on the same step, retains its transcript and restores keyboard focus');
   assert.equal(previews.get(preview_id).study_id, null);
   assert.equal(await page.getByText('Private', { exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: /share publicly|finish sharing publicly/i }).count(), 0);
@@ -669,9 +737,21 @@ try {
   assert.deepEqual(alreadyShared.structuredContent, { assessment_url: publicUrl, status: 'already_shared' });
   previews.get(preview_id).expires_at = '2000-01-01T00:00:00.000Z';
   await page.goto(oldReview + '?step=results');
-  assert.equal(page.url(), publicUrl + '?step=results');
+  assert.equal(page.url(), publicUrl + '/step/5');
   const publicPage = await viewer.newPage();
   await verifyAssessmentWizard(publicPage, publicUrl);
+  await publicPage.setViewportSize({width:390,height:740});
+  await publicPage.goto(publicUrl + '/step/5');
+  await publicPage.getByRole('button', {name:'Chat with AI'}).click();
+  const publicDrawer = publicPage.getByRole('dialog', {name:'Chat with AI'});
+  const signIn = await publicDrawer.getByText('Sign in with Google to chat', {exact:true}).getAttribute('href');
+  assert.equal(new URL(signIn, origin).searchParams.get('next'), new URL(publicUrl).pathname + '/step/5?chat=1');
+  assert.equal(await publicDrawer.getByRole('textbox', {name:'Chat message'}).count(),0);
+  await publicPage.waitForFunction(() => {
+    const bounds = document.querySelector('[data-slot="sheet-content"][data-side="right"]')?.getBoundingClientRect();
+    return bounds && Math.abs(bounds.left) < 1 && Math.abs(bounds.right - window.innerWidth) < 1;
+  });
+  await publicDrawer.getByRole('button',{name:'Close'}).click();
   assert.deepEqual(previews.get(preview_id).bundle, linkedBundle);
   for (const visitor of [context, viewer, otherContext]) {
     const response = await visitor.request.get(retiredVerifierUrl);
@@ -713,8 +793,9 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Copy assessment prompt' }).count(), 0);
   await fileInput.setInputFiles({ name: 'paper.pdf', mimeType: 'application/octet-stream', buffer: sourcePdf });
   await page.getByRole('button', { name: 'Upload PDF' }).click();
-  await page.waitForURL(url => /^[a-f0-9-]{36}$/.test(url.searchParams.get('assessment') ?? ''));
-  const assessmentId = new URL(page.url()).searchParams.get('assessment');
+  const uploadStep = /^\/research-verification\/assessment\/([a-f0-9-]{36})\/step\/1$/;
+  await page.waitForURL(url => uploadStep.test(url.pathname));
+  const assessmentId = new URL(page.url()).pathname.match(uploadStep)[1];
   const sourceDownload = origin + '/research-verification/api/assessment-source?assessment_id=' + assessmentId;
   const prompt = page.locator('[aria-label="assessment prompt"]');
   await prompt.waitFor();
@@ -823,9 +904,10 @@ try {
   assert.equal(mine.status(), 200);
   assert.equal(mine.headers()['cache-control'], 'private, no-store');
   const mineRows = (await mine.json()).papers;
-  assert.ok(mineRows.some(paper => paper.id === assessmentId));
+  const mineAssessment = mineRows.find(paper => paper.id === assessmentId);
+  assert.equal(mineAssessment.initiated_by, 'Fixture Researcher');
   assert.ok(!mineRows.some(paper => paper.id === unuploadedId));
-  for (const paper of mineRows) assert.deepEqual(Object.keys(paper).sort(), ['authors', 'created_at', 'id', 'initiated_by', 'title', 'workflow_status']);
+  for (const paper of mineRows) assert.deepEqual(Object.keys(paper).sort(), ['authors', 'claim_counts', 'created_at', 'id', 'initiated_by', 'title', 'workflow_status']);
   assert.deepEqual((await (await catalogueRequest(other)).json()).papers, []);
   const signedInCatalog = await catalogueRequest(other, '?scope=all');
   assert.equal(signedInCatalog.status(), 200);
@@ -833,8 +915,7 @@ try {
   assert.match(signedInCatalog.headers()['vary'], /\bAuthorization\b/i);
   const signedInRows = await signedInCatalog.json();
   assert.equal(signedInRows.access, 'authenticated-read-only');
-  assert.deepEqual(signedInRows.papers.find(paper => paper.id === assessmentId),
-    { ...mineRows.find(paper => paper.id === assessmentId), initiated_by: null });
+  assert.deepEqual(signedInRows.papers.find(paper => paper.id === assessmentId), mineAssessment);
   assert.ok(!signedInRows.papers.some(paper => paper.id === unuploadedId));
   const privatePaper = autoAttached.review_url + '/paper';
   assert.equal((await viewer.request.get(privatePaper)).status(), 404);
@@ -848,25 +929,49 @@ try {
   const nonOwnerPage = await nonOwner.newPage();
   await nonOwnerPage.goto(origin + '/research-verification/assessments');
   await nonOwnerPage.getByRole('link', { name: sourceBundle.paper.title, exact: true }).click();
-  await nonOwnerPage.waitForURL(autoAttached.review_url);
+  await nonOwnerPage.waitForURL(autoAttached.review_url + '/step/2');
   await nonOwnerPage.getByRole('heading', { name: sourceBundle.paper.title, exact: true }).waitFor();
-  await nonOwnerPage.goto(autoAttached.review_url + '?step=results');
+  await nonOwnerPage.goto(autoAttached.review_url + '/step/5');
   await nonOwnerPage.getByText(sourceBundle.summary, { exact: true }).waitFor();
   assert.equal(await nonOwnerPage.getByRole('link', { name: 'Download source PDF', exact: true }).count(), 0);
   assert.equal(await nonOwnerPage.getByRole('navigation', { name: 'Assessment steps' }).getByRole('listitem').count(), 5);
   await nonOwner.close();
-  const signedOutDetail = await viewer.request.get(autoAttached.review_url + '?step=results');
+  const signedOutDetail = await viewer.request.get(autoAttached.review_url + '/step/5');
   assert.ok(!(await signedOutDetail.text()).includes(sourceBundle.summary));
   const privateDownload = await context.request.get(privatePaper, { maxRedirects: 0 });
   assert.equal(privateDownload.status(), 303);
   assert.equal(privateDownload.headers()['cache-control'], 'private, no-store');
   assert.deepEqual(await (await context.request.get(privatePaper)).body(), sourcePdf);
-  await page.getByRole('link', { name: 'Upload another paper' }).click();
-  await page.waitForURL(uploadPage);
-  await fileInput.waitFor();
-  await page.goto(origin + '/research-verification/assessments?mine=1');
+  assert.equal(await page.getByRole('link', { name: 'Upload another paper' }).count(), 0);
+  const myAssessmentsPath = '/research-verification/my-assessments';
+  const legacyMine = await context.request.get(origin + '/research-verification/assessments?mine=1&view=card&name=Fixture', { maxRedirects: 0 });
+  assert.equal(legacyMine.status(), 308);
+  assert.equal(new URL(legacyMine.headers().location, origin).href, origin + myAssessmentsPath + '?view=card&name=Fixture');
+  const pendingId = randomUUID();
+  const pendingTitle = 'Active fixture paper';
+  activeRun = { assessment_id:pendingId, status:'queued', requested_at:new Date().toISOString(), started_at:null, finished_at:null, milestones:{} };
+  const pendingTitleUrl = url => url.pathname === '/research-verification/api/assessment-source' &&
+    url.searchParams.get('action') === 'title' && url.searchParams.get('assessment_id') === pendingId;
+  await page.route(pendingTitleUrl, route => route.fulfill({json:{title:pendingTitle}}));
+  await page.goto(origin + '/research-verification/assessments');
+  const pendingPaper = page.getByRole('link',{name:pendingTitle,exact:true});
+  const pendingStep = `/research-verification/assessment/${pendingId}/step/1`;
+  assert.equal(await pendingPaper.getAttribute('href'),pendingStep);
+  await page.getByRole('row',{name:/Active fixture paper.*Queued/}).waitFor();
+  await page.getByRole('button',{name:'My Assessments',exact:true}).click();
+  await page.waitForURL(origin + myAssessmentsPath);
+  assert.equal(await pendingPaper.getAttribute('href'),pendingStep);
+  await pendingPaper.click();
+  await page.waitForURL(origin + pendingStep);
+  await page.getByRole('heading',{name:'Assessment progress'}).waitFor();
+  activeRun = undefined;
+  await page.unroute(pendingTitleUrl);
+  await page.goto(origin + myAssessmentsPath);
+  await page.getByLabel('Filter by name').fill('Fixture');
+  await page.getByRole('button',{name:'Filter',exact:true}).click();
+  await page.waitForURL(origin + myAssessmentsPath + '?name=Fixture');
   await page.getByRole('link', { name: sourceBundle.paper.title, exact: true }).click();
-  await page.waitForURL(autoAttached.review_url);
+  await page.waitForURL(autoAttached.review_url + '/step/2');
   await page.getByRole('link', { name: 'Download source PDF', exact: true }).waitFor();
   assert.equal(await page.getByText('Public sharing includes the attached source PDF.', { exact: true }).count(), 0);
   previews.get(assessmentId).approved_at = new Date().toISOString();

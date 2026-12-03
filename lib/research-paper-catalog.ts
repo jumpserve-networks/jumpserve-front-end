@@ -2,14 +2,15 @@ import { isResearchId } from "@/lib/research-experiment-queue";
 import { researchApiBase } from "@/lib/research-workflow";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { PRIVATE_ASSESSMENTS_API_PATH } from "@/lib/test-modules";
+import { isAssessmentVisibility, type AssessmentVisibility, type InProgressAssessment } from "@/lib/local-assessment-source";
 
 const PAPER_WORKFLOW_STATUSES = ["running", "completed", "completed-with-blockers", "deadline", "budget", "cancelled"] as const;
 export type PaperWorkflowStatus = typeof PAPER_WORKFLOW_STATUSES[number];
 export const CLAIM_OUTCOMES = ["reproduced", "discrepant", "inconclusive", "untested"] as const;
 export type ClaimCounts = Record<typeof CLAIM_OUTCOMES[number], number>;
-export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; claim_counts?: ClaimCounts | null; private_preview?: true };
+export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; claim_counts?: ClaimCounts | null; visibility?: AssessmentVisibility; run_status?: InProgressAssessment["status"]; private_preview?: true };
 export type PaperMetadata = { title: string; authors: string[] | null };
-export type AssessmentCatalogScope = "mine" | "all";
+export type AssessmentCatalogScope = "mine" | "all" | "public";
 export type PaperCatalog = { version: "research-paper-catalog-v1"; access: "public-read-only" | "owner-read-only" | "authenticated-read-only"; papers: PaperAssessment[]; coverage: { papers: number }; next_cursor: string | null };
 export type PaperDetail = { version: "research-paper-detail-v1"; access: "public-read-only"; paper: PaperAssessment; preparation_status: "preparing" | "ready" | "failed" | "confirmed" | null };
 const fields = (v: unknown, keys: string[]): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
@@ -29,8 +30,10 @@ export function validatePaperCatalog(value: unknown, access: PaperCatalog["acces
       !Array.isArray(q.papers) || q.papers.length > 10 || !fields(q.coverage, ["papers"]) || q.coverage.papers !== q.papers.length ||
       (q.next_cursor !== null && (!cursor(q.next_cursor) || q.papers.length !== 10))) fail();
   for (const p of q.papers) {
-    if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
+    if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts", "visibility", "run_status"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
         (p.title !== null && !title(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
+        ("visibility" in p && (!isAssessmentVisibility(p.visibility) || (access === "public-read-only" && p.visibility !== "public"))) ||
+        ("run_status" in p && (access === "public-read-only" || (p.run_status !== "queued" && p.run_status !== "running"))) ||
         (p.claim_counts != null && !validClaimCounts(p.claim_counts)) ||
         (p.workflow_status !== null && !PAPER_WORKFLOW_STATUSES.includes(p.workflow_status))) fail();
   }
@@ -127,23 +130,24 @@ export async function loadMyPaperCatalog(userId: string, before?: string, signal
   return result;
 }
 
-export async function loadPrivatePaperCatalog({ userId, before, scope }: {
-  userId: string; before?: string; scope: AssessmentCatalogScope;
+export async function loadSavedPaperCatalog({ userId, before, scope }: {
+  userId?: string; before?: string; scope: AssessmentCatalogScope;
 }, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
   if (before !== undefined && !cursor(before)) throw new Error("The assessment page link is invalid.");
   signal?.throwIfAborted();
-  const token = await requireAccessToken("Sign in to view saved assessments.", userId);
+  const token = scope !== "public" ? await requireAccessToken("Sign in to view saved assessments.", userId) : null;
   const query = new URLSearchParams();
   if (before) query.set("before", before);
-  if (scope === "all") query.set("scope", scope);
+  if (scope !== "mine") query.set("scope", scope);
   const path = query.size ? `${PRIVATE_ASSESSMENTS_API_PATH}?${query}` : PRIVATE_ASSESSMENTS_API_PATH;
   const timeout = AbortSignal.timeout(30000);
   const response = await fetcher(path, {
-    cache: "no-store", credentials: "omit", headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    cache: "no-store", credentials: "omit", headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (!response.ok) throw new Error("Private assessments could not be loaded. Try again.");
-  const result = validatePaperCatalog(await response.json(), scope === "mine" ? "owner-read-only" : "authenticated-read-only");
+  if (!response.ok) throw new Error("Saved assessments could not be loaded. Try again.");
+  const result = validatePaperCatalog(await response.json(), scope === "mine" ? "owner-read-only"
+    : scope === "all" ? "authenticated-read-only" : "public-read-only");
   if (before && result.next_cursor === before) fail();
   return { ...result, papers: result.papers.map(paper => ({ ...paper, private_preview: true })) };
 }

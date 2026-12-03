@@ -26,8 +26,8 @@ try{
  page.on('request',request=>{const url=new URL(request.url());if(url.pathname.includes('/research')&&!['GET','HEAD','OPTIONS'].includes(request.method()))report.research_writes.push({path:url.pathname,method:request.method()});if(/\/api\/(paper-intake|experiment-plan|experiment-scripts)(?:\?|$)/.test(url.pathname))report.private_requests.push(url.pathname);});
  for(const study of studies){
   const path='/research-verification/assessment/'+study.id;
-  for(const step of ['breakdown','implementation','execution']){
-   const response=await page.goto(new URL(path+'?step='+step,origin).href,{waitUntil:'domcontentloaded'});assert.equal(response.status(),200);
+  for(const [step,number] of [['breakdown',2],['implementation',3],['execution',4]]){
+   const response=await page.goto(new URL(path+'/step/'+number,origin).href,{waitUntil:'domcontentloaded'});assert.equal(response.status(),200);
    const shared=page.getByRole('region',{name:'Shared local assessment',exact:true});await shared.waitFor();await page.getByRole('heading',{name:study.title,exact:true}).first().waitFor();
    assert.ok(await shared.getByText('Prepared with local Codex · Read-only assessment',{exact:true}).count());
    assert.equal(await shared.getByRole('navigation',{name:'Shared assessment steps'}).getByRole('link').count(),3);
@@ -44,6 +44,7 @@ try{
  for(const theme of ['Light Mode','Dark Mode']){
   await page.getByRole('button',{name:theme,exact:true}).click();
   await page.getByRole('navigation',{name:'Shared assessment steps'}).getByRole('link',{name:'Step 4 · Experiment Setup',exact:true}).click();
+  await page.waitForURL('**/step/4');
   await page.getByRole('heading',{name: 'Experiment Setup',exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:directory+'/shared-mobile-'+(theme==='Dark Mode'?'dark':'light')+'.png',fullPage:true});

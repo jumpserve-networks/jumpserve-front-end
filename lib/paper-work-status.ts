@@ -1,5 +1,5 @@
 import { RESEARCH_WORKFLOW_MODULE_PATH } from "./test-modules";
-import { researchAssessmentPath } from "./research-pathways";
+import { researchAssessmentStepPath } from "./research-pathways";
 
 export const PAPER_WORK_STATUS_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/paper-workflow`;
 export const PAPER_WORK_STATUS_VERSION = "paper-work-status-v1";
@@ -12,7 +12,7 @@ export const workKey = (unit: Pick<PaperWorkUnit, "id" | "step" | "index">) => `
 export const workGroup = (unit: Pick<PaperWorkUnit, "id" | "step">) => `${unit.id}:${unit.step}`;
 export const workPending = (stage: PaperWorkStage) => stage === "submitting" || stage === "processing";
 export const workNoticeKey = (activity: PaperWorkActivity) => `${workGroup(activity)}:${workPending(activity.stage) ? "working" : activity.stage}`;
-export const workPath = (activity: Pick<PaperWorkUnit, "id" | "step">) => `${researchAssessmentPath(activity.id)}?step=${activity.step === 3 ? "implementation" : "execution"}`;
+export const workPath = (activity: Pick<PaperWorkUnit, "id" | "step">) => researchAssessmentStepPath(activity.id, activity.step === 3 ? "implementation" : "execution");
 const id = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 export function validatePaperWorkListing(value: unknown): PaperWorkListing {
   const v = value as PaperWorkListing;

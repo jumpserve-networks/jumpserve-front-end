@@ -7,15 +7,15 @@ import { Button } from "@/app/components/ui/button";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/app/components/ui/table";
 import { LocalDateTime } from "@/app/components/user-preferences";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { IN_PROGRESS_ASSESSMENTS_API, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, type InProgressAssessment } from "@/lib/local-assessment-source";
+import { IN_PROGRESS_ASSESSMENTS_API, localAssessmentSourcePage, readUploadedPaperTitle, type InProgressAssessment } from "@/lib/local-assessment-source";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 
-function useInProgressPaperTitles(assessmentIds: string, userId: string) {
+export function useInProgressPaperTitles(assessmentIds: string, userId?: string) {
   const [titles, setTitles] = useState<Record<string, string | null>>({});
   const resolved = useRef(new Set<string>());
   useEffect(() => {
-    if (!assessmentIds) return;
+    if (!assessmentIds || !userId) return;
     const pending = assessmentIds.split(",").filter(id => !resolved.current.has(id));
     if (!pending.length) return;
     const controller = new AbortController();
@@ -26,21 +26,7 @@ function useInProgressPaperTitles(assessmentIds: string, userId: string) {
       async function worker() {
         while (!signal.aborted && next < pending.length) {
           const id = pending[next++];
-          let title: string | null = null;
-          if (token) {
-            try {
-              const query = new URLSearchParams({ action: "title", assessment_id: id });
-              const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
-                headers: { Authorization: `Bearer ${token}` },
-                cache: "no-store",
-                signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-              });
-              if (response.ok) {
-                const data = await response.json();
-                if (typeof data?.title === "string" && data.title.trim()) title = data.title;
-              }
-            } catch { /* Bibliography failures should leave the run visible. */ }
-          }
+          const title = token ? await readUploadedPaperTitle(id, token, signal).catch(() => null) : null;
           if (signal.aborted) return;
           resolved.current.add(id);
           setTitles(previous => ({ ...previous, [id]: title }));

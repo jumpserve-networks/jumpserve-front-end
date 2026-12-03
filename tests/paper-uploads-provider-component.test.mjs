@@ -21,8 +21,8 @@ class WorkManager{
 globalThis.__uploadWorkManagerClass=WorkManager;
 
 const replacements={
- 'next/link':"export default function Link({prefetch,...props}){return globalThis.__uploadReact.createElement('a',props);}",
- 'next/navigation':'export const useRouter=()=>globalThis.__uploadRouter;',
+ 'next/link':"export default function Link({prefetch,scroll,...props}){return globalThis.__uploadReact.createElement('a',props);}",
+ 'next/navigation':'export const useRouter=()=>globalThis.__uploadRouter;export const usePathname=()=>"/";export const useSearchParams=()=>new URLSearchParams();',
  '@/app/components/user-preferences':'export const useUserPreferences=()=>globalThis.__uploadPreferences;',
  '@/lib/paper-upload-manager':'export const PaperUploadManager=globalThis.__uploadManagerClass;',
  '@/lib/paper-work-manager':'export const PaperWorkManager=globalThis.__uploadWorkManagerClass;',
@@ -72,14 +72,15 @@ test('unavailable local storage still starts the owner-bound provider and anonym
  const original=Object.getOwnPropertyDescriptor(window,'localStorage');Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new Error('Browser storage disabled');}});t.after(()=>Object.defineProperty(window,'localStorage',original));globalThis.__uploadPreferences=null;show();assert.deepEqual(manager().calls.find(call=>call[0]==='start'),['start',undefined]);await manager().request('/public-projection');assert.equal(requests.at(-1)[2],undefined);
 });
 
-test('a confirmed hosted upload opens the shared status box and updates across navigation', async t => {
+test('a hosted upload opens Step 1 before queueing finishes and keeps the timeline after completion', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', {type:'application/pdf'});
  const OriginalFormData = globalThis.FormData;
  globalThis.FormData = class { get(name) { assert.equal(name, 'paper'); return file; } };
  t.after(() => { globalThis.FormData = OriginalFormData; });
  const destinations = [];
- globalThis.__uploadRouter = { replace: path => destinations.push(path), refresh() {} };
+ let refreshes = 0;
+ globalThis.__uploadRouter = { replace: path => destinations.push(path), refresh() { refreshes++; } };
  let assessmentId;
  let acceptStart;
  const startResponse = new Promise(resolve => { acceptStart = resolve; });
@@ -89,7 +90,8 @@ test('a confirmed hosted upload opens the shared status box and updates across n
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method === 'POST') {
-     const {action, assessment_id} = JSON.parse(options.body);
+     const {action, assessment_id, visibility} = JSON.parse(options.body);
+     assert.equal(visibility, action === 'start' ? 'private' : undefined);
      if (action === 'reserve') {
        assessmentId = assessment_id;
        return Response.json({status:'stored'});
@@ -99,9 +101,10 @@ test('a confirmed hosted upload opens the shared status box and updates across n
    }
    const url = new URL(path, window.location.origin);
    const action = url.searchParams.get('action');
-   assert.ok(action === 'status' || action === 'progress');
+   assert.ok(action === 'status' || action === 'progress' || action === 'title');
    assert.equal(url.searchParams.get('assessment_id'), assessmentId);
    assert.equal(options.cache, 'no-store');
+   if (action === 'title') return Response.json({title:'PDF title'});
    if (!currentStatus || (action === 'progress' && detailError)) return Response.json({}, {status:503});
    if (action === 'status') return Response.json({status:currentStatus});
    return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
@@ -128,18 +131,31 @@ test('a confirmed hosted upload opens the shared status box and updates across n
  };
  const page = content => React.createElement(PaperUploadsProvider, {}, content);
  const view = render(page(React.createElement(LocalAssessmentUpload, {ownerId, hosted:true})));
+ const publicOption = screen.getByRole('radio', {name:/^Public/});
+ const privateOption = screen.getByRole('radio', {name:/^Private/});
+ assert.equal(publicOption.checked, true);
+ fireEvent.click(privateOption);
+ assert.equal(privateOption.checked, true);
  const form = screen.getByRole('button',{name:'Upload and start assessment'}).closest('form');
  await act(async () => fireEvent.submit(form));
  await screen.findByText('Queuing assessment…');
  assert.equal(screen.queryByText('Assessment queued'), null);
+ const progressPath = '/research-verification/assessment/'+assessmentId+'/step/1';
+ assert.deepEqual(destinations, [progressPath]);
+ assert.equal(screen.getByRole('link', {name:'View progress'}).getAttribute('href'), progressPath);
+
+ view.rerender(page(React.createElement(UploadedAssessmentProgress, {assessmentId, ownerId, status:null, hosted:true})));
+ assert.ok(screen.getByRole('heading', {name:'Assessment progress'}));
+ assert.equal(screen.getByRole('navigation',{name:'Assessment steps'}).nextElementSibling,screen.getByRole('heading',{name:'sample.pdf'}).closest('header'));
+ assert.equal(screen.getByRole('button', {name:/Chat with AI is available after/}).disabled, true);
+ assert.equal(screen.queryByRole('button', {name:'Start assessment',exact:true}), null);
+ assert.ok(screen.getByRole('status').textContent.includes('Queuing assessment'));
  await act(async () => acceptStart(Response.json({status:'queued'},{status:202})));
  const notice = screen.getByRole('complementary',{name:'Paper notifications'});
  assert.ok(notice.classList.contains('fixed') && notice.classList.contains('bottom-4') && notice.classList.contains('right-4'));
  assert.ok(screen.getByRole('heading',{name:'Assessment queued'}));
- assert.ok(screen.getByText('sample.pdf'));
- assert.equal(destinations[0], '/research-verification/new-assessment?assessment='+assessmentId);
-
- view.rerender(page(React.createElement(UploadedAssessmentProgress, {assessmentId, ownerId, status:'queued'})));
+ assert.ok(screen.getByRole('heading', {name:'PDF title'}));
+ assert.equal(screen.getByRole('link', {name:'View progress'}).getAttribute('href'), progressPath);
  await act(async () => poll());
  assert.ok(screen.getByText('Status is temporarily unavailable. Retrying…'));
  currentStatus = 'running';
@@ -157,11 +173,33 @@ test('a confirmed hosted upload opens the shared status box and updates across n
  currentStatus = 'completed';
  await act(async () => poll());
  const result = '/research-verification/assessment/'+assessmentId;
- await waitFor(() => assert.equal(destinations.at(-1), result));
+ await waitFor(() => assert.equal(screen.getByRole('button',{name:'Step 5: Experiment Results'}).getAttribute('href'), result+'/step/5'));
+ assert.equal(refreshes, 1);
+ view.rerender(page(React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, status:'completed', hosted:true, paper:{title:'Saved paper',authors:['Test Author'],domain:'Networking'},pdfHref:result+'/paper',
+ })));
+ assert.ok(screen.getByRole('heading',{name:'Saved paper'}));
+ assert.ok(screen.getByText('Test Author'));
+ assert.equal(screen.getByRole('button',{name:'Chat with AI',exact:true}).getAttribute('aria-haspopup'),'dialog');
+ assert.equal(screen.getByRole('link',{name:'Download source PDF'}).getAttribute('href'), result+'/paper');
+ assert.equal(screen.queryByText(/^View results$/i), null);
+ assert.deepEqual(destinations, [progressPath]);
+ assert.ok(screen.getByRole('region',{name:'Assessment timeline'}));
  assert.equal(polls.size, 0);
  view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
  assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
- assert.equal(screen.getByRole('link',{name:'View assessment',exact:true}).getAttribute('href'), result);
+ assert.equal(screen.getByRole('link',{name:'View assessment',exact:true}).getAttribute('href'), result+'/step/2');
  await click('Dismiss assessment status for sample.pdf');
  assert.equal(screen.queryByRole('heading',{name:'Assessment complete'}), null);
+});
+
+test('a verified PDF can open the local Generator prompt when hosted status is unavailable', () => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, source:{sha256:'c'.repeat(64),byte_count:9276}, status:null, unavailable:true, hosted:false,
+ })));
+ assert.match(screen.getByLabelText('assessment prompt').textContent, new RegExp(assessmentId));
+ assert.equal(screen.getByRole('button',{name:'Start assessment',exact:true}).disabled, true);
+ assert.ok(screen.getByRole('link',{name:'Download source PDF'}));
 });

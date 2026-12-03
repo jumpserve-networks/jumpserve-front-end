@@ -21,7 +21,7 @@ refreshes every ten seconds. Saved `/experiment-queue` and module queue links wi
 links preserve their job identity and anchor, but no longer display or focus a queue; repeated unrelated query values
 are retained. Conflicting, repeated or malformed identities return 404 without
 reading assessment data. The standalone queue page and sidebar entry are retired;
-queue links without an assessment open `/research-verification/assessments?mine=1`.
+queue links without an assessment open `/research-verification/my-assessments`.
 Dedicated intake can return multiple preparation tasks for independent source
 chunks alongside the original root. These remain non-claim rows and do not
 increase scientific claim counts. Inventory coverage stays incomplete until

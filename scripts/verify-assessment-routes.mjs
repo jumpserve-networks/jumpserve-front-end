@@ -38,24 +38,35 @@ for (const old of ['assessments', 'studies']) {
   checks.push('Legacy report redirects to the same assessment without a publication gate: ' + old);
 }
 
-const publicPage = await read(canonical + query);
+const legacyStep = await read(canonical + query);
+assert.equal(legacyStep.status, 307);
+const numbered = new URL(legacyStep.headers.get('location'), origin);
+assert.equal(numbered.pathname, canonical + '/step/3');
+assert.equal(numbered.searchParams.has('step'), false);
+assert.equal(numbered.searchParams.get('job'), job);
+assert.deepEqual(numbered.searchParams.getAll('tag'), ['a&b', 'second']);
+const publicPage = await read(numbered.href);
 assert.equal(publicPage.status, 200);
 assert.equal(publicPage.headers.get('location'), null);
+assert.equal(publicPage.headers.get('referrer-policy'), 'no-referrer');
 const publicHtml = await publicPage.text();
 assert.match(publicHtml, /data-testid="assessment-detail"/);
 assert.doesNotMatch(publicHtml, /id="experiment-queue"|aria-label="Assessment status"|View assessment records/);
 assert.doesNotMatch(publicHtml, /Published assessment|Not published|Read published assessment|Publish reviewed snapshot/);
-checks.push('Canonical page stays public without the removed status, records and queue sections');
+checks.push('Legacy wizard links preserve their context at the numbered step');
 
-const uploadPath = '/research-verification/new-assessment?tag=first&tag=second';
-const upload = await read(uploadPath);
+const upload = await read('/research-verification/new-assessment?assessment=' + id);
 assert.equal(upload.status, 307);
-const uploadLogin = new URL(upload.headers.get('location'), origin);
+const progressPath = canonical + '/step/1';
+assert.equal(new URL(upload.headers.get('location'), origin).pathname, progressPath);
+const guardedProgress = await read(progressPath);
+assert.equal(guardedProgress.status, 307);
+const uploadLogin = new URL(guardedProgress.headers.get('location'), origin);
 assert.equal(uploadLogin.pathname, '/login');
-assert.equal(uploadLogin.searchParams.get('next'), uploadPath);
-checks.push('Paper upload remains at new-assessment with its sign-in return intact');
+assert.equal(uploadLogin.searchParams.get('next'), progressPath);
+checks.push('Saved upload links open Step 1 through its private sign-in guard');
 
-const followUp = canonical + '?gap=' + job + '&run=' + id + '&step=implementation&tag=first&tag=second';
+const followUp = canonical + '/step/3?gap=' + job + '&run=' + id + '&tag=first&tag=second';
 const guarded = await read(followUp);
 assert.equal(guarded.status, 307);
 const login = new URL(guarded.headers.get('location'), origin);
@@ -63,7 +74,7 @@ assert.equal(login.pathname, '/login');
 assert.equal(login.searchParams.get('next'), followUp);
 checks.push('Follow-up sign-in retains the complete canonical destination');
 
-for (const path of ['/research-verification/assessment/invalid', canonical + '?job=invalid', canonical + '?job=' + job + '&job=' + id, canonical + '?run=' + job]) {
+for (const path of ['/research-verification/assessment/invalid', canonical + '?job=invalid', canonical + '?job=' + job + '&job=' + id, canonical + '?run=' + job, canonical + '/step/0', canonical + '/step/6']) {
   assert.equal((await read(path)).status, 404);
 }
 checks.push('Invalid or ambiguous assessment and queue identities return 404');

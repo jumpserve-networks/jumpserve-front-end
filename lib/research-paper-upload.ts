@@ -1,5 +1,5 @@
 export const PAPER_UPLOAD_MAX_BYTES = 10_000_000;
-export const LOCAL_ASSESSMENT_PDF_MAX_BYTES = 25_000_000;
+export const LOCAL_ASSESSMENT_PDF_MAX_BYTES = 50_000_000;
 const PAPER_UPLOAD_VERSION = "research-paper-upload-v2";
 export const PAPER_REVIEW_VERSION = "research-paper-review-v1";
 export type PaperUploadTicket = { version: typeof PAPER_UPLOAD_VERSION; id: string; status: "pending"; bucket: "research-paper-uploads"; path: string; token: string; sha256: string; byte_count: number; maximum_bytes: number };

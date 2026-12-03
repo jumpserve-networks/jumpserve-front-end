@@ -12,3 +12,13 @@ export function parsePaperAssessmentStep(value: unknown): PaperAssessmentStep | 
   if (value === "queue") return "execution";
   return PAPER_ASSESSMENT_STEPS.find(step => step.id === value)?.id;
 }
+
+export function parsePaperAssessmentStepNumber(value: string): PaperAssessmentStep | undefined {
+  if (!/^[1-9]\d*$/.test(value)) return undefined;
+  return PAPER_ASSESSMENT_STEPS[Number(value) - 1]?.id;
+}
+
+export function paperAssessmentStepPath(path: string, step: PaperAssessmentStep) {
+  const number = PAPER_ASSESSMENT_STEPS.findIndex(item => item.id === step) + 1;
+  return `${path}/step/${number}`;
+}

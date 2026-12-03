@@ -1,11 +1,11 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { EXPERIMENT_SETUP_TITLE } from "@/lib/paper-assessment-wizard";
+import type { ReactNode } from "react";
+import { EXPERIMENT_SETUP_TITLE, type PaperAssessmentStep } from "@/lib/paper-assessment-wizard";
 import { paperDetailTree } from "@/lib/paper-detail-dependencies";
 import { PAPER_BREAKDOWN_SECTIONS } from "@/lib/research-paper-breakdown";
-import { researchAssessmentPath } from "@/lib/research-pathways";
+import { researchAssessmentStepPath } from "@/lib/research-pathways";
 import type { SharedLocalPaperAssessment, SharedTerminalBlock } from "@/lib/shared-local-paper-assessment";
 import { PaperClaimCriterion } from "./paper-evidence";
 import { PaperDetailOutline } from "./paper-detail-outline";
@@ -20,17 +20,18 @@ function SharedCommand({ block, label, study, index, initiallyOpen = false }: { 
     <pre tabIndex={0} aria-label={`Commands for ${label}`} className="max-h-96 overflow-auto bg-muted/40 p-3 font-mono text-xs whitespace-pre [overflow-wrap:normal]"><code>{block.redacted_preview}</code></pre>
   </details> : <CommandBlock block={block} label={label} study={study} index={index} layout={SHARED_TERMINAL_LAYOUT} initiallyOpen={initiallyOpen} />;
 }
-export function SharedLocalPaperAssessment({ value }: { value: SharedLocalPaperAssessment }) {
-  const params = useSearchParams(), requested = params.get("step"), current = steps.find(s => s.id === requested)?.id ?? "breakdown";
+export function SharedLocalPaperAssessment({ value, requested, header }: { value: SharedLocalPaperAssessment; requested: PaperAssessmentStep; header?: ReactNode }) {
+  const current = steps.find(s => s.id === requested)?.id ?? "breakdown";
   return <section aria-label="Shared local assessment" className="space-y-6">
+    <nav aria-label="Shared assessment steps" className="flex flex-wrap gap-3 border-b pb-4">
+      {steps.map(step => <Link key={step.id} href={researchAssessmentStepPath(value.study_id, step.id)} scroll={false} aria-current={current === step.id ? "step" : undefined} className="rounded-md border px-3 py-2 text-sm aria-[current=step]:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2">{step.label}</Link>)}
+    </nav>
+    {header}
     <div className="space-y-2 border-y py-4 text-sm">
       <p className="font-medium">Prepared with local Codex · Read-only assessment</p>
       <p>Paper breakdown, experiment plans and commands are available for review. No networking experiments were run, and these outputs have not passed the API workflow’s independent review or Linux sandbox checks.</p>
       <p className="text-muted-foreground">{value.projection.note}{value.projection.redacted ? ` ${value.projection.redacted} additional text redactions.` : ""}</p>
     </div>
-    <nav aria-label="Shared assessment steps" className="flex flex-wrap gap-3 border-b pb-4">
-      {steps.map(step => <Link key={step.id} href={`${researchAssessmentPath(value.study_id)}?step=${step.id}`} scroll={false} aria-current={current === step.id ? "step" : undefined} className="rounded-md border px-3 py-2 text-sm aria-[current=step]:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2">{step.label}</Link>)}
-    </nav>
     {current === "breakdown" ? <div className="space-y-6">
       <h2 className="text-lg font-semibold">Paper Breakdown</h2>
       {value.provenance ? <p className="text-sm">{value.provenance.statement}</p> : null}

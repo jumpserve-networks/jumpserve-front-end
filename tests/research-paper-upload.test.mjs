@@ -47,8 +47,8 @@ test('old service is rejected before reserving a PDF and an automatic start is n
  await assert.rejects(()=>prepareUploadedPaper(s.request,id,file(),async()=>{}),/Retry with this original request ID/);
 });
 
-test('saved assessments accept original larger PDFs within their own upload limit', async () => {
-  const raw = Buffer.alloc(20_788_907);
+test('saved assessments accept original PDFs up to 50 MB and reject the next byte', async () => {
+  const raw = Buffer.alloc(50_000_000);
   raw.write('%PDF-1.7');
   const pdf = new File([raw], 'large-paper.pdf', { type: 'application/pdf' });
   await assert.rejects(paperUploadMetadata(pdf), /larger than 10 MB/);
@@ -57,5 +57,5 @@ test('saved assessments accept original larger PDFs within their own upload limi
   assert.equal(metadata.sha256, createHash('sha256').update(raw).digest('hex'));
   const oversized = { name: 'oversized.pdf', size: LOCAL_ASSESSMENT_PDF_MAX_BYTES + 1,
     arrayBuffer: () => assert.fail('The oversized PDF should not be read.') };
-  await assert.rejects(paperUploadMetadata(oversized, LOCAL_ASSESSMENT_PDF_MAX_BYTES), /larger than 25 MB/);
+  await assert.rejects(paperUploadMetadata(oversized, LOCAL_ASSESSMENT_PDF_MAX_BYTES), /larger than 50 MB/);
 });

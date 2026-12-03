@@ -162,7 +162,7 @@ try{
   return {states:['empty','invalid response','unavailable','missing paper','invalid ID'],failed_counts_not_zero:true};
  });
  await check('legacy private-mode links redirect to shared details while writes and personal listings retain authentication',async()=>{
-  await page.goto(origin+'/research-verification/experiment-queue');await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,'/research-verification/assessments');assert.equal(new URL(page.url()).searchParams.get('mine'),'1');
+  await page.goto(origin+'/research-verification/experiment-queue');await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,'/research-verification/my-assessments');
   const gap='22222222-2222-4222-8222-222222222222',next=target+'?gap='+gap;
   await page.goto(origin+'/research-verification/experiment-queue?sourceAssessment='+study+'&gap='+gap);assert.equal(new URL(page.url()).pathname,'/login');assert.equal(new URL(page.url()).searchParams.get('next'),next);
   await page.goto(origin+'/experiment-queue?assessment='+study);await page.getByText(paperTitle,{exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,target);assert.equal(new URL(page.url()).searchParams.has('assessment'),false);
@@ -332,13 +332,13 @@ try{
   return {saved_query_redirects:2,repeated_tags_preserved:true,owner_action_return_preserved:true,ambiguous_selections_rejected:4,assessment_terminology:true};
  });
  await check('retired personal lists redirect to the My Assessments filter without a duplicate sidebar section',async()=>{
-  const canonical='/research-verification/assessments',query='?mine=0&tag=a%26b&tag=second';
+  const canonical='/research-verification/my-assessments',query='?tag=a%26b&tag=second';
   await page.setViewportSize({width:1365,height:900});await fixtureMode('normal');await page.goto(origin+'/research-verification/assessments');await page.getByRole('link',{name:'Synthetic published paper assessment',exact:true}).waitFor();
   assert.equal(await page.locator('aside').getByRole('link',{name:'My Assessments',exact:true}).count(),0);
-  for(const path of ['','/module','/modules'].flatMap(prefix=>['my-assessments','workspace','studies'].map(suffix=>prefix+'/research-verification/'+suffix))){
-   const r=await fetch(origin+path+query,{redirect:'manual'});assert.equal(r.status,308);const location=new URL(r.headers.get('location'),origin);assert.equal(location.pathname,canonical);assert.deepEqual(location.searchParams.getAll('mine'),['1']);assert.deepEqual(location.searchParams.getAll('tag'),['a&b','second']);
-   await page.goto(origin+path+query);await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,canonical);assert.equal(new URL(page.url()).searchParams.get('mine'),'1');assert.deepEqual(new URL(page.url()).searchParams.getAll('tag'),['a&b','second']);
-   const next=new URL(new URL(await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).getAttribute('href'),origin).searchParams.get('next'),origin);assert.equal(next.pathname,canonical);assert.equal(next.searchParams.get('mine'),'1');
+  for(const path of ['','/module','/modules'].flatMap(prefix=>['workspace','studies',...(prefix ? ['my-assessments'] : [])].map(suffix=>prefix+'/research-verification/'+suffix))){
+   const r=await fetch(origin+path+query,{redirect:'manual'});assert.equal(r.status,308);const location=new URL(r.headers.get('location'),origin);assert.equal(location.pathname,canonical);assert.equal(location.searchParams.has('mine'),false);assert.deepEqual(location.searchParams.getAll('tag'),['a&b','second']);
+   await page.goto(origin+path+query);await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,canonical);assert.deepEqual(new URL(page.url()).searchParams.getAll('tag'),['a&b','second']);
+   const next=new URL(new URL(await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).getAttribute('href'),origin).searchParams.get('next'),origin);assert.equal(next.pathname,canonical);assert.equal(next.searchParams.has('mine'),false);
   }
   const privateDetail='/research-verification/workspace/'+study+'?view=gaps';await page.goto(origin+privateDetail);assert.equal(new URL(page.url()).pathname,'/login');assert.equal(new URL(page.url()).searchParams.get('next'),privateDetail);
   await page.goto(origin+'/research-verification/assessments');const read=page.getByRole('link',{name:'Synthetic published paper assessment',exact:true});await read.waitFor();const publicDetail=await read.getAttribute('href');await read.click();await page.waitForURL(origin+publicDetail);await page.getByRole('heading',{name:'Synthetic published paper assessment',exact:true}).waitFor();assert.equal(await page.locator('aside a[aria-current="page"]').getAttribute('href'),'/research-verification/assessments');
@@ -367,10 +367,10 @@ try{
   await filter.getByRole('button',{name:'All Assessments',exact:true}).waitFor();
   assert.equal(await filter.getByRole('button',{name:'All Assessments',exact:true}).getAttribute('aria-current'),'page');
   const before=report.requests.filter(r=>r.path?.includes('mine=1')).length;
-  await filter.getByRole('button',{name:'My Assessments',exact:true}).click();await page.waitForURL(origin+'/research-verification/assessments?mine=1');
+  await filter.getByRole('button',{name:'My Assessments',exact:true}).click();await page.waitForURL(origin+'/research-verification/my-assessments');
   await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).waitFor();assert.equal(await page.locator('tr[data-paper-id]').count(),0);
   const signIn=new URL(await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).getAttribute('href'),origin);
-  assert.equal(signIn.searchParams.get('next'),'/research-verification/assessments?mine=1');
+  assert.equal(signIn.searchParams.get('next'),'/research-verification/my-assessments');
   assert.equal(report.requests.filter(r=>r.path?.includes('mine=1')).length,before);
   const denied=await fetch(fixtureOrigin+'/research/papers?mine=1');assert.equal(denied.status,401);
   await filter.getByRole('button',{name:'All Assessments',exact:true}).click();await page.getByRole('link',{name:paperTitle,exact:true}).waitFor();
@@ -387,16 +387,16 @@ try{
   for(const service of ['normal','catalog-legacy']){
   await fixtureMode(service);await selectAccount('a');await page.goto(origin+'/research-verification/assessments?before=invalid');
   await page.getByRole('navigation',{name:'Assessment filter',exact:true}).getByRole('button',{name:'My Assessments',exact:true}).click();
-  await page.waitForURL(origin+'/research-verification/assessments?mine=1');await page.getByRole('link',{name:'Older assessments',exact:true}).waitFor();
+  await page.waitForURL(origin+'/research-verification/my-assessments');await page.getByRole('link',{name:'Older assessments',exact:true}).waitFor();
   assert.equal(await page.locator('tr[data-paper-id]').count(),10);
   const first=await page.locator('tr[data-paper-id]').evaluateAll(items=>items.map(item=>item.dataset.paperId));
   await page.getByRole('link',{name:'Older assessments',exact:true}).click();await page.getByRole('link',{name:'Newest assessments',exact:true}).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get('mine'),'1');assert.equal(await page.locator('tr[data-paper-id]').count(),1);
+  assert.equal(new URL(page.url()).pathname,'/research-verification/my-assessments');assert.equal(await page.locator('tr[data-paper-id]').count(),1);
   const last=await page.locator('tr[data-paper-id]').getAttribute('data-paper-id');assert.ok(!first.includes(last));
   await page.reload();await page.getByRole('link',{name:'Newest assessments',exact:true}).waitFor();assert.equal(await page.locator('tr[data-paper-id]').getAttribute('data-paper-id'),last);
   await page.getByRole('navigation',{name:'Assessment filter',exact:true}).getByRole('button',{name:'All Assessments',exact:true}).click();await page.waitForURL(origin+'/research-verification/assessments');await page.getByRole('link',{name:'Older assessments',exact:true}).waitFor();
   assert.equal(await page.locator('tr[data-paper-id]').count(),10);
-  await page.goBack();await page.getByRole('link',{name:'Newest assessments',exact:true}).waitFor();assert.equal(new URL(page.url()).searchParams.get('mine'),'1');
+  await page.goBack();await page.getByRole('link',{name:'Newest assessments',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,'/research-verification/my-assessments');
   await page.getByRole('link',{name:'Newest assessments',exact:true}).click();await page.getByRole('link',{name:'Older assessments',exact:true}).waitFor();
   for(const width of [1365,390])for(const theme of ['Light Mode','Dark Mode']){
    await page.setViewportSize({width,height:900});await page.getByRole('button',{name:theme,exact:true}).click();await settledTheme(page,theme);
@@ -404,12 +404,12 @@ try{
    const filter=page.getByRole('navigation',{name:'Assessment filter',exact:true});assert.equal(await filter.getByRole('button',{name:'My Assessments',exact:true}).getAttribute('aria-current'),'page');
    await filter.screenshot({path:directory+`/assessment-filter-${service}-${width}-${theme.split(' ')[0].toLowerCase()}.png`});
   }
-  await page.goto(origin+'/research-verification/assessments?mine=1&view=table&name=casey');
+  await page.goto(origin+'/research-verification/my-assessments?view=table&name=casey');
   const personalTable=page.getByRole('table',{name:'Assessments',exact:true});await personalTable.getByText('Casey Researcher',{exact:true}).waitFor();assert.equal(await personalTable.locator('tbody tr').count(),1);assert.equal(await page.getByLabel('Filter by name',{exact:true}).inputValue(),'casey');
   await page.reload();await personalTable.getByText('Casey Researcher',{exact:true}).waitFor();
   const allLink=new URL(await page.getByRole('navigation',{name:'Assessment filter',exact:true}).getByRole('button',{name:'All Assessments',exact:true}).getAttribute('href'),origin);assert.equal(allLink.searchParams.get('view'),null);assert.equal(allLink.searchParams.get('name'),'casey');assert.equal(allLink.searchParams.has('before'),false);
   await selectAccount('b');await page.reload();await page.getByRole('heading',{name:'No assessments match this name',exact:true}).waitFor();assert.equal(await page.locator('tr[data-paper-id]').count(),0);
-  await page.goto(origin+'/research-verification/assessments?mine=1');await page.locator('tr[data-paper-id]').first().waitFor();
+  await page.goto(origin+'/research-verification/my-assessments');await page.locator('tr[data-paper-id]').first().waitFor();
   const second=await page.locator('tr[data-paper-id]').evaluateAll(items=>items.map(item=>item.dataset.paperId));assert.equal(second.length,2);assert.ok(second.every(id=>![...first,last].includes(id)));
   await selectAccount('empty');await page.reload();await page.getByRole('heading',{name:'You have no assessments yet',exact:true}).waitFor();assert.equal(await page.locator('tr[data-paper-id]').count(),0);
   await context.clearCookies();await page.reload();await page.getByRole('main').getByRole('link',{name:'Sign in',exact:true}).waitFor();assert.equal(await page.locator('tr[data-paper-id]').count(),0);

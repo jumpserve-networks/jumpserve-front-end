@@ -4,7 +4,7 @@ import { ASSESSMENT_PATH, LEGACY_EXACT_MODULE_ROUTES, LEGACY_MODULE_ROUTES } fro
 const nextConfig: NextConfig = {
   env: { JUMPSERVE_BUILD_REVISION: process.env.AWS_COMMIT_ID || process.env.JUMPSERVE_BUILD_REVISION || "local" },
   async headers() {
-    return ["/oauth/jumpserve/:path*", `${ASSESSMENT_PATH}/:assessmentId`].map(source => ({
+    return ["/oauth/jumpserve/:path*", `${ASSESSMENT_PATH}/:assessmentId`, `${ASSESSMENT_PATH}/:assessmentId/step/:stepNumber`].map(source => ({
       source,
       headers: [
         { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
