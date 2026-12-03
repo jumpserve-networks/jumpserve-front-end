@@ -4,28 +4,32 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Button } from "@/app/components/ui/button";
-import { PAPER_ASSESSMENT_STEPS, parsePaperAssessmentStep, type PaperAssessmentStep } from "@/lib/paper-assessment-wizard";
+import { PAPER_ASSESSMENT_STEPS, paperAssessmentStepPath, parsePaperAssessmentStep, parsePaperAssessmentStepNumber, type PaperAssessmentStep } from "@/lib/paper-assessment-wizard";
+import { researchAssessmentPath, researchAssessmentStepPath } from "@/lib/research-pathways";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
 
 export type PaperWizardNavigation = { requestedStep?: PaperAssessmentStep; navigate: (step: PaperAssessmentStep) => void };
-export function PaperWizardRoute({ children }: { children: (navigation: PaperWizardNavigation) => ReactNode }) {
+export function PaperWizardRoute({ assessmentId, children }: { assessmentId: string; children: (navigation: PaperWizardNavigation) => ReactNode }) {
   const pathname = usePathname(), params = useSearchParams(), router = useRouter();
   function navigate(step: PaperAssessmentStep) {
     const query = new URLSearchParams(params.toString());
-    query.set("step", step);
-    router.push(`${step === "upload" ? NEW_ASSESSMENT_PATH : pathname}?${query}`, { scroll: false });
+    query.delete("step");
+    const search = query.toString();
+    router.push(researchAssessmentStepPath(assessmentId, step) + (search ? `?${search}` : ""), { scroll: false });
   }
-  return children({ requestedStep: parsePaperAssessmentStep(params.get("step")), navigate });
+  const prefix = `${researchAssessmentPath(assessmentId)}/step/`;
+  const numberedStep = pathname.startsWith(prefix) ? parsePaperAssessmentStepNumber(pathname.slice(prefix.length)) : undefined;
+  return children({ requestedStep: numberedStep ?? parsePaperAssessmentStep(params.get("step")), navigate });
 }
 
-export function PaperAssessmentSteps({ current = "upload", assessment = false, implementation = false, execution = false, results = false, busy = false, onStep, hrefs }: {
-  current?: PaperAssessmentStep; assessment?: boolean; implementation?: boolean; execution?: boolean; results?: boolean; busy?: boolean; onStep?: (step: PaperAssessmentStep) => void; hrefs?: Partial<Record<PaperAssessmentStep, string>>;
+export function PaperAssessmentSteps({ current = "upload", assessment = false, implementation = false, execution = false, results = false, busy = false, onStep, path, suffix = "" }: {
+  current?: PaperAssessmentStep; assessment?: boolean; implementation?: boolean; execution?: boolean; results?: boolean; busy?: boolean; onStep?: (step: PaperAssessmentStep) => void; path?: string; suffix?: string;
 }) {
   const available = { upload: true, breakdown: assessment, implementation, execution, results };
   return <nav aria-label="Assessment steps" className="border-b pb-4">
     <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
       {PAPER_ASSESSMENT_STEPS.map((step, index) => {
-        const href = step.id === "upload" ? NEW_ASSESSMENT_PATH : available[step.id] ? hrefs?.[step.id] : undefined;
+        const href = !available[step.id] ? undefined : path ? paperAssessmentStepPath(path, step.id) + suffix : step.id === "upload" && !onStep ? NEW_ASSESSMENT_PATH : undefined;
         return <li key={step.id}>
           <Button nativeButton={!href} render={href ? <Link href={href} scroll={step.id === "upload" ? undefined : false} /> : undefined} variant={current === step.id ? "secondary" : "ghost"} className="h-auto w-full justify-start gap-3 whitespace-normal px-3 py-3 text-left" aria-current={current === step.id ? "step" : undefined}
             disabled={busy || !available[step.id]} onClick={href ? undefined : () => onStep?.(step.id)}>

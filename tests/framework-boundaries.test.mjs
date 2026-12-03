@@ -41,7 +41,7 @@ test('redirect configuration puts personal catalogue aliases before broad namesp
   for (const prefix of ['/research-verification', '/module/research-verification', '/modules/research-verification']) {
     const exact = redirects.findIndex(value => value.source === prefix + '/workspace'); const broad = redirects.findIndex(value => value.source === prefix + '/:path*');
     assert.ok(exact >= 0); if (broad >= 0) assert.ok(exact < broad);
-    assert.equal(redirects[exact].destination, '/research-verification/assessments?mine=1');
+    assert.equal(redirects[exact].destination, '/research-verification/my-assessments');
   }
   assert.ok(redirects.some(value => value.source === '/experiment-queue/:path*' && value.destination === '/research-verification/experiment-queue/:path*'));
   assert.ok(redirects.some(value => value.source === '/platform-updates/:path*' && value.destination === '/research-verification/platform-updates/:path*'));

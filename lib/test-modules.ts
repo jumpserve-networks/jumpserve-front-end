@@ -14,8 +14,9 @@ export const TRAINING_BATCH_STATUS_API_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/
 export const TRAINING_BATCHES_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/training-batches`;
 export const TRAINING_BATCH_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/training-batch`;
 export const ASSESSMENT_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/assessment`;
+export const ASSESSMENT_CHAT_API_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/assessment-chat`;
 export const PRIVATE_ASSESSMENTS_API_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/private-assessments`;
-export const MY_ASSESSMENTS_PATH = `${ASSESSMENTS_PATH}?mine=1`;
+export const MY_ASSESSMENTS_PATH = `${RESEARCH_WORKFLOW_MODULE_PATH}/my-assessments`;
 export const RESEARCH_IDEAS_MODULE_PATH = "/research-ideas";
 
 // Keep saved links and old bookmarks usable after moving module pages.
@@ -23,11 +24,12 @@ const MODULE_PATHS = [EMULATED_MODULE_PATH, REAL_WORLD_MODULE_PATH, DELAY_STUDY_
   LEO_STUDY_MODULE_PATH, HTTP2_STUDY_MODULE_PATH, IPV6_STUDY_MODULE_PATH,
   RELIABLE_STUDY_MODULE_PATH, RESEARCH_WORKFLOW_MODULE_PATH, RESEARCH_IDEAS_MODULE_PATH];
 
-// One catalogue serves both scopes. Saved owner-list URLs select the personal
-// filter; exact matches keep private workspace details on their existing routes.
+// Saved owner-list links open My Assessments. Exact matches keep workspace
+// details on their existing routes.
 export const LEGACY_EXACT_MODULE_ROUTES = [RESEARCH_WORKFLOW_MODULE_PATH, `/module${RESEARCH_WORKFLOW_MODULE_PATH}`, `/modules${RESEARCH_WORKFLOW_MODULE_PATH}`]
   .flatMap(prefix => [
-    ...["my-assessments", "workspace", "studies"].map(path => ({ source: `${prefix}/${path}`, destination: MY_ASSESSMENTS_PATH })),
+    ...["workspace", "studies", ...(prefix === RESEARCH_WORKFLOW_MODULE_PATH ? [] : ["my-assessments"])]
+      .map(path => ({ source: `${prefix}/${path}`, destination: MY_ASSESSMENTS_PATH })),
     ...["new-assessment", "new-study", "assessments", "studies", "share"].map(path => ({ source: `${prefix}/${path}/:assessmentId`, destination: `${ASSESSMENT_PATH}/:assessmentId` })),
     { source: `${prefix}/share/:assessmentId/paper`, destination: `${ASSESSMENT_PATH}/:assessmentId/paper` },
   ]);
@@ -117,7 +119,7 @@ export const RESEARCH_VERIFICATION_MODULE = {
   status: "available", href: RESEARCH_WORKFLOW_MODULE_PATH,
   sections: [
     { href: NEW_ASSESSMENT_PATH, label: "Assess a Paper", description: "Assess a paper locally in Claude Code or Codex and share selected results on JumpServe.", paths: [NEW_ASSESSMENT_PATH, ASSESSMENT_PATH] },
-    { href: ASSESSMENTS_PATH, label: "Assessments", description: "Browse submitted paper assessments, recorded progress and evidence.", paths: [ASSESSMENTS_PATH, `${RESEARCH_WORKFLOW_MODULE_PATH}/workspace`, `${RESEARCH_WORKFLOW_MODULE_PATH}/experiment-design`, `${RESEARCH_WORKFLOW_MODULE_PATH}/design-claim`] },
+    { href: ASSESSMENTS_PATH, label: "Assessments", description: "Browse submitted paper assessments, recorded progress and evidence.", paths: [ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH, `${RESEARCH_WORKFLOW_MODULE_PATH}/workspace`, `${RESEARCH_WORKFLOW_MODULE_PATH}/experiment-design`, `${RESEARCH_WORKFLOW_MODULE_PATH}/design-claim`] },
     { href: TRAINING_BATCHES_PATH, label: "Training Batches", description: "Start and monitor synthetic paper assessments.", paths: [TRAINING_BATCHES_PATH], descendantPaths: [TRAINING_BATCH_PATH] },
     { href: PLATFORM_UPDATES_PATH, label: "Platform Updates", description: "Browse published revisions of the Generator, Verifier, and Coach instructions.", paths: [PLATFORM_UPDATES_PATH] },
     { href: `${RESEARCH_WORKFLOW_MODULE_PATH}/methods`, label: "Verification Methods", description: "Choose appropriate checks and understand validation criteria.", paths: [`${RESEARCH_WORKFLOW_MODULE_PATH}/methods`] },

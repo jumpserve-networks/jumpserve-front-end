@@ -1,48 +1,20 @@
 import { notFound, redirect } from "next/navigation";
-import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
-import { AssessmentDetail } from "@/app/components/research-workflow/assessment-detail";
-import { PaperReviewPanel } from "@/app/components/research-workflow/paper-review";
-import { PaperAssessment } from "@/app/components/research-workflow/paper-assessment";
+import { parsePaperAssessmentStep } from "@/lib/paper-assessment-wizard";
 import { isResearchId } from "@/lib/research-experiment-queue";
-import { researchAssessmentPath, researchSearchSuffix } from "@/lib/research-pathways";
-import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-server";
-import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/shared-local-paper-assessment";
-import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
-import { readCompletedSkillAssessment, readSharedSkillAssessment } from "@/lib/jumpserve-mcp-store";
+import { researchAssessmentStepPath, researchSearchSuffix } from "@/lib/research-pathways";
 
-export const dynamic = "force-dynamic";
-export const metadata = { title: "Assessment" };
-
-export default async function AssessmentPage({ params, searchParams }: { params: Promise<{ assessmentId: string }>; searchParams?: Promise<Record<string, string | string[] | undefined>> }) {
-  const { assessmentId } = await params;
+export default async function AssessmentPage({ params, searchParams }: {
+  params: Promise<{ assessmentId: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const [{ assessmentId }, input] = await Promise.all([params, searchParams]);
   if (!isResearchId(assessmentId)) notFound();
-  const path = researchAssessmentPath(assessmentId);
-  const query = (await searchParams) ?? {};
-  const { job, gap, run, step } = query;
+  const { job, gap, run, step } = input ?? {};
   if ([job, gap, run].some(value => value !== undefined && !isResearchId(value)) || (run && !gap)) notFound();
-  if (step === "verifier" || step === "verifier-results") {
-    redirect(path + researchSearchSuffix({ ...query, step: "results", verifier_before: undefined }));
-  }
-  if (gap) await requireGoogleUser(path + researchSearchSuffix(query));
-  const [sharedSkill, user] = await Promise.all([
-    gap ? null : readSharedSkillAssessment(assessmentId).catch(() => null),
-    gap ? null : getGoogleUser().catch(() => null),
-  ]);
-  const privateSkill = !sharedSkill && user ? await readCompletedSkillAssessment(user.id, assessmentId).catch(() => null) : null;
-  const bundle = sharedSkill ?? privateSkill?.bundle;
-  if (bundle) {
-    return <main className={sharedSkill ? "mx-auto max-w-6xl px-4 py-6" : "mx-auto max-w-5xl px-4 py-8"} data-testid="assessment-detail">
-      {privateSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
-      <SkillAssessment bundle={bundle} path={path} query={query} pdfReady={privateSkill?.pdfReady} />
-    </main>;
-  }
-  const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);
-  if (local.status === "available" && user?.id !== local.owner) return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessment-detail">
-    <AssessmentDetail assessmentId={assessmentId} embedded />
-    <SharedLocalPaperAssessment value={local.value} />
-  </main>;
-  return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessment-detail">
-    {local.status === "unavailable" ? <p role="alert" className="text-sm text-destructive">Shared local assessment details are temporarily unavailable.</p> : null}
-    <PaperAssessment key={assessmentId} assessmentId={assessmentId} allowResume wizard embedded ownerOnly header={<AssessmentDetail assessmentId={assessmentId} gapId={gap as string | undefined} launchId={run as string | undefined} embedded />}><PaperReviewPanel assessmentId={assessmentId} /></PaperAssessment>
-  </main>;
+  const retiredVerifierStep = step === "verifier" || step === "verifier-results";
+  const current = retiredVerifierStep ? "results" : parsePaperAssessmentStep(step) ?? "breakdown";
+  const query = { ...input };
+  delete query.step;
+  if (retiredVerifierStep) delete query.verifier_before;
+  redirect(researchAssessmentStepPath(assessmentId, current) + researchSearchSuffix(query));
 }

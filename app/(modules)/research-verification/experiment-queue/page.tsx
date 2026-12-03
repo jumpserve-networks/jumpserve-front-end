@@ -1,7 +1,7 @@
 import { notFound, permanentRedirect } from "next/navigation";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { assessmentQueueQuery, researchAssessmentPath, researchSearchSuffix } from "@/lib/research-pathways";
-import { ASSESSMENTS_PATH } from "@/lib/test-modules";
+import { MY_ASSESSMENTS_PATH } from "@/lib/test-modules";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +14,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const id = assessment ?? sourceAssessment;
   if (!id) {
     if (query.job) notFound();
-    permanentRedirect(`${ASSESSMENTS_PATH}${researchSearchSuffix({ ...remaining, mine: "1" })}`);
+    permanentRedirect(MY_ASSESSMENTS_PATH + researchSearchSuffix({ ...remaining, mine: undefined }));
   }
   permanentRedirect(`${researchAssessmentPath(id as string)}${researchSearchSuffix(remaining)}#${query.job ? `job-${query.job}` : "experiment-queue"}`);
 }

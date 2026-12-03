@@ -64,7 +64,7 @@ Experiment Steps, and Experiment Setup. Upload remains batch-capable. Each
 screen places the wizard navigation before its heading and paper metadata.
 Public readers retain the paper metadata without private wizard controls. Each
 retained paper links to its own Paper Breakdown screen at
-`/research-verification/assessment/<id>?step=breakdown`. The upload route
+`/research-verification/assessment/<id>/step/2`. The upload route
 cannot open later stages without a selected assessment. A preparing paper stays
 on step two. Confirmation advances to step three; a verified ready plan enables
 step four, which generates shared setup and numbered run commands. Back

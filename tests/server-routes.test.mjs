@@ -16,14 +16,16 @@ const replacements = {
   '@/lib/supabase/server': 'export async function createClient(){return globalThis.__routeState.client;}',
   '@/lib/auth': "export async function getGoogleUser(){return globalThis.__routeState.user;}export async function requireGoogleUser(path){globalThis.__routeState.authPaths.push(path);if(globalThis.__routeState.authError)throw globalThis.__routeState.authError;return globalThis.__routeState.user;}",
   '@/lib/local-paper-assessment-server': "export async function loadSharedLocalPaperAssessment(id){globalThis.__routeState.localReads=(globalThis.__routeState.localReads??0)+1;return globalThis.__routeState.localAssessment??{status:'absent'};}",
+  '@/lib/assessment-chat-server': "export async function readAssessmentForChat(viewer,id){globalThis.__routeState.chatRead={viewer,id};return globalThis.__routeState.skillAssessment??null;}",
   '@/lib/jumpserve-mcp-store': `
     export async function readSharedSkillAssessment(){return globalThis.__routeState.skillAssessment??null;}
-    export async function readCompletedSkillAssessment(viewerId,id){
+    export async function readCompletedSkillAssessment(viewerId,id,ownerOnly){
       const state=globalThis.__routeState;
       state.previewReads??=[];state.previewReads.push({viewerId,id});
       if (!state.preview || state.preview.studyId || state.preview.completed === false) return null;
       const owner=viewerId===state.previewOwner;
-      return {bundle:state.preview.bundle,pdfReady:owner&&state.preview.pdfReady};
+      if ((ownerOnly || state.preview.visibility === 'private') && !owner) return null;
+      return {bundle:state.preview.bundle,owner,pdfReady:owner&&state.preview.pdfReady};
     }
     export async function readLocalAssessmentSource(owner,assessmentId){globalThis.__routeState.sourceReads??=[];globalThis.__routeState.sourceReads.push({owner,assessmentId});return globalThis.__routeState.source??null;}
     export function uploadedAssessmentCoordinator(){return globalThis.__routeState.coordinator??null;}
@@ -61,7 +63,7 @@ const replacements = {
   '@/app/components/research-workflow/assessment-detail': boundary('AssessmentDetail'),
   '@/app/components/research-workflow/paper-assessment': "export function PaperAssessment(props){globalThis.__routeState.captures.push({name:'PaperAssessment',props});return globalThis.__routeReact.createElement(globalThis.__routeReact.Fragment,null,props.header,props.children);}",
   '@/app/components/research-workflow/paper-assessment-steps': boundary('PaperAssessmentSteps'),
-  '@/app/components/research-workflow/local-assessment-upload': boundary('LocalAssessmentUpload')+boundary('UploadedAssessmentProgress'),
+  '@/app/components/research-workflow/local-assessment-upload': boundary('AssessmentStartUnavailable')+boundary('LocalAssessmentUpload')+boundary('UploadedAssessmentProgress'),
   '@/app/components/research-workflow/paper-review': boundary('PaperReviewPanel'),
   '@/app/components/research-workflow/claim-designer': boundary('ClaimDesigner'),
   '@/app/components/research-workflow/design-claim': boundary('DesignClaim'),
@@ -69,13 +71,16 @@ const replacements = {
   '@/app/components/research-ideas/idea-workspace': ['IdeaIntake', 'IdeaWorkspace'].map(boundary).join('\n'),
   '@/app/components/research-workflow/assessment-results': boundary('AssessmentResult')+boundary('AssessmentResults'),
   '@/app/components/research-workflow/study-panel': 'export function studyView(value){globalThis.__routeState.views.push(value);return globalThis.__routeState.selectedView;}',
-  '@/app/components/user-preferences': "export function LocalDateTime({value,fallback}){return globalThis.__routeReact.createElement('time',{dateTime:value},value??fallback);}",
+  '@/app/components/user-preferences': "export function LocalDateTime({value,fallback}){return globalThis.__routeReact.createElement('time',{dateTime:value},value??fallback);}export function useUserPreferences(){return null;}",
 };
 const hook = registerHooks({resolve(specifier, context, next) {return Object.hasOwn(replacements, specifier) ? {shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(replacements[specifier])} : next(specifier, context);}});
 const paths = {
   home: 'app/page.tsx', module: 'app/(modules)/[moduleId]/page.tsx', login: 'app/login/page.tsx', profile: 'app/profile/page.tsx',
   lookup: 'app/(modules)/congestion-control-emulated/test-lookup/page.tsx', benchmark: 'app/(modules)/congestion-control-emulated/benchmarks/page.tsx', benchmarkRun: 'app/(modules)/congestion-control-emulated/benchmarks/[jobId]/page.tsx',
   assessments: 'app/(modules)/research-verification/assessments/page.tsx', review: 'app/(modules)/research-verification/assessment/[assessmentId]/page.tsx', newPaper: 'app/(modules)/research-verification/new-assessment/page.tsx',
+  reviewStep: 'app/(modules)/research-verification/assessment/[assessmentId]/step/[stepNumber]/page.tsx',
+  assessmentChat: 'app/(modules)/research-verification/assessment/[assessmentId]/chat/page.tsx',
+  myAssessments: 'app/(modules)/research-verification/my-assessments/page.tsx',
   trainingBatches: 'app/(modules)/research-verification/training-batches/page.tsx', trainingBatch: 'app/(modules)/research-verification/training-batch/[id]/page.tsx',
   design: 'app/(modules)/research-verification/experiment-design/[studyId]/page.tsx', designClaim: 'app/(modules)/research-verification/design-claim/[studyId]/[claimId]/page.tsx', workspace: 'app/(modules)/research-verification/workspace/[studyId]/page.tsx', ideaEvidence: 'app/(modules)/research-ideas/workspace/[studyId]/page.tsx',
   newIdea: 'app/(modules)/research-ideas/new-idea/page.tsx', ideas: 'app/(modules)/research-ideas/workspace/page.tsx', idea: 'app/(modules)/research-ideas/ideas/[studyId]/page.tsx', publishedPaper: 'app/(modules)/research-verification/assessments/[assessmentId]/page.tsx', publishedIdea: 'app/(modules)/research-ideas/studies/[studyId]/page.tsx',
@@ -96,6 +101,8 @@ hook.deregister();
 const ID = '3705a384-081d-4d8c-b75d-7e576c149151';
 const OTHER = '8f43d6a0-c5ed-4468-bc43-022cc775c093';
 const BASE = '/research-verification';
+const assessmentPath = `${BASE}/assessment/${ID}`;
+const stepPath = number => `${assessmentPath}/step/${number}`;
 let state, environment;
 beforeEach(() => {
   environment = {...process.env}; process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL = 'https://catalog.example.test';
@@ -108,6 +115,7 @@ beforeEach(() => {
 });
 afterEach(() => {mock.restoreAll(); for (const key of Object.keys(process.env)) if (!(key in environment)) delete process.env[key]; Object.assign(process.env, environment);});
 const props = (params = {}, query = {}) => ({params: Promise.resolve(params), searchParams: Promise.resolve(query)});
+const stepProps = (stepNumber = 2, query = {}, assessmentId = ID) => props({assessmentId, stepNumber: String(stepNumber)}, query);
 const documentOf = element => new JSDOM(renderToStaticMarkup(element)).window.document;
 const renderPage = async (name, options = props()) => documentOf(await pages[name].default(options));
 const capture = name => state.captures.findLast(value => value.name === name)?.props;
@@ -116,43 +124,46 @@ const assertNotFound = action => assert.rejects(action, {code: 'NEXT_NOT_FOUND'}
 
 test('local assessments expose only the public projection to visitors and keep owner editing separate',async()=>{
  const value={study_id:ID,public:'Shared output'};state.localAssessment={status:'available',owner:'synthetic-google-owner',value};
- await renderPage('review',props({assessmentId:ID}));assert.deepEqual(capture('SharedLocalPaperAssessment'),{value});assert.equal(capture('PaperAssessment'),undefined);
- state.captures=[];state.user={id:OTHER};await renderPage('review',props({assessmentId:ID}));assert.deepEqual(capture('SharedLocalPaperAssessment'),{value});
- state.captures=[];state.user=google();await renderPage('review',props({assessmentId:ID}));assert.ok(capture('PaperAssessment'));assert.equal(capture('SharedLocalPaperAssessment'),undefined);
- state.captures=[];state.localAssessment={status:'unavailable'};const document=await renderPage('review',props({assessmentId:ID}));assert.match(document.body.textContent,/temporarily unavailable/);assert.ok(capture('AssessmentDetail'));
+ await renderPage('reviewStep',stepProps());
+ const { header, ...shared } = capture('SharedLocalPaperAssessment');
+ assert.deepEqual(shared, {value,requested:'breakdown'});
+ assert.deepEqual(header.props, {assessmentId:ID,embedded:true});
+ assert.equal(capture('PaperAssessment'),undefined);
+ state.captures=[];state.user={id:OTHER};await renderPage('reviewStep',stepProps());assert.deepEqual(capture('SharedLocalPaperAssessment').value,value);
+ state.captures=[];state.user=google();await renderPage('reviewStep',stepProps());assert.ok(capture('PaperAssessment'));assert.equal(capture('SharedLocalPaperAssessment'),undefined);
+ state.captures=[];state.localAssessment={status:'unavailable'};const document=await renderPage('reviewStep',stepProps());assert.match(document.body.textContent,/temporarily unavailable/);assert.ok(capture('AssessmentDetail'));
 });
 
 test('shared skill assessments use the canonical page and its approved projection', async () => {
   state.skillAssessment = { summary: 'Approved evidence' };
-  const query = { step: 'execution' };
-  await renderPage('review', props({ assessmentId: ID }, query));
-  assert.deepEqual(capture('SkillAssessment'), { bundle: state.skillAssessment, path: `/research-verification/assessment/${ID}`, query, pdfReady: undefined });
+  const query = { tag: ['one','two'] };
+  await renderPage('reviewStep', stepProps(4, query));
+  assert.deepEqual(capture('SkillAssessment'), { bundle: state.skillAssessment, assessmentId: ID, current: 'execution', query, pdfReady: undefined, chatInitiallyOpen: false });
   assert.equal(capture('PaperAssessment'), undefined);
 });
 
 test('signed-in viewers can read completed assessments and only the owner gets the PDF link', async () => {
   const owner = google();
   const bundle = { paper: { pdf_copy: true } };
-  const query = { step: 'results' };
-  const options = props({ assessmentId: ID }, query);
-  const path = `${BASE}/assessment/${ID}`;
+  const query = {};
+  const options = stepProps(5, query);
   state.previewOwner = owner.id;
   state.preview = { bundle, studyId: null, pdfReady: true };
 
-  await renderPage('review', options);
+  await renderPage('reviewStep', options);
   assert.equal(state.previewReads, undefined);
   assert.equal(capture('SkillAssessment'), undefined);
 
   state.user = { ...owner, id: OTHER };
-  const viewerDocument = await renderPage('review', options);
+  const viewerDocument = await renderPage('reviewStep', options);
   assert.deepEqual(state.previewReads, [{ viewerId: OTHER, id: ID }]);
-  assert.deepEqual(capture('SkillAssessment'), { bundle, path, query, pdfReady: false });
+  assert.deepEqual(capture('SkillAssessment'), { bundle, assessmentId: ID, current: 'results', query, pdfReady: false, chatInitiallyOpen: false });
   assert.equal(viewerDocument.querySelector('meta[name="robots"]')?.content, 'noindex, nofollow');
 
   state.user = owner;
-  const document = await renderPage('review', options);
+  const document = await renderPage('reviewStep', options);
   assert.deepEqual(state.previewReads.at(-1), { viewerId: owner.id, id: ID });
-  assert.deepEqual(capture('SkillAssessment'), { bundle, path, query, pdfReady: true });
+  assert.deepEqual(capture('SkillAssessment'), { bundle, assessmentId: ID, current: 'results', query, pdfReady: true, chatInitiallyOpen: false });
   assert.equal(document.querySelector('meta[name="robots"]')?.content, 'noindex, nofollow');
   assert.doesNotMatch(document.body.textContent, /Private|Public sharing includes|Share publicly/i);
   assert.equal(document.querySelector('main form'), null);
@@ -161,16 +172,64 @@ test('signed-in viewers can read completed assessments and only the owner gets t
   for (const preview of [{ ...state.preview, studyId: ID }, { ...state.preview, completed: false }]) {
     state.captures = [];
     state.preview = preview;
-    await renderPage('review', options);
+    await renderPage('reviewStep', options);
     assert.equal(capture('SkillAssessment'), undefined);
   }
+});
+
+test('public results are available anonymously and keep the uploaded PDF owner-only', async () => {
+  const owner = google();
+  state.skillAssessment = { paper: { title: 'Published results' } };
+  state.previewOwner = owner.id;
+  state.preview = { bundle: { paper: { title: 'Published results', pdf_copy: true } }, visibility: 'public', pdfReady: true };
+  const options = stepProps();
+  for (const user of [null, { ...owner, id: OTHER }]) {
+    state.user = user;
+    const document = await renderPage('reviewStep', options);
+    assert.deepEqual(capture('SkillAssessment').bundle, state.skillAssessment);
+    assert.equal(document.querySelector('meta[name="robots"]'), null);
+  }
+  state.user = owner;
+  const document = await renderPage('reviewStep', options);
+  assert.deepEqual(capture('SkillAssessment').bundle, state.preview.bundle);
+  assert.equal(capture('SkillAssessment').pdfReady, true);
+  assert.equal(document.querySelector('meta[name="robots"]'), null);
+
+  state.skillAssessment = null;
+  state.preview.visibility = 'private';
+  state.user = { ...owner, id: OTHER };
+  state.captures = [];
+  await renderPage('reviewStep', options);
+  assert.equal(capture('SkillAssessment'), undefined);
+});
+
+test('legacy assessment chat links preserve sign-in and open the drawer on the numbered step', async () => {
+  const options = props({ assessmentId: ID }, { step: 'execution' });
+  const assessmentPath = `${BASE}/assessment/${ID}`;
+  state.authError = new Error('sign-in required');
+  await assert.rejects(() => pages.assessmentChat.default(options), /sign-in required/);
+  assert.deepEqual(state.authPaths, [`${assessmentPath}/chat?step=execution`]);
+  assert.equal(state.chatRead, undefined);
+  state.authError = null;
+  state.user = google();
+  await assertNotFound(() => pages.assessmentChat.default(props({ assessmentId: ID }, { step: 'queue' })));
+  await assertNotFound(() => pages.assessmentChat.default(options));
+  state.skillAssessment = { paper: { title: 'Recorded paper' } };
+  await assert.rejects(pages.assessmentChat.default(options), {code:'NEXT_REDIRECT',url:stepPath(4)+'?chat=1'});
+  assert.deepEqual(state.chatRead, {viewer:state.user.id,id:ID});
+  await assert.rejects(pages.assessmentChat.default(props({assessmentId:ID},{step:'upload'})), {
+    code:'NEXT_REDIRECT',url:stepPath(1)+'?chat=1',
+  });
+  await renderPage('reviewStep',stepProps(4,{chat:'1',tag:'fixture'}));
+  assert.equal(capture('SkillAssessment').chatInitiallyOpen,true);
+  assert.deepEqual(capture('SkillAssessment').query,{tag:'fixture'});
 });
 
 test('retired Verifier step links open Experiment Results and drop the Verifier cursor', async () => {
   for (const step of ['verifier', 'verifier-results']) {
     const query = { step, verifier_before: 'previous-review', tag: ['one', 'two'] };
     await assert.rejects(() => renderPage('review', props({ assessmentId: ID }, query)), {
-      code: 'NEXT_REDIRECT', url: `${BASE}/assessment/${ID}?step=results&tag=one&tag=two`,
+      code: 'NEXT_REDIRECT', url: `${stepPath(5)}?tag=one&tag=two`,
     });
   }
   assert.equal(state.previewReads, undefined);
@@ -339,11 +398,17 @@ test('assessment list passes safe filters and selects the in-progress tab', asyn
   for (const [query, expected] of [
     [{}, {before: undefined, mine: false, inProgress: false, name: '', view: 'table'}],
     [{before: ['first', 'second'], mine: ['1'], name: ['unexpected'], status: ['in-progress'], view: ['card']}, {before: 'invalid', mine: false, inProgress: false, name: '', view: 'table'}],
-    [{before: 'recorded-cursor', mine: '1', name: '  Example Ω  ', view: 'card'}, {before: 'recorded-cursor', mine: true, inProgress: false, name: 'Example Ω', view: 'card'}],
-    [{status: 'in-progress', before: 'old', mine: '1'}, {before: undefined, mine: false, inProgress: true, name: '', view: 'table'}],
+    [{status: 'in-progress', before: 'old'}, {before: undefined, mine: false, inProgress: true, name: '', view: 'table'}],
   ]) {
     await renderPage('assessments', props({}, query)); assert.deepEqual(capture('Assessments'), expected);
   }
+  await renderPage('myAssessments', props({}, {before:'recorded-cursor',name:'  Example Ω  ',view:'card'}));
+  assert.deepEqual(capture('Assessments'), {before:'recorded-cursor',mine:true,inProgress:false,name:'Example Ω',view:'card'});
+  for (const [route, query, url] of [
+    ['assessments',{mine:'1',view:'card',before:'recorded-cursor',tag:['a&b','second']},BASE+'/my-assessments?view=card&before=recorded-cursor&tag=a%26b&tag=second'],
+    ['assessments',{mine:'1',status:'in-progress'},BASE+'/assessments?status=in-progress'],
+    ['myAssessments',{mine:'0',name:'A & B'},BASE+'/my-assessments?name=A+%26+B'],
+  ]) await assert.rejects(pages[route].default(props({},query)), {code:'NEXT_REDIRECT',url});
   assert.deepEqual(state.authPaths, []);
 });
 
@@ -396,7 +461,7 @@ test('training batch history and progress are shared while launch belongs to the
   await renderPage('trainingBatches');
   assert.deepEqual(capture('StartSyntheticBatch'), { title: 'Training Batches', disabled: true });
   state.captures.length = 0;
-  await renderPage('assessments', props({}, { mine: '1' }));
+  await renderPage('myAssessments');
   assert.equal(capture('StartSyntheticBatch'), undefined);
   await assertNotFound(() => pages.trainingBatch.default(props({ id: 'invalid' })));
 
@@ -407,73 +472,106 @@ test('training batch history and progress are shared while launch belongs to the
 });
 
 test('canonical assessment validates saved queue identities while showing the owner wizard', async () => {
-  await renderPage('review', props({assessmentId: ID}, {job: OTHER}));
+  await renderPage('reviewStep', stepProps(2, {job: OTHER}));
   assert.deepEqual(capture('AssessmentDetail'), {assessmentId: ID, gapId: undefined, launchId: undefined, embedded: true}); assert.deepEqual(state.authPaths, []);
   const assessment=capture('PaperAssessment');assert.equal(assessment.wizard,true);assert.equal(assessment.ownerOnly,true);assert.equal(assessment.embedded,true);assert.equal(assessment.header.props.assessmentId,ID);
-  await renderPage('review', props({assessmentId: ID}, {gap: OTHER, run: ID, step: 'implementation', tag: ['a&b', 'second']}));
-  assert.deepEqual(state.authPaths, [BASE + '/assessment/' + ID + '?gap=' + OTHER + '&run=' + ID + '&step=implementation&tag=a%26b&tag=second']);
+  await renderPage('reviewStep', stepProps(3, {gap: OTHER, run: ID, tag: ['a&b', 'second']}));
+  assert.deepEqual(state.authPaths, [stepPath(3) + '?gap=' + OTHER + '&run=' + ID + '&tag=a%26b&tag=second']);
   for (const [id, query] of [['invalid', {}], [ID, {job: 'invalid'}], [ID, {gap: ['invalid']}], [ID, {run: 'invalid'}], [ID, {run: OTHER}]]) {
-    state.authPaths.length = 0; await assertNotFound(() => pages.review.default(props({assessmentId: id}, query))); assert.deepEqual(state.authPaths, []);
+    state.authPaths.length = 0; await assertNotFound(() => pages.review.default(props({assessmentId: id}, query))); await assertNotFound(() => pages.reviewStep.default(stepProps(2, query, id))); assert.deepEqual(state.authPaths, []);
   }
 });
 
-test('paper wizard step links remain publicly readable and cannot authorize an action', async () => {
-  for(const step of ['implementation','execution','queue','upload',['queue'],'https://example.test','unknown']) {
-    const page = await pages.review.default(props({assessmentId:ID},{step}));
-    const wizard=React.Children.toArray(page.props.children).find(child=>child.props?.wizard);
+test('legacy wizard links redirect to the corresponding numbered route', async () => {
+  for (const [step, number] of [[undefined,2],['breakdown',2],['implementation',3],['execution',4],['queue',4],['upload',1],['results',5],[['queue'],2],['https://example.test',2],['unknown',2]]) {
+    await assert.rejects(pages.review.default(props({assessmentId:ID},{step})), {code:'NEXT_REDIRECT',url:stepPath(number)});
+  }
+  await assert.rejects(pages.reviewStep.default(stepProps(3, {step:'results', tag:['one','two']})), {
+    code:'NEXT_REDIRECT',url:stepPath(3)+'?tag=one&tag=two',
+  });
+  for (const step of ['0','6','01','1e0','1.0','results']) {
+    await assertNotFound(() => pages.reviewStep.default(stepProps(step)));
+  }
+  assert.deepEqual(state.authPaths,[]);
+});
+
+test('numbered step links remain publicly readable and cannot authorize an action', async () => {
+  for (const step of [2,3,4,5]) {
+    const page = await pages.reviewStep.default(stepProps(step));
+    const wizard = React.Children.toArray(page.props.children).find(child => child.props?.wizard);
     assert.equal(wizard.props.wizard,true);assert.equal(wizard.props.ownerOnly,true);assert.deepEqual(state.authPaths,[]);
   }
   state.authError = Object.assign(new Error('Synthetic required login'), {code:'AUTH_REQUIRED'});
-  await assert.rejects(pages.review.default(props({assessmentId: ID}, {gap: OTHER})), {code:'AUTH_REQUIRED'});
+  await assert.rejects(pages.reviewStep.default(stepProps(2, {gap: OTHER})), {code:'AUTH_REQUIRED'});
 });
-test('Step 1 shows private PDF upload and reveals the local prompt only after verification',async()=>{
- const sha256='c'.repeat(64);
- const document=await renderPage('newPaper',props({}, {assessment:ID}));
- assert.equal(capture('PaperIntake'),undefined);assert.ok(capture('PaperAssessmentSteps'));
+
+test('new assessment shows the upload form and redirects saved upload links to Step 1',async()=>{
+ await assert.rejects(pages.newPaper.default(props({}, {assessment:ID})), {code:'NEXT_REDIRECT',url:stepPath(1)});
+ const document=await renderPage('newPaper');
+ assert.equal(capture('PaperIntake'),undefined);assert.equal(capture('PaperAssessmentSteps'),undefined);
  assert.equal(capture('LocalAssessmentUpload'),undefined);
  assert.equal(document.querySelector('[aria-label="assessment prompt"]'),null);
- assert.equal(state.sourceReads,undefined);
  const signIn=document.querySelector('a[href^="/login?"]');
- assert.equal(new URL(signIn.href,'https://example.test').searchParams.get('next'),BASE+'/new-assessment?assessment='+ID);
+ assert.equal(new URL(signIn.href,'https://example.test').searchParams.get('next'),BASE+'/new-assessment');
  assert.doesNotMatch(document.body.textContent,/Add Plugin to (Claude|Codex)|claude plugin install|codex plugin add|install from a zip/i);
  assert.doesNotMatch(document.body.textContent,/Share an assessment|View saved assessments/);
  assert.deepEqual(state.authPaths,[]);
  state.user=google();
- const unavailable=await renderPage('newPaper',props({}, {assessment:ID}));
+ const unavailable=await renderPage('newPaper');
  assert.equal(capture('LocalAssessmentUpload').ownerId,state.user.id);
- assert.match(unavailable.querySelector('[role="alert"]').textContent,/unavailable in your account/);
- const disabledStart = unavailable.querySelector('button[aria-describedby="assessment-start-unavailable"]');
- assert.equal(disabledStart.textContent, 'Start assessment');
- assert.equal(disabledStart.disabled, true);
+ assert.ok(unavailable.querySelector('[data-boundary="AssessmentStartUnavailable"]'));
  assert.doesNotMatch(unavailable.body.textContent, /JumpServe will run experiments/);
- state.source={sha256,byte_count:9276};
- const ready=await renderPage('newPaper',props({}, {assessment:ID}));
- assert.deepEqual(state.sourceReads,[{owner:state.user.id,assessmentId:ID},{owner:state.user.id,assessmentId:ID}]);
- const prompt=ready.querySelector('[aria-label="assessment prompt"]').textContent;
- const upload=ready.querySelector('section[aria-labelledby="paper-upload"]');
- assert.doesNotMatch(ready.body.textContent,/Add Plugin to (Claude|Codex)/);
- assert.doesNotMatch(upload.textContent,/Start Codex CLI with approval prompts|Paste the prompt into Claude Code or Codex|If the client blocks access to a required resource/);
- assert.equal(prompt,`Use the JumpServe Generator skill (jumpserve-paper-assessment) for ${ID}. Recreate the paper's testbed and run experiments to test its claims with fresh measurements. Use published figures and tables only as reference values.`);
- assert.ok(upload.querySelector('button[aria-label="Copy assessment prompt"]'));
- assert.ok(ready.querySelector(`a[href="${BASE}/api/assessment-source?assessment_id=${ID}"]`));
+ state.coordinator=OTHER;
+ const hosted=await renderPage('newPaper');
+ assert.equal(capture('LocalAssessmentUpload').hosted,true);
+ assert.equal(hosted.querySelector('[data-boundary="AssessmentStartUnavailable"]'),null);
+ assert.equal(state.sourceReads,undefined);
 });
 
-test('Step 1 shows the hosted run to its uploader and opens the canonical assessment after completion',async()=>{
+test('Step 1 scopes private source and live progress to the signed-in uploader',async()=>{
+ state.authError = Object.assign(new Error('Synthetic required login'), {code:'AUTH_REQUIRED'});
+ await assert.rejects(pages.reviewStep.default(stepProps(1)), {code:'AUTH_REQUIRED'});
+ assert.deepEqual(state.authPaths,[stepPath(1)]);
+ assert.equal(state.sourceReads,undefined);
+
  state.user=google();
- state.coordinator=OTHER;
- const upload = await renderPage('newPaper', props());
- assert.ok(upload.querySelector('[data-boundary="LocalAssessmentUpload"]'));
- assert.equal(capture('LocalAssessmentUpload').hosted, true);
- assert.equal(upload.querySelector('#assessment-start-unavailable'), null);
- state.coordinator=null;
+ state.source={sha256:'c'.repeat(64),byte_count:9276};
+ await renderPage('reviewStep',stepProps(1));
+ assert.equal(capture('UploadedAssessmentProgress').ownerId,state.user.id);
+ assert.deepEqual(capture('UploadedAssessmentProgress').source,state.source);
+ assert.equal(capture('UploadedAssessmentProgress').hosted,false);
+ assert.deepEqual(state.sourceReads,[{owner:state.user.id,assessmentId:ID}]);
+ state.sourceReads=[];
  state.uploadStatus='running';
- const running = await renderPage('newPaper', props({}, {assessment:ID}));
- assert.equal(capture('UploadedAssessmentProgress').status, 'running');
- assert.equal(running.querySelector('#assessment-start-unavailable'), null);
- assert.equal(running.querySelector('[aria-label="assessment prompt"]'), null);
- assert.equal(state.sourceReads, undefined);
+ await renderPage('reviewStep',stepProps(1));
+ assert.equal(capture('UploadedAssessmentProgress').status,'running');
+ assert.deepEqual(state.sourceReads,[]);
  state.uploadStatus='completed';
- await assert.rejects(pages.newPaper.default(props({}, {assessment:ID})), {code:'NEXT_REDIRECT',url:BASE+'/assessment/'+ID});
+ state.previewOwner=state.user.id;
+ state.preview={bundle:{paper:{title:'Saved paper',authors:['Test Author'],domain:'Networking',pdf_copy:true}},pdfReady:true};
+ await renderPage('reviewStep',stepProps(1));
+ assert.equal(capture('UploadedAssessmentProgress').status,'completed');
+ assert.equal(capture('UploadedAssessmentProgress').paper.title,'Saved paper');
+ assert.equal(capture('UploadedAssessmentProgress').pdfHref,assessmentPath+'/paper');
+});
+
+test('public completed assessments show Step 1 with results available through the wizard', async () => {
+ state.skillAssessment={paper:{title:'Recorded paper',authors:['Test Author'],domain:'Networking',url:'https://example.test/paper',pdf_copy:true}};
+ const document=await renderPage('reviewStep',stepProps(1));
+ assert.equal(capture('PaperAssessmentSteps').results,true);
+ assert.doesNotMatch(document.body.textContent,/View results/i);
+ const header=document.querySelector('header');
+ assert.equal(document.querySelector('[data-boundary="PaperAssessmentSteps"]').nextElementSibling,header);
+ assert.equal(header.querySelector('h1').textContent,'Recorded paper');
+ assert.match(header.textContent,/Test Author.*Networking/);
+ assert.equal(header.querySelector('button[aria-haspopup="dialog"]').textContent,'Chat with AI');
+ const source = header.querySelector('a[href="https://example.test/paper"]');
+ const pdf = header.querySelector(`a[href="${assessmentPath}/paper"]`);
+ assert.equal(source.parentElement,pdf.parentElement);
+ assert.deepEqual([...source.parentElement.children].map(element=>element.textContent),['Networking','Source paper','Download source PDF']);
+ assert.equal(capture('UploadedAssessmentProgress'),undefined);
+ assert.equal(state.sourceReads,undefined);
+ assert.deepEqual(state.authPaths,[]);
 });
 
 test('paper review and experiment design validate frozen identities before requesting authorization', async () => {
@@ -507,10 +605,10 @@ test('idea result wrappers retain identity and old paper reports redirect into t
 });
 
 test('legacy routes preserve ordinary query parameters and queue job identities in their canonical redirect', async () => {
-  for (const [name, expected] of [['oldAssessments', BASE + '/assessments?name=A+%26+B'], ['oldWorkspace', BASE + '/assessments?name=A+%26+B&mine=1'], ['oldNewStudy', BASE + '/new-assessment?name=A+%26+B']]) {
+  for (const [name, expected] of [['oldAssessments', BASE + '/assessments?name=A+%26+B'], ['oldWorkspace', BASE + '/my-assessments?name=A+%26+B'], ['oldNewStudy', BASE + '/new-assessment?name=A+%26+B']]) {
     await assert.rejects(pages[name].default(props({}, {name: 'A & B'})), {code: 'NEXT_REDIRECT', url: expected});
   }
-  const cases = [[{}, BASE + '/assessments?mine=1'], [{study: ID}, BASE + '/assessment/' + ID + '#experiment-queue'], [{assessment: ID, job: OTHER, view: 'private'}, BASE + '/assessment/' + ID + '?job=' + OTHER + '#job-' + OTHER], [{sourceAssessment: ID, gap: OTHER, run: ID}, BASE + '/assessment/' + ID + '?gap=' + OTHER + '&run=' + ID + '#experiment-queue']];
+  const cases = [[{}, BASE + '/my-assessments'], [{study: ID}, BASE + '/assessment/' + ID + '#experiment-queue'], [{assessment: ID, job: OTHER, view: 'private'}, BASE + '/assessment/' + ID + '?job=' + OTHER + '#job-' + OTHER], [{sourceAssessment: ID, gap: OTHER, run: ID}, BASE + '/assessment/' + ID + '?gap=' + OTHER + '&run=' + ID + '#experiment-queue']];
   for (const [query, url] of cases) await assert.rejects(pages.oldQueue.default(props({}, query)), {code: 'NEXT_REDIRECT', url});
   for (const query of [{assessment: 'invalid'}, {study: ID, assessment: OTHER}, {assessment: ID, sourceAssessment: OTHER, gap: ID}, {job: ID}, {sourceAssessment: ID}, {gap: OTHER}, {assessment: ID, run: OTHER}, {assessment: ID, view: 'unexpected'}, {assessment: [ID, OTHER]}]) await assertNotFound(() => pages.oldQueue.default(props({}, query)));
 });

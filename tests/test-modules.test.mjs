@@ -127,8 +127,9 @@ test("one Assessments section owns both list scopes and private assessment detai
   const paperModule = getTestModule("research-verification");
   const assessments = paperModule.sections.find(s => s.label === "Assessments");
   assert.equal(paperModule.sections.some(s => s.label === "My Assessments"), false);
-  assert.equal(MY_ASSESSMENTS_PATH, "/research-verification/assessments?mine=1");
+  assert.equal(MY_ASSESSMENTS_PATH, "/research-verification/my-assessments");
   assert.equal(isModuleSectionActive(assessments, ASSESSMENTS_PATH), true);
+  assert.equal(isModuleSectionActive(assessments, MY_ASSESSMENTS_PATH), true);
   assert.equal(isModuleSectionActive(assessments, ASSESSMENTS_PATH + "/paper-id"), true);
   assert.equal(isModuleSectionActive(assessments, "/research-verification/assessment/paper-id"), false);
   assert.equal(isModuleSectionActive(paperModule.sections[0], "/research-verification/assessment/paper-id"), true);
@@ -136,9 +137,10 @@ test("one Assessments section owns both list scopes and private assessment detai
     assert.equal(isModuleSectionActive(assessments, `/research-verification/${suffix}/paper-id`), true);
   }
   assert.equal(isModuleSectionActive(assessments, ASSESSMENTS_PATH + "-archive"), false);
-  assert.equal(getPostLoginPath(MY_ASSESSMENTS_PATH + "&tag=a%26b&tag=second"), MY_ASSESSMENTS_PATH + "&tag=a%26b&tag=second");
+  assert.equal(getPostLoginPath(MY_ASSESSMENTS_PATH + "?tag=a%26b&tag=second"), MY_ASSESSMENTS_PATH + "?tag=a%26b&tag=second");
+  assert.equal(LEGACY_EXACT_MODULE_ROUTES.some(r => r.source === MY_ASSESSMENTS_PATH), false);
   for (const prefix of ["", "/module", "/modules"]) {
-    for (const suffix of ["my-assessments", "workspace", "studies"]) {
+    for (const suffix of ["workspace", "studies", ...(prefix ? ["my-assessments"] : [])]) {
       const old = prefix + "/research-verification/" + suffix;
       assert.equal(LEGACY_EXACT_MODULE_ROUTES.find(r => r.source === old)?.destination, MY_ASSESSMENTS_PATH);
       assert.equal(getTestModuleForPath(old), paperModule);

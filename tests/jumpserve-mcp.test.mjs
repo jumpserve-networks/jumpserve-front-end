@@ -145,6 +145,14 @@ test('assessment schema preserves zero and missing values and requires matched e
   assert.equal(prepareAssessmentBundle(bundle).bundle.runs[0].measurements[0].paper_value, null);
 });
 
+test('assessment bundles support the same 50 MB PDF limit as uploads', () => {
+  const bundle = fixture();
+  bundle.paper.byte_count = 50_000_000;
+  assert.equal(prepareAssessmentBundle(bundle).bundle.paper.byte_count, 50_000_000);
+  bundle.paper.byte_count++;
+  assert.throws(() => prepareAssessmentBundle(bundle), /\/paper\/byte_count.*maximum/);
+});
+
 test('private fields, common credentials and unsafe paper links are rejected', () => {
   assert.throws(() => prepareAssessmentBundle({ ...fixture(), pdf: 'secret' }), /does not match/);
   const bundle = fixture();
@@ -513,11 +521,13 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
       accept: 'application/json, text/event-stream' }, JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
     }));
-    const uploadArgs = { assessment_id: id, sha256: 'c'.repeat(64), byte_count: 300 };
+    const uploadArgs = { assessment_id: id, sha256: 'c'.repeat(64), byte_count: 50_000_000 };
     assert.equal((await batchCall('n', 'prepare_uploaded_assessment', uploadArgs)).status, 403);
     assert.equal((await batchCall('a', 'prepare_uploaded_assessment', uploadArgs)).status, 403);
     const differentPdf = await batchCall('s', 'prepare_uploaded_assessment', { ...uploadArgs, sha256: 'd'.repeat(64) });
     assert.equal((await differentPdf.json()).result.isError, true);
+    const oversized = await batchCall('s', 'prepare_uploaded_assessment', { ...uploadArgs, byte_count: 50_000_001 });
+    assert.equal((await oversized.json()).result.isError, true);
     const upload = await batchCall('s', 'prepare_uploaded_assessment', uploadArgs);
     assert.equal((await upload.json()).result.structuredContent.upload_url, 'https://storage.example.test/signed-upload');
     assert.equal((await batchCall('n', 'start_uploaded_assessment', { assessment_id: id })).status, 403);

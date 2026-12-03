@@ -1,10 +1,15 @@
 import { ASSESSMENT_PATH, RESEARCH_IDEAS_MODULE_PATH, RESEARCH_WORKFLOW_MODULE_PATH } from "./test-modules";
+import { paperAssessmentStepPath, type PaperAssessmentStep } from "./paper-assessment-wizard";
 import type { ResearchStudy } from "./research-workflow";
 
 export type ResearchStudyKind = "paper" | "idea";
 
 export function researchAssessmentPath(id: string) {
   return `${ASSESSMENT_PATH}/${id}`;
+}
+
+export function researchAssessmentStepPath(id: string, step: PaperAssessmentStep) {
+  return paperAssessmentStepPath(researchAssessmentPath(id), step);
 }
 
 // Older paper assessments predate study_kind. Their existing identities stay intact.

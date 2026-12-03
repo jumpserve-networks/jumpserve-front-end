@@ -8,25 +8,39 @@ import { useUserPreferences } from "@/app/components/user-preferences";
 import { PaperUploadManager } from "@/lib/paper-upload-manager";
 import { paperIntakeRequest } from "@/lib/paper-intake-client";
 import { createClient } from "@/lib/supabase/client";
-import { researchAssessmentPath } from "@/lib/research-pathways";
+import { researchAssessmentPath, researchAssessmentStepPath } from "@/lib/research-pathways";
 import { assessmentActivityHeading, type AssessmentActivity } from "@/lib/assessment-notifications";
 import { cn } from "@/lib/utils";
 import { PaperWorkManager } from "@/lib/paper-work-manager";
 import { paperWorkStatus, advancePaperReviews } from "@/lib/paper-work-client";
 import { PaperWorkScope, PaperWorkNotices } from "./paper-work-provider";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 
 const Context = createContext<PaperUploadManager | null>(null);
-type UploadedRun = {
+type UploadedPaper = {
   assessmentId: string;
   ownerId: string;
-  status: UploadedAssessmentStatus;
   fileName?: string;
   dismissed?: boolean;
+};
+type UploadedRun = UploadedPaper & {
+  status: UploadedAssessmentStatus;
   unavailable?: boolean;
 };
-const UploadedRuns = createContext<{ runs: UploadedRun[]; track: (run: UploadedRun) => void } | null>(null);
+type UploadedTransfer = UploadedPaper & {
+  status: "uploading" | "upload_failed";
+  message: string;
+  visibility: AssessmentVisibility;
+  source?: LocalAssessmentSource;
+};
+type UploadedActivity = UploadedRun | UploadedTransfer;
+
+function isUploadedTransfer(run: UploadedActivity): run is UploadedTransfer {
+  return run.status === "uploading" || run.status === "upload_failed";
+}
+
+const UploadedRuns = createContext<{ runs: UploadedActivity[]; track: (run: UploadedActivity) => void } | null>(null);
 
 function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
   assessmentId: string;
@@ -66,21 +80,24 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
 }
 
 const uploadedStatus = {
-  queued: ["Assessment queued", "Waiting for an EC2 worker."],
+  queued: ["Assessment queued", "Waiting for a virtual machine worker."],
   running: ["Assessment running", "A virtual machine has been started to assess this paper."],
   completed: ["Assessment complete", "Your results are saved in JumpServe."],
   failed: ["Assessment failed", "Open the assessment details to upload the paper again."],
 } as const;
 
-function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedRun; onDismiss: () => void }) {
-  const [title, description] = uploadedStatus[run.status];
-  const pending = run.status === "queued" || run.status === "running";
+function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedActivity; onDismiss: () => void }) {
+  const [title, description] = isUploadedTransfer(run)
+    ? [run.status === "upload_failed" ? "Assessment could not start" : "Starting assessment", run.message]
+    : uploadedStatus[run.status];
+  const pending = run.status === "uploading" || run.status === "queued" || run.status === "running";
   const completed = run.status === "completed";
-  const Icon = run.unavailable ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
+  const unavailable = !isUploadedTransfer(run) && run.unavailable;
+  const Icon = unavailable ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
   return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
     <div className="flex items-start justify-between gap-3">
       <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
-        <Icon aria-hidden="true" className={cn("size-4 shrink-0 text-primary", pending && !run.unavailable && "animate-spin")} />
+        <Icon aria-hidden="true" className={cn("size-4 shrink-0 text-primary", pending && !unavailable && "animate-spin")} />
         {title}
       </h2>
       <Button variant="ghost" size="icon-sm" className="-mt-1 shrink-0" aria-label={`Dismiss assessment status${run.fileName ? ` for ${run.fileName}` : ""}`} onClick={onDismiss}>
@@ -88,8 +105,8 @@ function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedRun; onDism
       </Button>
     </div>
     {run.fileName ? <p className="break-all text-sm font-medium">{run.fileName}</p> : null}
-    <p className="text-sm text-muted-foreground">{run.unavailable ? "Status is temporarily unavailable. Retrying…" : description}</p>
-    <Link prefetch={false} href={completed ? researchAssessmentPath(run.assessmentId) : localAssessmentSourcePage(run.assessmentId)}
+    <p className="text-sm text-muted-foreground">{unavailable ? "Status is temporarily unavailable. Retrying…" : description}</p>
+    <Link prefetch={false} href={completed ? researchAssessmentStepPath(run.assessmentId, "breakdown") : localAssessmentSourcePage(run.assessmentId)}
       onClick={completed ? onDismiss : undefined} className={buttonVariants({ size: "sm" })}>
       {completed ? "View assessment" : pending ? "View progress" : "View details"}
     </Link>
@@ -114,25 +131,37 @@ function AssessmentNotice({ activity, stale, onDismiss }: { activity: Assessment
 export function PaperUploadsProvider({ children }: { children: ReactNode }) {
   const ownerId = useUserPreferences()?.userId ?? null;
   const [previousOwner, setPreviousOwner] = useState(ownerId);
-  const [tracked, setTracked] = useState<UploadedRun[]>([]);
+  const [tracked, setTracked] = useState<UploadedActivity[]>([]);
   if (previousOwner !== ownerId) {
     setPreviousOwner(ownerId);
     setTracked(previous => previous.filter(run => run.ownerId === ownerId));
   }
-  const track = useCallback((run: UploadedRun) => {
-    setTracked(previous => previous.some(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId)
-      ? previous : [run, ...previous]);
+  const track = useCallback((run: UploadedActivity) => {
+    setTracked(previous => {
+      const existing = previous.find(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId);
+      if (!existing) return [run, ...previous];
+      if (!isUploadedTransfer(existing)) return previous;
+      return previous.map(item => item === existing
+        ? { ...run, fileName: run.fileName ?? existing.fileName, dismissed: existing.dismissed } : item);
+    });
   }, []);
   const setRunStatus = useCallback((assessmentId: string, ownerId: string, status: UploadedAssessmentStatus | null) => {
     setTracked(previous => {
       const run = previous.find(item => item.assessmentId === assessmentId && item.ownerId === ownerId);
       const unavailable = status === null;
-      if (!run || (run.status === (status ?? run.status) && Boolean(run.unavailable) === unavailable)) return previous;
+      if (!run || isUploadedTransfer(run) || (run.status === (status ?? run.status) && Boolean(run.unavailable) === unavailable)) return previous;
       return previous.map(item => item === run ? { ...run, status: status ?? run.status, unavailable } : item);
     });
   }, []);
   const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track }), [ownerId, track, tracked]);
   const visibleRuns = uploaded.runs.filter(run => !run.dismissed);
+  const uploading = uploaded.runs.some(run => run.status === "uploading");
+  useEffect(() => {
+    if (!uploading) return;
+    const leaving = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", leaving);
+    return () => window.removeEventListener("beforeunload", leaving);
+  }, [uploading]);
   const manager = useMemo(() => new PaperUploadManager(ownerId,
     (path, options) => paperIntakeRequest(path, options, ownerId ?? undefined),
     async (ticket, file) => {

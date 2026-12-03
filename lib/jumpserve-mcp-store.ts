@@ -5,9 +5,9 @@ import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
-import { encodeAssessmentCursor, type AssessmentCursor } from "@/lib/research-assessment-cursor";
+import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { validPaperAuthors, type AssessmentCatalogScope, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
@@ -180,16 +180,18 @@ export async function readUploadedAssessmentProgress(owner: string, assessmentId
   return { status, requested_at, started_at, finished_at, milestones };
 }
 
+function inProgressAssessmentQuery(db: ServiceDatabase, owner: string) {
+  return db.from("research_uploaded_assessment_runs").select("assessment_id,status,requested_at")
+    .eq("owner_id", owner).in("status", ["queued", "running"]);
+}
+
 export async function listInProgressAssessments(owner: string) {
   const db = await serviceDatabase();
   const assessments: InProgressAssessment[] = [];
   const pageSize = 100;
   // Page by immutable ID so a run finishing between reads cannot shift the next page.
   for (;;) {
-    const query = db.from("research_uploaded_assessment_runs")
-      .select("assessment_id,status,requested_at")
-      .eq("owner_id", owner).in("status", ["queued", "running"])
-      .order("assessment_id").limit(pageSize);
+    const query = inProgressAssessmentQuery(db, owner).order("assessment_id").limit(pageSize);
     const last = assessments.at(-1);
     if (last) query.gt("assessment_id", last.assessment_id);
     const { data, error } = await query.overrideTypes<InProgressAssessment[], { merge: false }>();
@@ -200,12 +202,16 @@ export async function listInProgressAssessments(owner: string) {
   return assessments.sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at));
 }
 
-export async function queueUploadedAssessment(owner: string, assessmentId: string): Promise<UploadedAssessmentStatus | null> {
+export function queueUploadedAssessment(owner: string, assessmentId: string): Promise<UploadedAssessmentStatus | null>;
+export function queueUploadedAssessment(owner: string, assessmentId: string, visibility: AssessmentVisibility | undefined):
+  Promise<UploadedAssessmentStatus | "visibility_conflict" | null>;
+export async function queueUploadedAssessment(owner: string, assessmentId: string, visibility?: AssessmentVisibility) {
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("research_queue_uploaded_assessment", {
-    p_owner: owner, p_assessment: assessmentId,
+    p_owner: owner, p_assessment: assessmentId, ...(visibility ? { p_visibility: visibility } : {}),
   });
   if (error) throw new Error("JumpServe could not queue the assessment.");
+  if (visibility && data === "visibility_conflict") return data;
   return data === "queued" || data === "running" || data === "completed" || data === "failed" ? data : null;
 }
 
@@ -398,10 +404,13 @@ export async function readAssessmentPreview(owner: string, id: string) {
   return { bundle, studyId: data.study_id as string | null, pdfReady };
 }
 
-export async function readCompletedSkillAssessment(viewerId: string, id: string) {
+export async function readCompletedSkillAssessment(viewerId: string, id: string, ownerOnly = false) {
   const db = await serviceDatabase();
-  const { data, error } = await db.from("research_skill_submissions")
-    .select("bundle,owner_id").eq("id", id).is("study_id", null).not("completed_at", "is", null).maybeSingle();
+  const completed = () => db.from("research_skill_submissions")
+    .select("bundle,owner_id").eq("id", id).is("study_id", null).not("completed_at", "is", null);
+  const query = completed();
+  const visible = await (ownerOnly ? query.eq("owner_id", viewerId) : query.or(savedAssessmentAccess(viewerId))).maybeSingle();
+  const { data, error } = !ownerOnly && missingAssessmentVisibility(visible.error) ? await completed().maybeSingle() : visible;
   if (error) throw new Error("JumpServe could not load the saved assessment.");
   if (!data) return null;
   const { bundle } = prepareAssessmentBundle(data.bundle);
@@ -479,42 +488,112 @@ export async function saveCoachReport(owner: string, { report, hash }: ReturnTyp
   return id;
 }
 
-export async function readPrivateAssessmentCatalog(viewerId: string, before?: AssessmentCursor, scope: AssessmentCatalogScope = "mine"): Promise<PaperCatalog> {
+const missingAssessmentVisibility = (error: { code?: string; message?: string } | null) =>
+  error?.code === "42703" && /\bvisibility\b/.test(error.message ?? "");
+const savedAssessmentAccess = (viewerId: string) => `visibility.is.null,visibility.eq.public,owner_id.eq.${viewerId}`;
+
+async function readInProgressAssessmentPage(db: ServiceDatabase, ownerId: string, before: AssessmentCursor | undefined) {
+  const query = inProgressAssessmentQuery(db, ownerId);
+  if (before) {
+    query.or(`requested_at.lt.${before.created_at},and(requested_at.eq.${before.created_at},assessment_id.lt.${before.id})`);
+  }
+  const { data, error } = await query.order("requested_at", { ascending: false }).order("assessment_id", { ascending: false })
+    .limit(11).overrideTypes<InProgressAssessment[], { merge: false }>();
+  if (error?.code === "42P01" || error?.code === "PGRST205") return [];
+  if (error) throw new Error("JumpServe could not load assessments in progress.");
+  return data;
+}
+
+function assessmentInitiatorName(value: unknown) {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  return name && [...name].length <= 201 && !/[\p{Cc}<>@]|https?:\/\//iu.test(value) ? name : null;
+}
+
+async function assessmentInitiatorNames(db: ServiceDatabase, ownerIds: string[], includeGoogleFallback: boolean) {
+  const names = new Map<string, string>();
+  if (!ownerIds.length) return names;
+  const { data, error } = await db.from("profiles").select("id,first_name,last_name").in("id", ownerIds)
+    .overrideTypes<Array<{ id: string; first_name: string; last_name: string }>, { merge: false }>();
+  if (error) return names;
+  for (const profile of data ?? []) {
+    const name = assessmentInitiatorName([profile.first_name, profile.last_name].map(part => part.trim()).filter(Boolean).join(" "));
+    if (name) names.set(profile.id, name);
+  }
+  if (includeGoogleFallback) {
+    await Promise.all(ownerIds.filter(id => !names.has(id)).map(async id => {
+      const result = await db.auth.admin.getUserById(id).catch(() => null);
+      const user = result?.data?.user;
+      if (result?.error || user?.id !== id || user.is_anonymous) return;
+      const displayNames = new Set((user.identities ?? []).filter(identity => identity.provider === "google")
+        .map(({ identity_data }) => assessmentInitiatorName(identity_data?.full_name) ?? assessmentInitiatorName(identity_data?.name))
+        .filter(name => name !== null));
+      if (displayNames.size === 1) names.set(id, [...displayNames][0]);
+    }));
+  }
+  return names;
+}
+
+export async function readSavedAssessmentCatalog(viewerId: string | undefined, before: AssessmentCursor | undefined, scope: AssessmentCatalogScope): Promise<PaperCatalog> {
+  if (scope !== "public" && !viewerId) throw new Error("Saved assessments require a signed-in viewer.");
   const db = await serviceDatabase();
   type Row = {
-    id: string; title: string | null; authors: unknown; owner_id: string; completed_at: string;
+    id: string; title: string | null; authors: unknown; owner_id?: string; created_at: string; visibility?: AssessmentVisibility | null;
+    run_status?: InProgressAssessment["status"];
   } & Partial<Record<`${keyof ClaimCounts}_claim_count`, number | null>>;
-  const base = "id,completed_at,owner_id,title:bundle->paper->>title,authors:bundle->paper->authors";
-  const claimColumns = "reproduced_claim_count,discrepant_claim_count,inconclusive_claim_count,untested_claim_count";
-  function readPage(columns: string) {
+  const access = scope === "mine" ? "owner-read-only" : scope === "all" ? "authenticated-read-only" : "public-read-only";
+  const base = "id,created_at:completed_at,title:bundle->paper->>title,authors:bundle->paper->authors,owner_id";
+  const claimColumns = ",reproduced_claim_count,discrepant_claim_count,inconclusive_claim_count,untested_claim_count";
+  function readPage(includeVisibility: boolean, includeCounts: boolean) {
+    const columns = base + (includeVisibility ? ",visibility" : "") + (includeCounts ? claimColumns : "");
     let query = db.from("research_skill_submissions").select(columns).is("study_id", null).not("completed_at", "is", null);
     if (scope === "mine") query = query.eq("owner_id", viewerId);
+    if (scope === "public") query = query.eq("visibility", "public");
+    if (scope === "all" && includeVisibility) query = query.or(savedAssessmentAccess(viewerId!));
     if (before) {
       query = query.or(`completed_at.lt.${before.created_at},and(completed_at.eq.${before.created_at},id.lt.${before.id})`);
     }
     return query.order("completed_at", { ascending: false }).order("id", { ascending: false })
       .limit(11).overrideTypes<Row[], { merge: false }>();
   }
-  const result = await readPage(`${base},${claimColumns}`);
-  const { data, error } = result.error?.code === "42703" ? await readPage(base) : result;
+  // Read active runs first so a completion between reads appears at least once.
+  const active = scope !== "public" && viewerId ? await readInProgressAssessmentPage(db, viewerId, before) : [];
+  let result = await readPage(true, true);
+  if (result.error?.code === "42703" && !missingAssessmentVisibility(result.error)) result = await readPage(true, false);
+  if (missingAssessmentVisibility(result.error)) {
+    if (scope === "public") return { version: "research-paper-catalog-v1", access, papers: [], coverage: { papers: 0 }, next_cursor: null };
+    result = await readPage(false, true);
+    if (result.error?.code === "42703") result = await readPage(false, false);
+  }
+  const { data, error } = result;
   if (error || !data) throw new Error("JumpServe could not load private assessments.");
-  const papers = data.slice(0, 10).map(row => {
+  const records = new Map<string, Row>(active.map(run => [run.assessment_id, {
+    id: run.assessment_id, title: null, authors: null, owner_id: viewerId, created_at: run.requested_at, run_status: run.status,
+  }]));
+  // Final results win when an assessment finishes between the two reads.
+  for (const row of data) records.set(row.id, row);
+  const pageRows = Array.from(records.values()).sort(newestAssessmentFirst).slice(0, 10);
+  const ownerIds = Array.from(new Set(pageRows.map(row => row.owner_id).filter(isResearchId)));
+  const names = await assessmentInitiatorNames(db, ownerIds, scope !== "public");
+  const papers = pageRows.map(row => {
     const { reproduced_claim_count: reproduced, discrepant_claim_count: discrepant,
       inconclusive_claim_count: inconclusive, untested_claim_count: untested } = row;
     return {
       id: row.id,
       title: row.title,
       authors: validPaperAuthors(row.authors) ? row.authors : null,
-      initiated_by: row.owner_id === viewerId ? "You" : null,
-      created_at: row.completed_at,
+      initiated_by: (row.owner_id ? names.get(row.owner_id) : undefined) ?? (viewerId && row.owner_id === viewerId ? "You" : null),
+      ...(row.visibility && { visibility: row.visibility }),
+      ...(row.run_status && { run_status: row.run_status }),
+      created_at: row.created_at,
       workflow_status: null,
       claim_counts: reproduced == null || discrepant == null || inconclusive == null || untested == null
         ? null : { reproduced, discrepant, inconclusive, untested },
     };
   });
   return {
-    version: "research-paper-catalog-v1", access: scope === "mine" ? "owner-read-only" : "authenticated-read-only", papers,
-    coverage: { papers: papers.length }, next_cursor: data.length > 10 ? encodeAssessmentCursor(papers[9]) : null,
+    version: "research-paper-catalog-v1", access, papers,
+    coverage: { papers: papers.length }, next_cursor: records.size > 10 ? encodeAssessmentCursor(papers[9]) : null,
   };
 }
 

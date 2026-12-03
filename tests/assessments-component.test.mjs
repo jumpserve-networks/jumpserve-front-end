@@ -546,7 +546,8 @@ test('card view, personal scope and name filters survive pagination', async () =
   await act(async () => fireEvent.click(screen.getByRole('button', {name: 'Older assessments'})));
   assert.deepEqual(requests[1].options, {userId: 'owner', mine: true, before: 'next-page', name: 'Fixture'});
   assert.equal(screen.queryByRole('table'), null);
-  assert.equal(container.querySelector('input[name="mine"]').value, '1');
+  assert.equal(container.querySelector('input[name="mine"]'), null);
+  assert.equal(container.querySelector('form').getAttribute('action'), '/research-verification/my-assessments');
   assert.equal(container.querySelector('input[name="view"]').value, 'card');
   assert.deepEqual(requests[0].options, {userId: 'owner', mine: true, before: 'older-page', name: 'Fixture'});
   assert.equal(requests[0].signal.aborted, true);
@@ -562,7 +563,7 @@ test('personal lists wait for sign-in and retain the requested filters in the lo
   globalThis.__assessmentPreferences = {loading: false};
   rerender(React.createElement(Assessments, {mine: true, name: 'Target', view: 'card'}));
   const login = new URL(screen.getByRole('link', {name: 'Sign in'}).href);
-  assert.equal(login.searchParams.get('next'), '/research-verification/assessments?mine=1&view=card&name=Target');
+  assert.equal(login.searchParams.get('next'), '/research-verification/my-assessments?view=card&name=Target');
   assert.equal(calls, 0);
 });
 
@@ -577,6 +578,44 @@ test('the in-progress tab preserves its destination through sign-in', t => {
   const login = new URL(screen.getByRole('link', { name: 'Sign in' }).href);
   assert.equal(login.searchParams.get('next'), path);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('both assessment lists show active rows and update their link after completion', async t => {
+  globalThis.__assessmentPreferences = {userId:'owner'};
+  const title = 'Original paper title';
+  const assessmentPath = '/research-verification/assessment/' + id;
+  const requests = [];
+  let active = true;
+  let poll;
+  const schedule = window.setTimeout.bind(window);
+  t.mock.method(window,'setTimeout',(callback,delay) => {
+    if (delay === 10_000) { poll = callback; return 1; }
+    return schedule(callback,delay);
+  });
+  t.mock.method(globalThis,'fetch',async (path,options) => {
+    const query = new URL(path,window.location.origin).searchParams;
+    assert.equal(query.get('action'),'title');
+    assert.equal(query.get('assessment_id'),id);
+    assert.equal(options.headers.Authorization,'Bearer owner-token');
+    return Response.json({title});
+  });
+  globalThis.__assessmentLoad = async options => {
+    requests.push(options.mine);
+    return catalog([paper(active ? {run_status:options.mine?'running':'queued',title:null,authors:null,private_preview:true}
+      : {title,private_preview:true})]);
+  };
+  globalThis.__assessmentProgress = async () => assert.fail('A hosted assessment must not use legacy progress');
+  const {rerender} = show();
+  assert.equal((await screen.findByRole('link',{name:title})).getAttribute('href'),assessmentPath+'/step/1');
+  assert.ok(screen.getByText('Queued'));
+  rerender(React.createElement(Assessments,{mine:true,view:'card'}));
+  assert.equal((await screen.findByRole('link',{name:title})).getAttribute('href'),assessmentPath+'/step/1');
+  assert.ok(screen.getByText('Running'));
+  active = false;
+  await act(async () => poll());
+  assert.deepEqual(requests,[false,true,true]);
+  assert.equal(screen.getByRole('link',{name:title}).getAttribute('href'),assessmentPath);
+  assert.equal(screen.queryByText('Running'),null);
 });
 
 test('the in-progress tab refreshes its own runs even when the browser never tracked them', async t => {
@@ -603,9 +642,9 @@ test('the in-progress tab refreshes its own runs even when the browser never tra
   globalThis.__assessmentLoad = async () => assert.fail('Loaded the completed catalogue');
   const {rerender} = show({ inProgress: true });
   const rowLink = await screen.findByRole('link', { name: 'networking.pdf' });
-  assert.equal(rowLink.getAttribute('href'), '/research-verification/new-assessment?assessment=' + id);
+  assert.equal(rowLink.getAttribute('href'), '/research-verification/assessment/' + id + '/step/1');
   const titledLink = await screen.findByRole('link', { name: paperTitle });
-  assert.equal(titledLink.getAttribute('href'), '/research-verification/new-assessment?assessment=' + anotherId);
+  assert.equal(titledLink.getAttribute('href'), '/research-verification/assessment/' + anotherId + '/step/1');
   assert.equal(screen.queryByText(id), null);
   assert.equal(screen.queryByText(anotherId), null);
   assert.ok(screen.getByText('Queued'));

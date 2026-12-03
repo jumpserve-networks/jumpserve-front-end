@@ -1,19 +1,23 @@
+import { permanentRedirect } from "next/navigation";
 import { Assessments } from "@/app/components/research-workflow/assessments";
+import { assessmentListFilters } from "@/lib/research-assessment-list";
+import { researchSearchSuffix } from "@/lib/research-pathways";
+import { ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH } from "@/lib/test-modules";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ before?: string | string[]; mine?: string | string[]; name?: string | string[]; status?: string | string[]; view?: string | string[] }> }) {
-  const { before, mine, name, status, view } = await searchParams;
-  const inProgress = status === "in-progress";
-  const cursor = inProgress ? undefined : Array.isArray(before) ? "invalid" : before;
-  const filter = typeof name === "string" ? name.trim() : "";
-  const mineOnly = !inProgress && mine === "1";
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { mine, ...query } = await searchParams;
+  const inProgress = query.status === "in-progress";
+  if (mine === "1") permanentRedirect((inProgress ? ASSESSMENTS_PATH : MY_ASSESSMENTS_PATH) + researchSearchSuffix(query));
+  const { before, name, view } = assessmentListFilters(query);
+  const cursor = inProgress ? undefined : before;
   return <Assessments
-    key={`${inProgress ? "in-progress" : mineOnly ? "mine" : "all"}:${cursor ?? "newest"}:${filter}`}
+    key={`${inProgress ? "in-progress" : "all"}:${cursor ?? "newest"}:${name}`}
     before={cursor}
-    mine={mineOnly}
+    mine={false}
     inProgress={inProgress}
-    name={filter}
-    view={view === "card" ? "card" : "table"}
+    name={name}
+    view={view}
   />;
 }

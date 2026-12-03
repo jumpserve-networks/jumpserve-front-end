@@ -1,7 +1,7 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
 import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
-import { isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
+import { isAssessmentVisibility, isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
@@ -32,10 +32,15 @@ export async function POST(request: Request) {
   } catch (error) {
     return failure("Invalid PDF upload request.", error instanceof BoundedBodyError ? error.status : 400);
   }
-  if (!body || Object.keys(body).sort().join(",") !== "action,assessment_id,byte_count,sha256" || !isResearchId(body.assessment_id) ||
+  const fields = body ? Object.keys(body).sort().join(",") : "";
+  const hasVisibility = body?.action === "start" && fields === "action,assessment_id,byte_count,sha256,visibility";
+  if ((!hasVisibility && fields !== "action,assessment_id,byte_count,sha256") || !isResearchId(body?.assessment_id) ||
       !isPaperSha256(body.sha256) || !Number.isInteger(body.byte_count) ||
       body.byte_count < 1 || body.byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
     return failure("A valid assessment ID and PDF metadata are required.", 400);
+  }
+  if (hasVisibility && !isAssessmentVisibility(body.visibility)) {
+    return failure("Choose Public or Private for this assessment.", 400);
   }
 
   const { action, assessment_id, sha256, byte_count } = body;
@@ -56,7 +61,8 @@ export async function POST(request: Request) {
         return failure("JumpServe could not verify the uploaded PDF. Retry with the same file.", 404);
       }
       if (action === "verify") return Response.json({ status: "ready" }, { headers });
-      const status = await queueUploadedAssessment(ownerId, assessment_id);
+      const status = await queueUploadedAssessment(ownerId, assessment_id, hasVisibility ? body.visibility : undefined);
+      if (status === "visibility_conflict") return failure("This assessment already started with a different visibility. Open it to see its progress.", 409);
       return status ? Response.json({ status }, { status: 202, headers }) : failure("PDF unavailable.", 404);
     }
     return failure("Unknown PDF upload operation.", 400);

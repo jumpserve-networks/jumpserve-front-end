@@ -210,9 +210,12 @@ Generator.
 
 The status page is visible to the uploader. Completion commits the validated
 assessment and Generator result together in Supabase under the original
-assessment ID. The completed page uses the normal signed-in assessment access
-rules. The source PDF is still owner-only. Raw evidence and worker logs stay
-on the private coordinator under `uploaded-assessments/` in its runs directory.
+assessment ID. Public is selected when the uploader starts an assessment.
+Public results appear in the public assessment catalogue after completion.
+Private results are visible to the uploader. The uploaded PDF requires separate
+owner approval for public sharing. Repeating a start with the same assessment
+ID preserves its original visibility. Raw evidence and worker logs stay on
+the private coordinator under `uploaded-assessments/` in its runs directory.
 `View progress` shows elapsed time and timestamped milestones recorded through
 the active coordinator lease. A failed run retains its last recorded stage.
 
@@ -230,7 +233,9 @@ The isolated Generator executor mounts the pack read-only at
 Apply `202611290002_jumpserve_uploaded_assessment_runs.sql` after the private
 assessment and Generator result migrations. Apply
 `202611300002_jumpserve_uploaded_assessment_progress.sql` before deploying
-progress readers and coordinator writers. Install the matching coordinator
+progress readers and coordinator writers. Apply
+`202612020001_jumpserve_assessment_visibility.sql` before deploying the
+visibility picker and result access checks. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the

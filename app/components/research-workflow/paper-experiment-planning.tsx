@@ -27,7 +27,7 @@ async function planFetch(id: string, ownerId: string, options: RequestInit = {})
 
 type PlanningProps = { assessmentId: string; ownerId: string; breakdown: PaperBreakdown; header?: ReactNode; title?: string };
 export function PaperExperimentPlanning({ wizard = false, ...props }: PlanningProps & { wizard?: boolean }) {
-  return wizard ? <PaperWizardRoute>{navigation => <PaperPlanningView {...props} wizard={navigation} />}</PaperWizardRoute> : <PaperPlanningView {...props} />;
+  return wizard ? <PaperWizardRoute assessmentId={props.assessmentId}>{navigation => <PaperPlanningView {...props} wizard={navigation} />}</PaperWizardRoute> : <PaperPlanningView {...props} />;
 }
 
 function PaperPlanningView({ assessmentId, ownerId, breakdown, header, wizard, title = "Paper assessment" }: PlanningProps & { wizard?: PaperWizardNavigation }) {

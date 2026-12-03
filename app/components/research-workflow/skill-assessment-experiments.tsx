@@ -6,6 +6,10 @@ type Experiment = NonNullable<AssessmentBundle["wizard"]>["experiments"][number]
 type Claim = AssessmentBundle["claims"][number];
 type Run = AssessmentBundle["runs"][number];
 
+export function skillExperimentHeadingId(index: number) {
+  return `skill-experiment-${index}`;
+}
+
 export function groupExperimentRuns(experiments: Experiment[], runs: Run[]) {
   const byId = new Map(experiments.map(experiment => [experiment.id, experiment]));
   const byExperiment = new Map<Experiment, Run[]>();
@@ -30,7 +34,7 @@ export function groupExperimentRuns(experiments: Experiment[], runs: Run[]) {
   return { byExperiment, unassigned };
 }
 
-const outcomeLabel = {
+export const skillClaimOutcomeLabel = {
   untested: "Untested",
   inconclusive: "Inconclusive",
   reproduced: "Reproduced",
@@ -39,7 +43,7 @@ const outcomeLabel = {
 
 export function ClaimFindings({ claims }: { claims: Claim[] }) {
   return <ul className="space-y-2">{claims.map(claim => <li key={claim.id} className="space-y-1">
-    <p className="text-sm font-medium">{claim.id} · {outcomeLabel[claim.outcome]}</p>
+    <p className="text-sm font-medium">{claim.id} · {skillClaimOutcomeLabel[claim.outcome]}</p>
     <p className="whitespace-pre-wrap text-sm">{claim.finding}</p>
   </li>)}</ul>;
 }
@@ -111,7 +115,7 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
   return <ol role="list" aria-label="Planned experiments" className="space-y-4">
     {experiments.map((experiment, index) => {
       const number = `${prefix}.${sourceCount + index + 1}`;
-      const headingId = `skill-experiment-${index}`;
+      const headingId = skillExperimentHeadingId(index);
       const runs = evidence?.byExperiment.get(experiment) ?? [];
       const findings = evidence ? experiment.claim_ids.flatMap(id => {
         const claim = evidence.claims.get(id);
@@ -119,7 +123,7 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
       }) : [];
       return <li key={experiment.id ? `id:${experiment.id}` : number}>
         <section aria-labelledby={headingId} className="min-w-0 space-y-3 border-t py-3">
-          <h4 id={headingId} className="font-semibold"><span className="mr-2 tabular-nums text-muted-foreground">{number}</span> {experiment.title}</h4>
+          <h4 id={headingId} tabIndex={-1} className="scroll-mt-24 font-semibold"><span className="mr-2 tabular-nums text-muted-foreground">{number}</span> {experiment.title}</h4>
           <p className="text-sm text-muted-foreground">Claims {experiment.claim_ids.join(", ")}</p>
           {showCommands ? <ExperimentResources experiment={experiment} /> : null}
           {stage !== "breakdown" ? <ol role="list" className="space-y-4 border-l pl-3 text-sm sm:pl-5">

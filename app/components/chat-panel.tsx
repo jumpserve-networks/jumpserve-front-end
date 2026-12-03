@@ -10,6 +10,9 @@ import remarkGfm from "remark-gfm";
 import { createClient } from "@/lib/supabase/client";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { sendMessage, type AgentResponse, type ChatModule } from "@/lib/agent-api";
+import { ASSESSMENT_CHAT_ANSWER_LIMIT, ASSESSMENT_CHAT_MAX_MESSAGES, ASSESSMENT_CHAT_QUESTION_LIMIT,
+  assessmentChatQuestions, sendAssessmentMessage, type AssessmentChatContext } from "@/lib/assessment-chat";
+import { cn } from "@/lib/utils";
 
 interface Message {
   role: "user" | "assistant";
@@ -260,11 +263,16 @@ export function ChatPanel({
   userEmail,
   initialMessage = "",
   moduleId = "congestion-control-emulated",
+  assessment,
+  embedded = false,
 }: {
   userEmail?: string;
   initialMessage?: string;
   moduleId?: ChatModule;
+  assessment?: AssessmentChatContext;
+  embedded?: boolean;
 }) {
+  const assessmentChat = Boolean(assessment);
   const realWorld = moduleId === "congestion-control-real-world";
   const leoStudy = moduleId === "leo-emergency-failover";
   const ipv6Study = moduleId === "ipv6-dns-study";
@@ -277,12 +285,14 @@ export function ChatPanel({
   const [sidebarOpen, setSidebarOpen] = useState(!initialMessage);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [historyError, setHistoryError] = useState("");
+  const [sendError, setSendError] = useState("");
   const [supabase] = useState(() => createClient());
   const [sessionId, setSessionId] = useState(() => crypto.randomUUID());
   const conversationVersion = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const loadSessions = useCallback(async () => {
+    if (assessmentChat) return [];
     const { data, error } = await supabase
       .from("agent_sessions")
       .select("id, updated_at, messages")
@@ -298,7 +308,7 @@ export function ChatPanel({
           preview: extractPreview(s.messages),
         }))
       : null;
-  }, [supabase, userEmail, moduleId]);
+  }, [supabase, userEmail, moduleId, assessmentChat]);
 
   // Visits start empty. Saved messages load only when selected in the sidebar.
   useEffect(() => {
@@ -320,13 +330,20 @@ export function ChatPanel({
     const text = input.trim();
     if (!text || isLoading || !historyLoaded) return;
     const version = conversationVersion.current;
+    const message = { role: "user" as const, content: text };
 
     setInput("");
-    setMessages((prev) => [...prev, { role: "user", content: text }]);
+    setSendError("");
+    setMessages((prev) => [...prev, message]);
     setIsLoading(true);
 
     try {
-      const result: AgentResponse = await sendMessage(text, sessionId, await requireAccessToken(), moduleId);
+      const token = await requireAccessToken(undefined, assessment?.userId);
+      const result = assessment ? {
+        response: await sendAssessmentMessage(assessment, [...messages, message].slice(-ASSESSMENT_CHAT_MAX_MESSAGES)
+          .map(({ role, content }) => ({ role, content: role === "assistant" ? content.slice(0, ASSESSMENT_CHAT_ANSWER_LIMIT) : content })), token),
+        tool_events: [], provenance: undefined,
+      } : await sendMessage(text, sessionId, token, moduleId);
       if (version !== conversationVersion.current) return;
       setMessages((prev) => [
         ...prev,
@@ -336,10 +353,12 @@ export function ChatPanel({
       if (version !== conversationVersion.current) return;
       const errorMessage = err instanceof Error ? err.message : "Unable to send your message. Please try again.";
       setInput(text);
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: `Error: ${errorMessage}` },
-      ]);
+      if (assessmentChat) {
+        setMessages((prev) => prev.slice(0, -1));
+        setSendError(errorMessage);
+      } else {
+        setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${errorMessage}` }]);
+      }
     } finally {
       if (version === conversationVersion.current) {
         setIsLoading(false);
@@ -353,7 +372,8 @@ export function ChatPanel({
     conversationVersion.current += 1;
     setSessionId(crypto.randomUUID());
     setMessages([]);
-    setInput("");
+    setInput(assessment ? initialMessage : "");
+    setSendError("");
     setIsLoading(false);
     setHistoryLoaded(true);
   }
@@ -411,9 +431,11 @@ export function ChatPanel({
     "text-sm [&_table]:w-full [&_table]:border-collapse [&_table]:my-2 [&_th]:border [&_th]:border-border [&_th]:bg-slate-200/50 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 dark:[&_th]:bg-card [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5 [&_p]:my-1 [&_pre]:bg-slate-800 [&_pre]:text-slate-200 [&_pre]:rounded [&_pre]:p-2 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_code]:text-primary [&_h1]:text-lg [&_h1]:font-bold [&_h1]:my-2 [&_h2]:text-base [&_h2]:font-bold [&_h2]:my-2 [&_h3]:font-bold [&_h3]:my-1";
 
   return (
-    <div className="content-panel flex flex-col sm:flex-row h-[calc(var(--page-height)-8rem)] min-h-96 overflow-hidden rounded-lg border border-border bg-card dark:bg-background">
+    <div className={cn("flex flex-col overflow-hidden bg-card sm:flex-row dark:bg-background", embedded
+      ? "min-h-0 flex-1"
+      : "content-panel h-[calc(var(--page-height)-8rem)] min-h-96 rounded-lg border border-border")}>
       {/* Sidebar */}
-      <SessionSidebar
+      {assessmentChat ? null : <SessionSidebar
         sessions={sessions}
         activeSessionId={sessionId}
         onNewSession={handleNewSession}
@@ -421,14 +443,16 @@ export function ChatPanel({
         onDeleteSession={deleteSession}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen(false)}
-      />
+      />}
 
       {/* Main chat area */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Messages */}
         <div className="flex-1 overflow-y-auto space-y-4 p-4">
           {historyError && <p role="alert" className="text-sm text-destructive">{historyError}</p>}
-          {!sidebarOpen && (
+          {assessmentChat && messages.length > 0 ? <Button type="button" variant="outline" size="sm"
+            onClick={handleNewSession} disabled={isLoading}>New chat</Button> : null}
+          {!assessmentChat && !sidebarOpen && (
             <Button
               variant="ghost"
               size="sm"
@@ -446,10 +470,10 @@ export function ChatPanel({
             <div className="flex h-full items-center justify-center">
               <div className="text-center">
                 <p className="text-lg font-medium text-muted-foreground">
-                  {ipv6Study ? "Ask about IPv6 DNS evidence" : reliableStudy ? "Ask about ReliableSketch evidence" : http2Study ? "Ask about HTTP/2 evidence" : leoStudy ? "Ask about the LEO failover study" : realWorld ? "Ask about real-world test results" : "Ask me anything about your benchmarks"}
+                  {assessmentChat ? "Ask about this assessment" : ipv6Study ? "Ask about IPv6 DNS evidence" : reliableStudy ? "Ask about ReliableSketch evidence" : http2Study ? "Ask about HTTP/2 evidence" : leoStudy ? "Ask about the LEO failover study" : realWorld ? "Ask about real-world test results" : "Ask me anything about your benchmarks"}
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  {(ipv6Study ? [
+                  {(assessment ? [assessmentChatQuestions[assessment.step]] : ipv6Study ? [
                     "Which published DNS cells reproduce, and what remains untested?",
                     "Does the LGI comparison establish a causal effect?",
                     "Which sources were completely reviewed?",
@@ -540,10 +564,12 @@ export function ChatPanel({
 
         {/* Input */}
         <div className="border-t border-border p-4">
+          {sendError ? <p role="alert" className="mb-2 text-sm text-destructive">{sendError}</p> : null}
           <div className="flex items-end gap-2">
             <Textarea
               rows={3}
               aria-label="Chat message"
+              maxLength={assessmentChat ? ASSESSMENT_CHAT_QUESTION_LIMIT : undefined}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -552,7 +578,7 @@ export function ChatPanel({
                   handleSend();
                 }
               }}
-              placeholder={ipv6Study ? "Ask about DNS configurations, percentages, sources or discrepancies..." : reliableStudy ? "Ask about sketch accuracy, memory, or source coverage..." : http2Study ? "Ask about HTTP/2 cases, discrepancies, or sources..." : leoStudy ? "Ask about satellite capacity, placement, or source evidence..." : realWorld ? "Ask about EC2 test results, or paste a test ID..." : "Ask about benchmarks, results, or congestion control..."}
+              placeholder={assessmentChat ? "Ask about this assessment step…" : ipv6Study ? "Ask about DNS configurations, percentages, sources or discrepancies..." : reliableStudy ? "Ask about sketch accuracy, memory, or source coverage..." : http2Study ? "Ask about HTTP/2 cases, discrepancies, or sources..." : leoStudy ? "Ask about satellite capacity, placement, or source evidence..." : realWorld ? "Ask about EC2 test results, or paste a test ID..." : "Ask about benchmarks, results, or congestion control..."}
               disabled={isLoading}
               className="min-w-0 flex-1 resize-y rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-foreground transition focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30 disabled:opacity-60"
             />

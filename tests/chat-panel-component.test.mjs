@@ -54,6 +54,41 @@ async function send(value) {type(value); await act(async () => fireEvent.click(s
 const newChat = () => fireEvent.click(screen.getByRole('button', {name: '+ New Chat'}));
 async function open(id) {await act(async () => fireEvent.click(screen.getByRole('button', {name: new RegExp('^' + id)})));}
 
+test('assessment chat opens an editable draft and keeps its conversation scoped to the selected step', async t => {
+  const assessment = { assessmentId: '10000000-0000-4000-8000-000000000001', step: 'results', userId: 'fixture-owner' };
+  const draft = 'Explain the saved findings.';
+  let fail = false;
+  const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/research-verification/api/assessment-chat');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-token');
+    return fail ? Response.json({ error: 'Temporary failure' }, { status: 503 }) : Response.json({ response: 'Saved evidence answer' });
+  });
+  await show({ assessment, initialMessage: draft });
+  assert.equal(input().value, draft);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(queries, []);
+  await send('What was measured?');
+  assert.ok(screen.getByText('Saved evidence answer'));
+  fail = true;
+  await send('How much uncertainty is reported?');
+  assert.equal(input().value, 'How much uncertainty is reported?');
+  assert.ok(screen.getByRole('alert'));
+  fail = false;
+  await send(input().value);
+  assert.deepEqual(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body), {
+    assessment_id: assessment.assessmentId, step: 'results',
+    messages: [
+      { role: 'user', content: 'What was measured?' },
+      { role: 'assistant', content: 'Saved evidence answer' },
+      { role: 'user', content: 'How much uncertainty is reported?' },
+    ],
+  });
+  assert.deepEqual(sends, []);
+  fireEvent.click(screen.getByRole('button', {name: 'New chat'}));
+  assert.equal(input().value, draft);
+  assert.equal(screen.queryByText('Saved evidence answer'), null);
+});
+
 test('visits stay empty and query a bounded history by authenticated user and module', async () => {
   summaries = [saved('old', 'Earlier conversation')]; transcripts.old = [user('Earlier private question'), assistant('Earlier private answer')];
   await show({moduleId: 'congestion-control-real-world'});

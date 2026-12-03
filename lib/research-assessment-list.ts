@@ -1,34 +1,44 @@
-import { ASSESSMENTS_PATH } from "@/lib/test-modules";
-import { loadMyPaperCatalog, loadPaperCatalog, loadPaperMetadata, loadPrivatePaperCatalog, validPaperAuthors, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH } from "@/lib/test-modules";
+import { requireAccessToken } from "@/lib/browser-auth";
+import { readUploadedPaperTitle } from "@/lib/local-assessment-source";
+import { loadMyPaperCatalog, loadPaperCatalog, loadPaperMetadata, loadSavedPaperCatalog, validPaperAuthors, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
 import { encodeAssessmentCursor, newestAssessmentFirst } from "@/lib/research-assessment-cursor";
 
 export type AssessmentView = "card" | "table";
 export type AssessmentListOptions = { before?: string; mine?: boolean; inProgress?: boolean; name?: string; view?: AssessmentView };
 
 export function assessmentListPath({ before, mine = false, inProgress = false, name = "", view = "table" }: AssessmentListOptions = {}) {
+  const path = mine && !inProgress ? MY_ASSESSMENTS_PATH : ASSESSMENTS_PATH;
   const query = new URLSearchParams();
   if (inProgress) query.set("status", "in-progress");
-  else if (mine) query.set("mine", "1");
   if (view === "card") query.set("view", "card");
   if (name.trim()) query.set("name", name.trim());
   if (before) query.set("before", before);
-  return `${ASSESSMENTS_PATH}${query.size ? `?${query}` : ""}`;
+  return `${path}${query.size ? `?${query}` : ""}`;
+}
+
+export function assessmentListFilters({ before, name, view }: Record<string, string | string[] | undefined>) {
+  const cursor = Array.isArray(before) ? "invalid" : before;
+  const filter = typeof name === "string" ? name.trim() : "";
+  const layout: AssessmentView = view === "card" ? "card" : "table";
+  return { before: cursor, name: filter, view: layout };
 }
 
 const normalize = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 const matches = (paper: PaperAssessment, name: string) => normalize([paper.title, ...(paper.authors ?? []), paper.initiated_by].filter(Boolean).join(" ")).includes(name);
 
-async function signedInPage(userId: string, mine: boolean, before: string | undefined, signal: AbortSignal | undefined, fetcher: typeof fetch) {
-  const [catalog, privateCatalog] = await Promise.all([
-    mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher),
-    loadPrivatePaperCatalog({ userId, before, scope: mine ? "mine" : "all" }, signal, fetcher),
+async function visiblePage(userId: string | undefined, mine: boolean, before: string | undefined, signal: AbortSignal | undefined, fetcher: typeof fetch) {
+  const [catalog, savedCatalog] = await Promise.all([
+    userId && mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher),
+    loadSavedPaperCatalog({ userId, before, scope: userId ? mine ? "mine" : "all" : "public" }, signal, fetcher),
   ]);
+  if (!userId && !savedCatalog.papers.length) return catalog;
   // A preview may be shared while the two catalogues are loading. Keep the
   // canonical assessment if both snapshots contain the same identity.
-  const merged = new Map([...privateCatalog.papers, ...catalog.papers].map(paper => [paper.id, paper]));
+  const merged = new Map([...savedCatalog.papers, ...catalog.papers].map(paper => [paper.id, paper]));
   const papers = Array.from(merged.values()).sort(newestAssessmentFirst).slice(0, 10);
-  const more = merged.size > 10 || catalog.next_cursor !== null || privateCatalog.next_cursor !== null;
-  return { ...privateCatalog, papers, coverage: { papers: papers.length }, next_cursor: more ? encodeAssessmentCursor(papers[9]) : null };
+  const more = merged.size > 10 || catalog.next_cursor !== null || savedCatalog.next_cursor !== null;
+  return { ...savedCatalog, papers, coverage: { papers: papers.length }, next_cursor: more ? encodeAssessmentCursor(papers[9]) : null };
 }
 
 // Search the same catalogue used for cards. A matching page can
@@ -39,8 +49,7 @@ export async function loadAssessmentList({ before, userId, mine = Boolean(userId
 }, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
   if (name.length > 200) throw new Error("Use at most 200 characters in the name filter.");
   const search = normalize(name);
-  const read = (cursor: string | undefined, readSignal = signal) => userId
-    ? signedInPage(userId, mine, cursor, readSignal, fetcher) : loadPaperCatalog(cursor, readSignal, fetcher);
+  const read = (cursor: string | undefined, readSignal = signal) => visiblePage(userId, mine, cursor, readSignal, fetcher);
   if (!search) return read(before);
   const controller = new AbortController();
   const relay = () => controller.abort(signal?.reason);
@@ -48,6 +57,7 @@ export async function loadAssessmentList({ before, userId, mine = Boolean(userId
   const timer = setTimeout(() => controller.abort(new Error("The name filter took too long to load. Try again.")), 30000);
   const found: PaperAssessment[] = [], seen = new Set<string>(), cursors = new Set<string>();
   let cursor = before;
+  let titleToken: Promise<string> | undefined;
   try {
     for (let scanned = 0; scanned < 100; scanned++) {
       controller.signal.throwIfAborted();
@@ -57,7 +67,12 @@ export async function loadAssessmentList({ before, userId, mine = Boolean(userId
       async function bibliography() {
         while (!controller.signal.aborted && index < papers.length) {
           const i = index++, paper = papers[i];
-          if (!paper.private_preview && !matches(paper, search) && (paper.title === null || !validPaperAuthors(paper.authors))) {
+          if (matches(paper, search)) continue;
+          if (paper.run_status && userId && !paper.title) {
+            const token = await (titleToken ??= requireAccessToken("Sign in to view your assessment titles.", userId));
+            const title = await readUploadedPaperTitle(paper.id, token, controller.signal, fetcher);
+            papers[i] = { ...paper, title };
+          } else if (!paper.private_preview && (paper.title === null || !validPaperAuthors(paper.authors))) {
             const metadata = await loadPaperMetadata(paper.id, controller.signal, fetcher);
             papers[i] = { ...paper, title: paper.title ?? metadata.title, authors: paper.authors ?? metadata.authors };
           }

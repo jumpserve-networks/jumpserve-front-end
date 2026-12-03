@@ -4,10 +4,10 @@ import { PAPER_SOURCE_FORMAT_V6, paperSources, sourceLabeledPages } from "./pape
 import { validPaperDependencies } from "./paper-detail-dependencies";
 import { validDocumentEvidence, validItemEvidence, type PaperDocumentEvidence, type PaperItemEvidence } from "./paper-breakdown-evidence";
 import { paperSourceNavigation } from "./paper-evidence-index";
-import { PAPER_ASSESSMENT_MODEL, PAPER_ASSESSMENT_REASONING } from "./paper-assessment-model";
+import { PAPER_ASSESSMENT_MINI_MODEL, PAPER_ASSESSMENT_MODEL, PAPER_ASSESSMENT_REASONING } from "./paper-assessment-model";
 
 export const PAPER_INTAKE_MODEL = PAPER_ASSESSMENT_MODEL;
-export const PAPER_INTAKE_SUPPORTED_MODELS = [PAPER_INTAKE_MODEL, "gpt-5.4-mini-2026-03-17"] as const;
+export const PAPER_INTAKE_SUPPORTED_MODELS = [PAPER_INTAKE_MODEL, PAPER_ASSESSMENT_MINI_MODEL] as const;
 export const PAPER_INTAKE_POLICY_VERSION = "paper-intake-one-pass-v1";
 export const PAPER_INTAKE_MAX_TEXT_BYTES = 200_000;
 export const PAPER_INTAKE_MAX_PAGES = 200;

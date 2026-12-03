@@ -9,6 +9,8 @@ const {assessmentListPath,loadAssessmentList}=await import('../lib/research-asse
 const {encodeAssessmentCursor,newestAssessmentFirst}=await import('../lib/research-assessment-cursor.ts');
 const id='11111111-1111-4111-8111-111111111111';
 function fixture(){return {version:'research-paper-catalog-v1',access:'public-read-only',papers:[{id,title:null,created_at:'2026-10-22T00:00:00Z',workflow_status:'budget',published:false}],coverage:{papers:1},next_cursor:null};}
+const savedPath = '/research-verification/api/private-assessments';
+const emptySaved = (access = 'public-read-only') => Response.json({ ...fixture(), access, papers: [], coverage: { papers: 0 } });
 
 test('duplicate paper identities remain invalid even when the declared coverage count matches',()=>{
  const value=fixture();value.papers.push({...value.papers[0]});value.coverage.papers=2;assert.throws(()=>validatePaperCatalog(value),/invalid or incomplete/);
@@ -38,8 +40,8 @@ test('legacy personal catalogues reject a repeated paper even when the public cu
 test('name search rejects repeated inventories and cursor cycles and relays in-flight cancellation',async t=>{
  const original=process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;t.after(()=>{if(original===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL=original;});process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL='https://catalog.example.test';
  let page=0;const catalogue=fresh=>{page++;return {...fixture(),papers:Array.from({length:10},(_,index)=>({...fixture().papers[0],id:'50000000-0000-4000-8000-'+String(index+(fresh?page*10:0)).padStart(12,'0'),title:'Other paper',authors:['Known Author']})),coverage:{papers:10},next_cursor:'cursor-'+(fresh?page%2:page)};};
- for(const fresh of [false,true]){page=0;await assert.rejects(()=>loadAssessmentList({name:'unmatched'},undefined,async()=>Response.json(catalogue(fresh))),/repeated a page/);assert.equal(page,fresh?3:2);}
- page=0;await assert.rejects(()=>loadAssessmentList({name:'unmatched'},undefined,async()=>{const result=catalogue(true);result.next_cursor='page-'+page;return Response.json(result);}),/lookup limit/);assert.equal(page,100);
+ for(const fresh of [false,true]){page=0;await assert.rejects(()=>loadAssessmentList({name:'unmatched'},undefined,async url=>url.startsWith(savedPath)?emptySaved():Response.json(catalogue(fresh))),/repeated a page/);assert.equal(page,fresh?3:2);}
+ page=0;await assert.rejects(()=>loadAssessmentList({name:'unmatched'},undefined,async url=>{if(url.startsWith(savedPath)) return emptySaved();const result=catalogue(true);result.next_cursor='page-'+page;return Response.json(result);}),/lookup limit/);assert.equal(page,100);
  assert.equal((await loadAssessmentList({name:'   '},undefined,async()=>Response.json(fixture()))).papers.length,1);
  const controller=new AbortController();await assert.rejects(()=>loadAssessmentList({name:'unmatched'},controller.signal,async(_url,options)=>{controller.abort(new Error('Original name-filter cancellation'));assert.equal(options.signal.aborted,true);throw options.signal.reason;}),/Original name-filter cancellation/);
 });
@@ -50,9 +52,33 @@ test('legacy personal catalog scanning stops at its complete-page bound without 
 
 test('assessment view, name and ownership filters survive page links and encode names safely',()=>{
  const path=assessmentListPath({mine:true,view:'card',name:'  A&B / ?  ',before:'abc'}),url=new URL(path,'https://example.org');
- assert.equal(url.pathname,'/research-verification/assessments');assert.equal(url.searchParams.get('mine'),'1');assert.equal(url.searchParams.get('view'),'card');assert.equal(url.searchParams.get('name'),'A&B / ?');assert.equal(url.searchParams.get('before'),'abc');
+ assert.equal(url.pathname,'/research-verification/my-assessments');assert.equal(url.searchParams.has('mine'),false);assert.equal(url.searchParams.get('view'),'card');assert.equal(url.searchParams.get('name'),'A&B / ?');assert.equal(url.searchParams.get('before'),'abc');
  assert.equal(assessmentListPath(),'/research-verification/assessments');
  assert.equal(assessmentListPath({view:'table'}),'/research-verification/assessments');
+});
+
+test('the name filter can find an owned active assessment by its uploaded paper title', async t => {
+  const previous = process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;
+  t.after(() => { if (previous === undefined) delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL; else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL = previous; });
+  process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL = 'https://catalog.example.test';
+  const active = { ...fixture().papers[0], workflow_status:null, run_status:'running' };
+  const activeCatalogue = { ...fixture(), papers:[active] };
+  assert.throws(() => validatePaperCatalog(activeCatalogue), /invalid or incomplete/);
+  let titlesRead = 0;
+  const page = await loadAssessmentList({ userId:id, name:'in progress paper' }, undefined, async (url, options) => {
+    const request = new URL(url,'https://jumpserve.example.test');
+    assert.equal(options.headers.Authorization,'Bearer synthetic-test-token');
+    if (request.searchParams.get('action') === 'title') {
+      titlesRead++;
+      assert.equal(request.searchParams.get('assessment_id'),id);
+      return Response.json({ title:'In Progress Paper' });
+    }
+    return request.pathname === savedPath
+      ? Response.json({ ...activeCatalogue, access:'owner-read-only' }) : emptySaved('owner-read-only');
+  });
+  assert.equal(titlesRead,1);
+  assert.equal(page.papers[0].title,'In Progress Paper');
+  assert.equal(page.papers[0].run_status,'running');
 });
 
 test('name filtering crosses catalogue pages without skipping matching lookahead or mixing owner scope',async()=>{
@@ -61,7 +87,7 @@ test('name filtering crosses catalogue pages without skipping matching lookahead
  const encode=paper=>Buffer.from(JSON.stringify({created_at:paper.created_at,id:paper.id})).toString('base64url');
  const owned=new Set(papers.filter((_,i)=>i%3===0).map(p=>p.id));let reads=0;
  const fetcher=async(url,options)=>{
-  if(url.startsWith('/research-verification/api/private-assessments'))return Response.json({...fixture(),access:'owner-read-only',papers:[],coverage:{papers:0}});
+  if(url.startsWith(savedPath))return emptySaved(options.headers.Authorization?'owner-read-only':'public-read-only');
   const u=new URL(url);assert.equal(u.pathname,'/research/papers');reads++;
   const mine=u.searchParams.get('mine')==='1';assert.equal(options.headers.Authorization,mine?'Bearer synthetic-test-token':undefined);
   const before=u.searchParams.get('before'),boundary=before?JSON.parse(Buffer.from(before,'base64url').toString()):null;
@@ -90,14 +116,17 @@ test('personal catalogue interleaves private and shared results without leaks, d
   claim_counts:{reproduced:index,discrepant:0,inconclusive:1,untested:2},
  }));
  const shared=papers.filter((_,i)=>i%2===0), privateRows=[shared[0],...papers.filter((_,i)=>i%2===1)];
+ const publicResult = { ...privateRows.at(-1), visibility: 'public' };
+ delete publicResult.published;
  const calls=[];
  const fetcher=async(url,options)=>{
   const u=new URL(url,'https://jumpserve.example.test');calls.push(u.pathname);
   const local=u.hostname==='jumpserve.example.test';
-  const authenticated=local||u.searchParams.get('mine')==='1';
+  const publicSaved = local && u.searchParams.get('scope')==='public';
+  const authenticated=(local && !publicSaved)||u.searchParams.get('mine')==='1';
   assert.equal(options.headers.Authorization,authenticated?'Bearer synthetic-test-token':undefined);
   const before=u.searchParams.get('before'),edge=before?JSON.parse(Buffer.from(before,'base64url').toString()):null;
-  const rows=(local?privateRows:shared).filter(p=>!edge||newestAssessmentFirst(p,edge)>0).sort(newestAssessmentFirst);
+  const rows=(publicSaved?[publicResult]:local?privateRows:shared).filter(p=>!edge||newestAssessmentFirst(p,edge)>0).sort(newestAssessmentFirst);
   const page=rows.slice(0,10);
   const access=u.searchParams.get('scope')==='all'?'authenticated-read-only':authenticated?'owner-read-only':'public-read-only';
   return Response.json({...fixture(),access,papers:page,coverage:{papers:page.length},next_cursor:rows.length>10?encodeAssessmentCursor(page[9]):null});
@@ -118,14 +147,16 @@ test('personal catalogue interleaves private and shared results without leaks, d
  assert.deepEqual(all.papers,matches.papers);
  assert.deepEqual(all.papers[0].claim_counts,papers[23].claim_counts);
  assert.ok(calls.every(path=>path==='/research/papers'||path==='/research-verification/api/private-assessments'));
- calls.length=0;await loadAssessmentList({},undefined,fetcher);
- assert.deepEqual(calls,['/research/papers']);
+ calls.length=0;
+ const anonymous = await loadAssessmentList({},undefined,fetcher);
+ assert.deepEqual(calls,['/research/papers',savedPath]);
+ assert.deepEqual(anonymous.papers.filter(paper=>paper.private_preview), [{ ...publicResult, private_preview: true }]);
 });
 
 test('name filtering resolves missing bibliography and reports failures instead of false empty results',async()=>{
  const old=process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL;process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL='https://api.example.org';
  try{
-  const fetcher=async url=>url.includes('/title?')?Response.json({version:'research-paper-catalog-v1',access:'public-read-only',id,title:'Legacy Latency Paper',authors:['Åda Source']}):Response.json(fixture());
+  const fetcher=async url=>url.startsWith(savedPath)?emptySaved():url.includes('/title?')?Response.json({version:'research-paper-catalog-v1',access:'public-read-only',id,title:'Legacy Latency Paper',authors:['Åda Source']}):Response.json(fixture());
   const result=await loadAssessmentList({name:'ada'},undefined,fetcher);assert.equal(result.papers[0].title,'Legacy Latency Paper');assert.deepEqual(result.papers[0].authors,['Åda Source']);
   await assert.rejects(()=>loadAssessmentList({name:'ada'},undefined,async url=>url.includes('/title?')?new Response('{}',{status:503}):Response.json(fixture())),/retrieval failed/);
   await assert.rejects(()=>loadAssessmentList({name:'x'.repeat(201)},undefined,()=>assert.fail('No request')),/200 characters/);
@@ -138,7 +169,7 @@ test('paper metadata and null titles do not require or retain a publication stat
  assert.equal(paperWorkflowLabel('budget'),'Spending limit reached');assert.equal(paperWorkflowLabel('completed-with-blockers'),'Finished with gaps');assert.equal(paperWorkflowLabel(null),'Submitted');
 });
 test('private fields, duplicate identities, invalid states and incorrect coverage fail closed',()=>{
- for(const change of [q=>q.owner_id='private',q=>q.papers[0].paper_upload='private',q=>q.papers.push(q.papers[0]),q=>q.coverage.papers=0,q=>q.papers[0].workflow_status='reproduced',q=>q.next_cursor='abc',q=>q.papers[0].created_at='bad']){
+ for(const change of [q=>q.owner_id='private',q=>q.papers[0].paper_upload='private',q=>q.papers.push(q.papers[0]),q=>q.coverage.papers=0,q=>q.papers[0].workflow_status='reproduced',q=>q.next_cursor='abc',q=>q.papers[0].created_at='bad',q=>q.papers[0].visibility='private']){
   const q=fixture();change(q);assert.throws(()=>validatePaperCatalog(q),/invalid or incomplete/);
  }
 });
