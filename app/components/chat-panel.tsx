@@ -11,7 +11,7 @@ import { createClient } from "@/lib/supabase/client";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { sendMessage, type AgentResponse, type ChatModule } from "@/lib/agent-api";
 import { ASSESSMENT_CHAT_ANSWER_LIMIT, ASSESSMENT_CHAT_MAX_MESSAGES, ASSESSMENT_CHAT_QUESTION_LIMIT,
-  assessmentChatQuestions, sendAssessmentMessage, type AssessmentChatContext } from "@/lib/assessment-chat";
+  sendAssessmentMessage, type AssessmentChatContext } from "@/lib/assessment-chat";
 import { cn } from "@/lib/utils";
 
 interface Message {
@@ -473,7 +473,7 @@ export function ChatPanel({
                   {assessmentChat ? "Ask about this assessment" : ipv6Study ? "Ask about IPv6 DNS evidence" : reliableStudy ? "Ask about ReliableSketch evidence" : http2Study ? "Ask about HTTP/2 evidence" : leoStudy ? "Ask about the LEO failover study" : realWorld ? "Ask about real-world test results" : "Ask me anything about your benchmarks"}
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  {(assessment ? [assessmentChatQuestions[assessment.step]] : ipv6Study ? [
+                  {(assessment ? (initialMessage ? [initialMessage] : []) : ipv6Study ? [
                     "Which published DNS cells reproduce, and what remains untested?",
                     "Does the LGI comparison establish a causal effect?",
                     "Which sources were completely reviewed?",
@@ -506,7 +506,7 @@ export function ChatPanel({
                       onClick={() => setInput(suggestion)}
                       className="h-auto max-w-full whitespace-normal rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-border hover:text-primary dark:hover:border-primary/40"
                     >
-                      {suggestion}
+                      {assessment ? "Use suggested prompt" : suggestion}
                     </Button>
                   ))}
                 </div>

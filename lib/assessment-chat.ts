@@ -1,16 +1,9 @@
 import { isResearchId } from "@/lib/research-experiment-queue";
+import { PAPER_ASSESSMENT_STEPS, type PaperAssessmentStep } from "@/lib/paper-assessment-wizard";
 import { researchAssessmentStepPath } from "@/lib/research-pathways";
 import { ASSESSMENT_CHAT_API_PATH } from "@/lib/test-modules";
 
-export const assessmentChatQuestions = {
-  upload: "What paper was assessed, and what source information was recorded?",
-  breakdown: "What are the paper’s main claims and how did this assessment decide what to test?",
-  implementation: "How do the experiment steps test the paper’s claims?",
-  execution: "What setup and prerequisites were recorded for these experiments?",
-  results: "What did the experiments find, and which claims remain uncertain or untested?",
-};
-
-export type AssessmentChatStep = keyof typeof assessmentChatQuestions;
+export type AssessmentChatStep = PaperAssessmentStep;
 export type AssessmentChatMessage = { role: "user" | "assistant"; content: string };
 export type AssessmentChatContext = { assessmentId: string; step: AssessmentChatStep; userId: string };
 export const ASSESSMENT_CHAT_MAX_MESSAGES = 7;
@@ -19,7 +12,11 @@ export const ASSESSMENT_CHAT_ANSWER_LIMIT = 6000;
 export const ASSESSMENT_CHAT_BODY_LIMIT = 208_000;
 
 export function isAssessmentChatStep(value: unknown): value is AssessmentChatStep {
-  return typeof value === "string" && Object.hasOwn(assessmentChatQuestions, value);
+  return PAPER_ASSESSMENT_STEPS.some(step => step.id === value);
+}
+
+export function isAssessmentChatPrompt(value: unknown): value is string {
+  return typeof value === "string" && value.length <= ASSESSMENT_CHAT_QUESTION_LIMIT && !!value.trim();
 }
 
 export function assessmentChatPath(assessmentPath: string, step: AssessmentChatStep) {
@@ -32,6 +29,16 @@ export function assessmentChatDrawerPath(assessmentId: string, step: AssessmentC
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export async function loadAssessmentChatPrompt(step: AssessmentChatStep, token: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ step });
+  const response = await fetch(`${ASSESSMENT_CHAT_API_PATH}?${query}`, {
+    cache: "no-store", headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  const result: unknown = await response.json().catch(() => null);
+  return response.ok && record(result) && isAssessmentChatPrompt(result.prompt) ? result.prompt : null;
 }
 
 export function parseAssessmentChatRequest(value: unknown) {

@@ -130,6 +130,13 @@ const verifierResults = new Map();
 const coachReports = new Map();
 const papers = new Map();
 const sources = new Map();
+const chatPrompts = {
+  upload: 'Describe the saved metadata from the database.',
+  breakdown: 'List the primary claims.\nShow Claim | AI testing status.',
+  implementation: 'Review the saved steps from the database.',
+  execution: 'Describe the saved setup from the database.',
+  results: 'Summarize the recorded results from the database.',
+};
 let activeRun;
 let uploadTickets = 0;
 let failNextSubmission = false;
@@ -217,6 +224,12 @@ const fixture = createServer(async (req, res) => {
     return send(200, record?.study_id && !record.deleted ? record.bundle : null);
   }
   if (!service) return send(403, { message: 'Fixture service only' });
+  if (path === 'research_assessment_chat_prompts') {
+    assert.equal(req.method, 'GET');
+    assert.equal(url.searchParams.get('select'), 'prompt');
+    const step = url.searchParams.get('step').slice(3);
+    return send(200, Object.hasOwn(chatPrompts, step) ? [{prompt:chatPrompts[step]}] : []);
+  }
   if (path === 'research_uploaded_assessment_runs') {
     const query = url.searchParams;
     if (!activeRun || query.get('owner_id') !== 'eq.' + owner ||
@@ -697,6 +710,8 @@ try {
   assert.equal(await chatDrawer.getAttribute('data-side'), 'right');
   assert.equal(page.url(), stepOneUrl);
   const message = chatDrawer.getByRole('textbox', { name: 'Chat message' });
+  await message.waitFor();
+  assert.equal(await message.inputValue(), chatPrompts.upload);
   await message.fill('What metadata was saved?');
   const chatEndpoint = '**/research-verification/api/assessment-chat';
   await page.route(chatEndpoint, route => {
@@ -717,10 +732,39 @@ try {
   await chatDrawer.getByRole('button', {name:'Close'}).click();
   await chatDrawer.waitFor({state:'hidden'});
   assert.equal(page.url(), stepOneUrl);
+  const stepTwoUrl = review_url + '/step/2';
+  await page.goto(stepTwoUrl);
+  await page.getByRole('button', {name: 'Chat with AI'}).click();
+  await message.waitFor();
+  const claimPrompt = chatPrompts.breakdown;
+  assert.equal(await message.inputValue(), claimPrompt);
+  await message.clear();
+  await chatDrawer.getByRole('button', {name: 'Use suggested prompt'}).click();
+  assert.equal(await message.inputValue(), claimPrompt);
+  await page.route(chatEndpoint, route => {
+    assert.deepEqual(route.request().postDataJSON(), {
+      assessment_id: preview_id, step: 'breakdown', messages: [{role:'user', content:claimPrompt}],
+    });
+    return route.fulfill({json:{response:'| Claim | AI testing status |\n| --- | --- |\n| Relay preserves packet order | Incomplete coverage |'}});
+  });
+  await chatDrawer.getByRole('button', {name:'Send message'}).click();
+  const claimTable = chatDrawer.getByRole('table');
+  await claimTable.getByRole('columnheader', {name:'AI testing status'}).waitFor();
+  await claimTable.getByRole('cell', {name:'Incomplete coverage'}).waitFor();
+  await page.unroute(chatEndpoint);
+  chatPrompts.breakdown = 'Updated prompt read at runtime.';
+  await page.goto(stepTwoUrl + '?chat=1');
+  await message.waitFor();
+  assert.equal(await message.inputValue(), chatPrompts.breakdown);
+  delete chatPrompts.breakdown;
+  await page.reload();
+  await chatDrawer.getByText('The suggested prompt is unavailable. You can write your own question.').waitFor();
+  await message.waitFor();
+  assert.equal(await message.inputValue(), '');
   await page.goto(review_url + '/chat?step=execution');
   await page.waitForURL(review_url + '/step/4?chat=1');
   await chatDrawer.getByRole('textbox', {name:'Chat message'}).waitFor();
-  assert.match(await chatDrawer.getByRole('textbox', {name:'Chat message'}).inputValue(), /setup and prerequisites/);
+  assert.equal(await chatDrawer.getByRole('textbox', {name:'Chat message'}).inputValue(), chatPrompts.execution);
   await chatDrawer.getByRole('button', {name:'Close'}).click();
   await chatDrawer.waitFor({state:'hidden'});
   console.log('PASS assessment chat opens on the same step, retains its transcript and restores keyboard focus');

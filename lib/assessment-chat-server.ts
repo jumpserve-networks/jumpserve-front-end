@@ -29,7 +29,7 @@ function stepEvidence(bundle: AssessmentBundle, step: AssessmentChatStep) {
       return { authors: bundle.paper.authors, source_url: bundle.paper.url ?? null };
     case "breakdown":
       return { breakdown: excerpt(wizard?.breakdown ?? []),
-        claims: excerpt(claims.map(({ id, page, claim, criterion }) => ({ id, page, claim, criterion }))) };
+        claims: excerpt(claims.map(({ id, page, claim, criterion, outcome, finding }) => ({ id, page, claim, criterion, outcome, finding }))) };
     case "implementation":
       return {
         methods: excerpt(methods.map(({ title, procedure }) => ({ title, procedure }))),

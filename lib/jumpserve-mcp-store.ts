@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+import { isAssessmentChatPrompt, type AssessmentChatStep } from "@/lib/assessment-chat";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
@@ -38,6 +39,14 @@ const paperObject = (id: string) => `jumpserve-mcp/${id}.pdf`;
 const sourceObject = (owner: string, sha256: string) => `local-assessment-sources/${owner}/${sha256}.pdf`;
 type PaperStorage = ReturnType<Awaited<ReturnType<typeof serviceDatabase>>["storage"]["from"]>;
 type ServiceDatabase = Awaited<ReturnType<typeof serviceDatabase>>;
+
+export async function readAssessmentChatPrompt(step: AssessmentChatStep) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_assessment_chat_prompts")
+    .select("prompt").eq("step", step).maybeSingle();
+  if (error || !isAssessmentChatPrompt(data?.prompt)) throw new Error("JumpServe could not load the assessment chat prompt.");
+  return data.prompt;
+}
 
 export async function listSkillInstructionRevisions() {
   const db = await serviceDatabase();
