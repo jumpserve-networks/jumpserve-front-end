@@ -1,11 +1,28 @@
 import { getGoogleUser } from "@/lib/auth";
-import { ASSESSMENT_CHAT_BODY_LIMIT, parseAssessmentChatRequest } from "@/lib/assessment-chat";
+import { ASSESSMENT_CHAT_BODY_LIMIT, isAssessmentChatStep, parseAssessmentChatRequest } from "@/lib/assessment-chat";
 import { answerAssessmentQuestion, readAssessmentForChat } from "@/lib/assessment-chat-server";
 import { BoundedBodyError, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
+import { readAssessmentChatPrompt } from "@/lib/jumpserve-mcp-store";
 
 export const runtime = "nodejs";
 
 const json = (value: object, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
+
+export async function GET(request: Request) {
+  const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token) return json({ error: "Sign in to chat about this assessment." }, 401);
+  const query = new URL(request.url).searchParams;
+  const step = query.get("step");
+  if (query.size !== 1 || !isAssessmentChatStep(step)) {
+    return json({ error: "A valid assessment step is required." }, 400);
+  }
+  try {
+    if (!await getGoogleUser(token)) return json({ error: "Sign in to chat about this assessment." }, 401);
+    return json({ prompt: await readAssessmentChatPrompt(step) });
+  } catch {
+    return json({ error: "The suggested prompt is unavailable." }, 503);
+  }
+}
 
 export async function POST(request: Request) {
   const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];

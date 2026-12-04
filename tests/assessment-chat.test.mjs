@@ -27,6 +27,9 @@ const replacements = {
     return token === 'owner' || token === 'other' ? { id: token } : null;
   }`,
   '@/lib/jumpserve-mcp-store': `
+    export async function readAssessmentChatPrompt(step) {
+      return globalThis.__assessmentChatPrompt(step);
+    }
     export async function readSharedSkillAssessment(id) {
       return id === '${publicId}' ? globalThis.__assessmentChatBundle : null;
     }
@@ -44,7 +47,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source),
   };
 } });
-const { POST } = await import('../app/(modules)/research-verification/api/assessment-chat/route.ts');
+const { GET, POST } = await import('../app/(modules)/research-verification/api/assessment-chat/route.ts');
 hook.deregister();
 
 const messages = [{ role: 'user', content: 'Explain this evidence.' }];
@@ -77,6 +80,36 @@ test('assessment chat checks sign-in, visibility, and request shape before sendi
   assert.equal(calls.length, 1);
 });
 
+test('the prompt endpoint reads current text for a valid step and requires a Google session', async () => {
+  const reads = [];
+  let prompt = 'A newly published prompt.\nKeep the line break.';
+  globalThis.__assessmentChatPrompt = async step => {
+    reads.push(step);
+    if (!prompt) throw new Error('Private database error');
+    return prompt;
+  };
+  const get = (query, token) => GET(new Request('https://jumpserve.example/research-verification/api/assessment-chat?' + query, {
+    headers: token ? { Authorization: 'Bearer ' + token } : {},
+  }));
+  assert.equal((await get('step=breakdown')).status, 401);
+  assert.equal((await get('step=breakdown', 'invalid')).status, 401);
+  assert.equal((await get('step=queue', 'owner')).status, 400);
+  assert.equal((await get('step=upload&step=results', 'owner')).status, 400);
+  assert.deepEqual(reads, []);
+  const first = await get('step=breakdown', 'other');
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await first.json(), { prompt });
+  prompt = 'Updated in the database.';
+  assert.deepEqual(await (await get('step=breakdown', 'other')).json(), { prompt });
+  prompt = '';
+  const unavailable = await get('step=upload', 'owner');
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { error: 'The suggested prompt is unavailable.' });
+  assert.deepEqual(reads, ['breakdown', 'breakdown', 'upload']);
+  assert.deepEqual(calls, []);
+});
+
 test('assessment chat grounds each turn in its saved step and omits executable inputs and attachments', async () => {
   const expected = {
     upload: ['authors', 'source_url'],
@@ -98,6 +131,7 @@ test('assessment chat grounds each turn in its saved step and omits executable i
     assert.deepEqual(sent.messages, messages);
     assert.doesNotMatch(input.input, /fixture executable|pdf_copy|sha256/);
     if (step === 'upload') assert.deepEqual(sent.evidence, { authors: bundle.paper.authors, source_url: bundle.paper.url });
+    if (step === 'breakdown') assert.deepEqual(sent.evidence.claims.records, bundle.claims);
     if (step === 'results') assert.deepEqual(sent.evidence.runs.records[0].measurements, bundle.runs[0].measurements);
   }
 });

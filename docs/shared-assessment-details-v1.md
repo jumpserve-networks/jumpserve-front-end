@@ -35,6 +35,16 @@ authentication and backend owner checks. A pasted or prefetched URL cannot
 authorize a launch; the existing one-time same-tab intent is required to resume
 an action after sign-in.
 
+## Assessment chat prompts
+
+Apply the infrastructure migration `202612040001_jumpserve_assessment_chat_prompts.sql`
+before releasing the database-backed chat drawer. It seeds one editable draft
+for each step in `public.research_assessment_chat_prompts`. Update the `prompt`
+for a step in Supabase to change the draft shown when its drawer loads. The
+website reads the current draft through the Google-authenticated assessment
+chat endpoint. The application has read access to the table, and a missing
+draft leaves the chat box available for a custom question.
+
 After an authorized deployment, run
 `npm run verify:research:assessments:production -- <merge-revision>` to check the
 exact production version, Table/Card views, assessment metadata, saved-link redirects,
