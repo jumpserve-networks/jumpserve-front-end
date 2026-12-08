@@ -2,7 +2,7 @@
 
 The configured owner starts a batch from **Training Batches** at
 `/research-verification/training-batches` by clicking **Start synthetic batch**
-and choosing **Training Set 1**, **Training Set 2**, or **Training Set 3**. The
+and choosing a training set. Training Set 4 has 15 papers with five claims each. The
 site assigns the next positive integer ID, records the request and dispatches a fixed AWS Systems Manager
 command. The selected set appears in batch history and details. The browser opens
 `/research-verification/training-batch/<id>` after
@@ -50,8 +50,8 @@ codex mcp login jumpserve --no-browser --scopes assessments:share,assessments:re
 
 Open the printed link yourself and approve the connection. When the owner requests a run, call
 `start_training_batch` with a freshly generated `request_id` UUID. Pass
-`training_set: "training-set-2"` or `training_set: "training-set-3"` to select
-that set. An omitted set uses Training Set 1. The tool returns the numeric ID,
+`training_set: "training-set-4"` to select Training Set 4. An omitted set uses
+Training Set 1. The tool returns the numeric ID,
 selected set, and detail URL.
 Reuse the same UUID and set if the response is lost or the start is unconfirmed.
 The UUID maps to the same batch, and the coordinator guards
@@ -188,8 +188,8 @@ coordinator has no active batch, set these in its
 
 ### Operations
 
-The coordinator runner accepts `--training-set training-set-3` to select Training
-Set 3. An omitted flag uses Training Set 1.
+The coordinator runner accepts `--training-set training-set-4` to select Training
+Set 4. An omitted flag uses Training Set 1.
 
 Inspect a numbered unit with `sudo journalctl -u jumpserve-training-batch@<id>.service`.
 Cancel it with `sudo systemctl stop jumpserve-training-batch@<id>.service`.
