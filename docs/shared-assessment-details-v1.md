@@ -78,11 +78,13 @@ page every ten seconds using only saved statuses. It reads no source text or
 model responses and triggers no work. Deleted papers, ideas, unknown progress
 and failed reads never receive an invented step; stale retained steps are labeled.
 
-Filtered pages retain ten matches and use the last displayed match as their
-keyset boundary; lookahead cannot skip matches on the same underlying page.
-Missing bibliography uses the existing bounded metadata endpoint with two
-concurrent reads. Filtering is bounded to 100 catalogue pages and 30 seconds;
-failed or incomplete reads show an error, never an incomplete "no matches" result.
+Filtered pages show ten matches using a short-lived catalogue snapshot scoped to
+the viewer and search term. Search reads the saved and legacy catalogues in
+parallel, using up to 150 saved records per request. Each page uses the last
+displayed match as its keyset boundary. The same snapshot supports sorting and
+moving between filtered pages. Missing bibliography uses the bounded metadata
+endpoint with up to six concurrent reads. Filtering is bounded to 100 pages per
+catalogue and 30 seconds. Failed or incomplete reads show an error.
 This adds no database grants, model calls, assessment changes or write endpoints.
 
 The same page embeds the four-step wizard for the authenticated paper owner,

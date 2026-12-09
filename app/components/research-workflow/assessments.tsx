@@ -14,7 +14,8 @@ import { researchAssessmentPath } from "@/lib/research-pathways";
 import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { ASSESSMENT_PAGE_SIZE, CLAIM_OUTCOMES, type ClaimCounts, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
 import { assessmentStepLabel, loadAssessmentWizardProgress, type AssessmentStep } from "@/lib/assessment-wizard-progress";
-import { assessmentListPath, loadAssessmentList, type AssessmentListOptions, type AssessmentSort, type AssessmentView } from "@/lib/research-assessment-list";
+import { assessmentListPath, loadAssessmentList, type AssessmentListCache, type AssessmentListOptions, type AssessmentSort, type AssessmentView } from "@/lib/research-assessment-list";
+import { cn } from "@/lib/utils";
 import { PaperAuthors, usePaperBibliography } from "./paper-bibliography";
 import { ResearchHeader } from "./header";
 import { DeleteAssessment } from "./delete-assessment";
@@ -101,16 +102,19 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
   const [failedProgressIds, setFailedProgressIds] = useState("");
   const [progressRevision, setProgressRevision] = useState(0);
   const deletedIds = useRef(new Set<string>());
+  const listCache = useRef<AssessmentListCache>({});
   const requestedSort = view === "table" ? sort : undefined;
   const loadedSort = page?.sort ?? newestSort;
   const data = page?.data;
   const paging = page !== null && (page.cursors !== cursors || page.sort !== requestedSort) && !error;
+  const sorting = paging && view === "table" && page.sort !== requestedSort;
   const visiblePapers = useMemo(() => page?.sort
     ? data?.papers.slice(sortedIndex * ASSESSMENT_PAGE_SIZE, (sortedIndex + 1) * ASSESSMENT_PAGE_SIZE)
     : data?.papers, [data, page?.sort, sortedIndex]);
   const hasPrevious = page?.sort ? sortedIndex > 0 : (page?.cursors.length ?? 0) > 1;
   const hasNext = page?.sort ? (sortedIndex + 1) * ASSESSMENT_PAGE_SIZE < page.data.papers.length : Boolean(data?.next_cursor);
   function removed(id: string) {
+    listCache.current.snapshot = undefined;
     deletedIds.current.add(id); setDeleted(id);
     setPage(value => value ? { ...value, data: withoutDeleted(value.data, deletedIds.current) } : value);
     setRevision(value => value + 1);
@@ -124,7 +128,7 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
     const direction = column === current.column
       ? current.direction === "ascending" ? "descending" : "ascending"
       : column === "reproduced" || column === "submitted" ? "descending" : "ascending";
-    setSort(column === newestSort.column && direction === newestSort.direction ? undefined : { column, direction });
+    setSort({ column, direction });
     goToPage([undefined]);
   }
   const cataloguePapers = useMemo(() => visiblePapers?.filter(paper => !paper.private_preview && !paper.run_status), [visiblePapers]);
@@ -168,7 +172,9 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
     async function refresh(polling = false) {
       if (!polling || !document.hidden) {
         try {
-          const value = await loadAssessmentList({ userId, mine, before: cursors.at(-1), name, ...(requestedSort && { sort: requestedSort }) }, signal);
+          const value = await loadAssessmentList({ userId, mine, before: cursors.at(-1), name,
+            ...(requestedSort && { sort: requestedSort }),
+            ...((name || requestedSort) && { listCache: listCache.current }) }, signal);
           if (signal.aborted) return;
           const data = withoutDeleted(value, deletedIds.current);
           hasActiveRuns = data.papers.some(paper => !!paper.run_status);
@@ -184,7 +190,11 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [cursors, requestedSort, userId, mine, name, revision]);
-  const loadError = error ? <div role="alert" className="content-panel space-y-3 rounded-lg border p-4 text-sm"><p>{error}</p><Button variant="outline" onClick={() => { setError(""); setRevision(value => value + 1); }}>Try again</Button></div> : null;
+  const loadError = error ? <div role="alert" className="content-panel space-y-3 rounded-lg border p-4 text-sm"><p>{error}</p><Button variant="outline" onClick={() => {
+    listCache.current.snapshot = undefined;
+    setError("");
+    setRevision(value => value + 1);
+  }}>Try again</Button></div> : null;
   return <>
     {page && (hasPrevious || hasNext) ? <nav aria-label="Assessment pages" className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
       <Button type="button" size="sm" variant="outline" className="aria-disabled:opacity-50" disabled={paging || !hasPrevious} focusableWhenDisabled onClick={() => {
@@ -198,12 +208,12 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
       {mine && page.cursors.length > 2 ? <Button type="button" size="sm" variant="ghost" disabled={paging} onClick={() => goToPage([undefined])}>Newest assessments</Button> : null}
     </nav> : null}
     <div className="mt-3 w-full min-w-0 space-y-6">
-      {paging ? <p role="status" className="text-sm text-muted-foreground">{page.sort !== requestedSort ? "Sorting assessments…" : "Loading assessments…"}</p> : null}
       {deleted ? <p role="status" className="text-sm">Assessment deleted.</p> : null}
       {progressError ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm"><p>Assessment steps could not be refreshed. Previously retrieved steps may be stale.</p><Button size="sm" variant="outline" onClick={() => setProgressRevision(value => value + 1)}>Retry steps</Button></div> : null}
       {!page ? loadError ?? <p role="status">{name ? "Filtering assessments…" : "Loading paper assessments…"}</p> : <>
         {loadError}
-        {!page.data.papers.length ? <section className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <div aria-busy={paging} className="content-panel rounded-lg border"><Table className="min-w-[58rem]">
+        <div className={cn("relative isolate", view === "table" && page.data.papers.length > 0 && "content-panel rounded-lg border")}>
+        {!page.data.papers.length ? <section aria-busy={paging} className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <Table aria-busy={paging} className="min-w-[58rem]">
           <TableCaption className="sr-only">Assessments</TableCaption>
           <TableHeader><TableRow>{assessmentColumns.map(column => {
             const direction = loadedSort.column === column.id ? loadedSort.direction : undefined;
@@ -223,7 +233,7 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
             <TableCell className="whitespace-normal align-top"><LocalDateTime value={paper.created_at} /></TableCell>
             {ownerId ? <TableCell className="align-top">{paper.private_preview || paper.run_status ? null : <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} />}</TableCell> : null}
           </TableRow>)}</TableBody>
-        </Table></div> : <div aria-busy={paging} className="grid gap-4 md:grid-cols-2">{papers?.map(paper =>
+        </Table> : <div aria-busy={paging} className="grid gap-4 md:grid-cols-2">{papers?.map(paper =>
             <article key={paper.id} data-paper-id={paper.id} className="content-panel relative space-y-3 rounded-lg border p-5 focus-within:ring-2 focus-within:ring-ring">
               <h2 className="break-words font-semibold"><Link className="underline after:absolute after:inset-0 after:rounded-lg" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>{paper.displayTitle}</Link></h2>
               <PaperAuthors authors={paper.authors} loading={paper.authorsLoading} />
@@ -234,6 +244,10 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
               {ownerId && !paper.private_preview && !paper.run_status ? <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} /> : null}
             </article>
           )}</div>}
+          {paging ? <div role="status" className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center rounded-lg bg-background/65 px-4 pt-12 text-sm font-medium text-foreground backdrop-blur-xs">
+            {sorting ? "Sorting assessments…" : "Loading assessments…"}
+          </div> : null}
+        </div>
       </>}
     </div>
   </>;
