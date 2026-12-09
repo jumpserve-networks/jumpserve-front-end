@@ -28,7 +28,9 @@ const replacements = {
       return {bundle:state.preview.bundle,owner,pdfReady:owner&&state.preview.pdfReady};
     }
     export async function readLocalAssessmentSource(owner,assessmentId){globalThis.__routeState.sourceReads??=[];globalThis.__routeState.sourceReads.push({owner,assessmentId});return globalThis.__routeState.source??null;}
-    export function uploadedAssessmentCoordinator(){return globalThis.__routeState.coordinator??null;}
+    export async function assessmentMaterialsContext(){return globalThis.__routeState.materialsContext??null;}
+    export function uploadedAssessmentStartsEnabled(){return Boolean(globalThis.__routeState.hostedStarts);}
+    export async function assessmentMaterialsAvailable(){return Boolean(globalThis.__routeState.materialsAvailable);}
     export async function readUploadedAssessmentStatus(){return globalThis.__routeState.uploadStatus??null;}
     export async function listSkillInstructionRevisions(){const state=globalThis.__routeState;state.skillHistoryReads=(state.skillHistoryReads??0)+1;if(state.skillHistoryError)throw state.skillHistoryError;return state.skillHistory??[];}
     export async function getSkillInstructions(role,versionId){const state=globalThis.__routeState;state.skillRead={role,versionId};if(state.skillHistoryError)throw state.skillHistoryError;return state.skillRevision??null;}
@@ -507,6 +509,7 @@ test('numbered step links remain publicly readable and cannot authorize an actio
 
 test('new assessment shows the upload form and redirects saved upload links to Step 1',async()=>{
  await assert.rejects(pages.newPaper.default(props({}, {assessment:ID})), {code:'NEXT_REDIRECT',url:stepPath(1)});
+ state.hostedStarts=true;
  const document=await renderPage('newPaper');
  assert.equal(capture('PaperIntake'),undefined);assert.equal(capture('PaperAssessmentSteps'),undefined);
  assert.equal(capture('LocalAssessmentUpload'),undefined);
@@ -517,13 +520,15 @@ test('new assessment shows the upload form and redirects saved upload links to S
  assert.doesNotMatch(document.body.textContent,/Share an assessment|View saved assessments/);
  assert.deepEqual(state.authPaths,[]);
  state.user=google();
+ state.hostedStarts=false;
  const unavailable=await renderPage('newPaper');
- assert.equal(capture('LocalAssessmentUpload').ownerId,state.user.id);
+ assert.equal(capture('LocalAssessmentUpload'),undefined);
  assert.ok(unavailable.querySelector('[data-boundary="AssessmentStartUnavailable"]'));
  assert.doesNotMatch(unavailable.body.textContent, /JumpServe will run experiments/);
- state.coordinator=OTHER;
+ state.hostedStarts=true;
  const hosted=await renderPage('newPaper');
- assert.equal(capture('LocalAssessmentUpload').hosted,true);
+ assert.equal(capture('LocalAssessmentUpload').ownerId,state.user.id);
+ assert.equal(capture('LocalAssessmentUpload').materialsAvailable,false);
  assert.equal(hosted.querySelector('[data-boundary="AssessmentStartUnavailable"]'),null);
  assert.equal(state.sourceReads,undefined);
 });

@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentCoordinator, listInProgressAssessments, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -80,7 +80,7 @@ function mockSupabaseEnvironment(t) {
   }
 }
 
-test('every signed-in uploader can queue the verified PDF in their own account', async () => {
+test('every signed-in uploader can queue the verified PDF in their own account with hosted starts enabled', async t => {
   const body = { action: 'start', assessment_id: assessmentId, ...identity };
   const post = (value, bearer) => start(request('/research-verification/api/assessment-source', value, bearer));
   assert.equal((await post(body)).status, 401);
@@ -94,6 +94,11 @@ test('every signed-in uploader can queue the verified PDF in their own account',
   assert.equal((await post({ ...body, visibility: 'public' }, 'uploader-access')).status, 409);
   assert.equal((await post({ ...body, visibility: 'unlisted' }, 'uploader-access')).status, 400);
   assert.equal((await post({ ...body, action: 'verify', visibility: 'public' }, 'uploader-access')).status, 400);
+  const previous = process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED;
+  t.after(() => { process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED = previous; });
+  process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED = 'false';
+  assert.equal((await post(body, 'uploader-access')).status, 404);
+  assert.equal((await post({ ...body, action: 'reserve' }, 'uploader-access')).status, 404);
 });
 
 test('assessment status requires the uploader and returns only the current phase', async () => {

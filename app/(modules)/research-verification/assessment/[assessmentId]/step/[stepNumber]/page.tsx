@@ -8,7 +8,7 @@ import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/s
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
 import { SkillAssessmentHeader } from "@/app/components/research-workflow/skill-assessment-header";
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
-import { readCompletedSkillAssessment, readLocalAssessmentSource, readSharedSkillAssessment, readUploadedAssessmentStatus, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readSharedSkillAssessment, readUploadedAssessmentStatus, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import type { UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-server";
@@ -38,7 +38,7 @@ async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfR
   return <main className={shared ? "mx-auto max-w-6xl space-y-7 px-4 py-6" : "mx-auto max-w-5xl space-y-7 px-4 py-8"} data-testid="assessment-detail">
     <meta name="robots" content="noindex, nofollow" />
     {ownerId && (status || !paper) ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={ownerId}
-      source={source ?? null} status={status ?? null} unavailable={unavailable} hosted={!!uploadedAssessmentCoordinator()}
+      source={source ?? null} status={status ?? null} unavailable={unavailable} hosted={uploadedAssessmentStartsEnabled()}
       paper={paperHeader} pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} /> : paperHeader ? <>
       <PaperAssessmentSteps path={path} assessment implementation execution results />
       <SkillAssessmentHeader paper={paperHeader} assessmentId={assessmentId} step="upload" pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} />
@@ -80,9 +80,15 @@ export default async function AssessmentStepPage({ params, searchParams }: {
     assessmentId, ownerId: user?.id, paper: bundle?.paper, shared: Boolean(sharedSkill), pdfReady: privateSkill?.pdfReady, status, chatInitiallyOpen,
   });
   if (bundle) {
+    const materials = current === "results" && user && privateSkill?.owner && uploadedAssessmentStartsEnabled()
+      ? await assessmentMaterialsContext(user.id, assessmentId).catch(() => null) : null;
     return <main className={sharedSkill ? "mx-auto max-w-6xl px-4 py-6" : "mx-auto max-w-5xl px-4 py-8"} data-testid="assessment-detail">
       {!sharedSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
-      <SkillAssessment bundle={bundle} assessmentId={assessmentId} current={current} query={query} pdfReady={privateSkill?.pdfReady} chatInitiallyOpen={chatInitiallyOpen} />
+      <SkillAssessment bundle={bundle} assessmentId={assessmentId} current={current} query={query} pdfReady={privateSkill?.pdfReady}
+        chatInitiallyOpen={chatInitiallyOpen} {...(materials && user ? {
+          materialsOwner: materials.available ? { assessmentId, ownerId: user.id } : undefined,
+          materialsReceipt: materials.receipt, resumedFrom: materials.resumedFrom,
+        } : {})} />
     </main>;
   }
   const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);

@@ -260,7 +260,7 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       return receipt({ action: 'generator', assessment_id: id, bundle }, 'generator_result_id');
     },
     async claimUploadedAssessment(leaseId, key) {
-      const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId }, key);
+      const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId, supports_materials: true }, key);
       return response.job;
     },
     recordUploadedAssessmentMilestone: (id, leaseId, stage, key) => post({ action: 'record_uploaded_assessment_milestone',

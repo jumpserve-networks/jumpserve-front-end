@@ -1,6 +1,6 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { isAssessmentVisibility, isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     return failure("JumpServe could not verify your sign-in. Try again.", 503);
   }
   if (!ownerId) return failure("Sign in with Google to upload a paper.", 401);
+  if (!cli && !uploadedAssessmentStartsEnabled()) return failure("Hosted assessment starts are unavailable.", 404);
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     return failure("A JSON request is required.", 415);
   }
@@ -53,8 +54,8 @@ export async function POST(request: Request) {
         : { status: ticket.status, path: ticket.path, token: ticket.token }, { headers });
     }
     if (action === "verify" || action === "start") {
-      if (action === "start" && (cli || !uploadedAssessmentCoordinator())) {
-        return failure("EC2 assessment starts are unavailable.", 404);
+      if (action === "start" && cli) {
+        return failure("Hosted assessment starts are unavailable.", 404);
       }
       const source = await readLocalAssessmentSource(ownerId, assessment_id);
       if (!source || source.sha256 !== sha256 || source.byte_count !== byte_count) {

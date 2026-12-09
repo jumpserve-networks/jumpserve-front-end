@@ -43,6 +43,11 @@ async function main() {
       input.authorArtifacts = join(review.caseDirectory, 'author-artifacts');
       await verifyAuthorArtifacts(input.authorArtifacts, paperSha256);
     }
+    if (job.assessmentMaterials === true) {
+      if (!job.offlineExperiments) throw new Error('Supporting materials require an isolated Generator worker.');
+      input.assessmentMaterials = join(review.caseDirectory, 'assessment-materials');
+      input.followUp = job.followUp === true;
+    }
   } else if (job.role === 'verifier') {
     input = { ...review, guidance: job.guidance, rubric: job.rubric };
     onActivity?.({ kind: 'review_preflight' });

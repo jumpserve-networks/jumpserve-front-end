@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, open, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
 import { isPaperSha256 } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
@@ -110,24 +111,47 @@ export async function runUploadedAssessmentPool(volumes, { claim, run, signal,
   return !signal.aborted && failed.size === 0;
 }
 
-async function downloadPaper(source, signal) {
+async function downloadInput(source, pathPrefix, signal, origin) {
   const url = new URL(source.download_url);
   if (url.protocol !== 'https:' || url.username || url.password ||
-      !url.pathname.startsWith('/storage/v1/object/sign/research-paper-uploads/local-assessment-sources/')) {
-    throw new Error('The coordinator did not receive a private PDF download ticket.');
+      (origin && url.origin !== origin) || !url.pathname.startsWith(pathPrefix)) {
+    throw new Error('The coordinator did not receive a valid private input download ticket.');
   }
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
-  if (!response.ok || !response.body) throw new Error('The coordinator could not download the PDF.');
+  if (!response.ok || !response.body) throw new Error('The coordinator could not download an assessment input.');
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.byteLength;
-    if (size > source.byte_count) throw new Error('The downloaded PDF exceeds its verified size.');
+    if (size > source.byte_count) throw new Error('The downloaded input exceeds its verified size.');
     chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks, size);
-  if (size !== source.byte_count || sha256(bytes) !== source.sha256) throw new Error('The downloaded PDF did not match the upload.');
+  if (size !== source.byte_count || sha256(bytes) !== source.sha256) throw new Error('The downloaded input did not match its recorded identity.');
   return bytes;
+}
+
+export async function stageAssessmentMaterials(materials, source, directory, signal) {
+  if (!materials) return undefined;
+  const { files, repository, clarification, target } = materials;
+  if (!Array.isArray(files) || files.length > 2 || new Set(files.map(file => file.slot)).size !== files.length) {
+    throw new Error('The assessment materials manifest is invalid.');
+  }
+  await mkdir(directory, { mode: 0o700 });
+  const origin = new URL(source.download_url).origin;
+  const manifestFiles = [];
+  for (const item of files) {
+    const file = parseMaterialFile(item);
+    if (!file || !['file', 'archive'].includes(item.slot)) throw new Error('The assessment material is invalid.');
+    const folder = join(directory, item.slot);
+    const bytes = await downloadInput(item, `/storage/v1/object/sign/${ASSESSMENT_MATERIALS_BUCKET}/`, signal, origin);
+    await mkdir(folder, { mode: 0o700 });
+    await writeFile(join(folder, file.name), bytes, { flag: 'wx', mode: 0o600 });
+    manifestFiles.push({ ...file, path: `${item.slot}/${file.name}` });
+  }
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify({ repository, clarification, target, files: manifestFiles }),
+    { flag: 'wx', mode: 0o600 });
+  return directory;
 }
 
 async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal }) {
@@ -135,6 +159,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   const assessmentId = source?.assessment_id;
   if (!isResearchId(assessmentId)) throw new Error('Invalid uploaded-assessment claim.');
   const reported = new Set();
+  let materialsDirectory;
   let milestoneWrites = Promise.resolve();
   const report = stage => {
     if (reported.has(stage)) return;
@@ -149,7 +174,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
         source.byte_count < 1 || source.byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
       throw new Error('The claimed PDF identity is invalid.');
     }
-    const bytes = await downloadPaper(source, signal);
+    const bytes = await downloadInput(source, '/storage/v1/object/sign/research-paper-uploads/local-assessment-sources/', signal);
     const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
     await mkdir(runs, { recursive: true, mode: 0o700 });
     const directory = await mkdtemp(join(runs, `${assessmentId}-`));
@@ -158,6 +183,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     await writeFile(paths.paper, bytes, { flag: 'wx', mode: 0o600 });
     const authorArtifacts = await stageAuthorArtifacts(process.env.JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY, source.sha256,
       join(directory, 'author-artifacts'), signal);
+    materialsDirectory = job.materials ? join(directory, 'assessment-materials') : undefined;
+    const assessmentMaterials = await stageAssessmentMaterials(job.materials, source, materialsDirectory, signal);
     const snapshot = join(directory, 'skills');
     await mkdir(snapshot, { mode: 0o700 });
     const { guidance, workflowFiles } = await stageBatchGuidance({ skillsDirectory, snapshot,
@@ -169,18 +196,24 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     report('provisioning');
     await withWorkerMilestones(join(directory, 'ec2-generator', 'activity.jsonl'), report, () =>
       workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
-        guidance: pinned, assessmentId, signal, authorArtifacts }));
+        guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(job.materials?.target) }));
     report('validating');
     const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, paths, pinned);
     report('saving');
     await flush();
-    await results.finishUploadedAssessment(assessmentId, lease, JSON.parse(artifact), key);
+    const bundle = JSON.parse(artifact);
+    if (job.materials?.target) assertMaterialsTarget(job.materials.target, bundle.claims);
+    await results.finishUploadedAssessment(assessmentId, lease, bundle, key);
     console.log(`Saved uploaded assessment ${assessmentId}.`);
   } catch (error) {
     await flush();
     await results.failUploadedAssessment(assessmentId, lease, key).catch(() => {});
     console.error(`Uploaded assessment ${assessmentId} did not complete.`);
     throw error;
+  } finally {
+    if (materialsDirectory) await rm(materialsDirectory, { recursive: true, force: true }).catch(() => {
+      console.warn(`Could not clean up the staged inputs for uploaded assessment ${assessmentId}.`);
+    });
   }
 }
 
