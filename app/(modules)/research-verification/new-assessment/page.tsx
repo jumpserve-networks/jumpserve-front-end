@@ -20,7 +20,7 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
 
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
-      <ResearchHeader title="Assess a Paper" />
+      <ResearchHeader title="Assess a Paper" showModuleLabel={false} />
       <section className="content-panel space-y-3 rounded-xl border py-6" aria-labelledby="paper-upload">
         <h2 id="paper-upload" className="text-lg font-semibold">Upload the research paper</h2>
         <p className="text-sm text-muted-foreground">

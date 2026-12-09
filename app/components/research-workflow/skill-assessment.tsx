@@ -23,23 +23,24 @@ function AssessmentOutline({ wizard, stage, evidence }: {
     const prefix = String(index + 1);
     const title = `${prefix}. ${section.title}`;
     const id = `skill-breakdown-${section.id}`;
+    const isExperiment = section.id === "experiment";
     const nodes = paperDetailTree(assessmentBreakdownSteps(wizard.breakdown, section.id), prefix);
-    const sourceSteps = nodes.length ? <PaperDetailOutline nodes={nodes} renderDetail={item => <>
-      {item.title ? <h4 className="font-medium">{item.title}</h4> : null}
-      <p className="whitespace-pre-wrap">{item.description}</p>
-      <p className="text-xs text-muted-foreground">PDF {item.pages.length === 1 ? "page" : "pages"} {item.pages.join(", ")}</p>
-    </>} /> : <p className="text-sm text-muted-foreground">No paper breakdown steps were recorded for this section.</p>;
-    if (stage !== "breakdown" && section.id !== "experiment") return <details key={section.id}>
-      <summary className="cursor-pointer font-semibold">{title}</summary>
-      <div className="pt-3">{sourceSteps}</div>
-    </details>;
-    return <section key={section.id} aria-labelledby={id} className="space-y-3">
-      <h3 id={id} className="font-semibold">{title}</h3>
+    const sourceSteps = nodes.length ? <PaperDetailOutline nodes={nodes}
+      summaryLabel={item => item.title ?? "Details"}
+      renderDetail={item => <>
+        <p className="whitespace-pre-wrap">{item.description}</p>
+        <p className="text-xs text-muted-foreground">PDF {item.pages.length === 1 ? "page" : "pages"} {item.pages.join(", ")}</p>
+      </>} /> : <p className="text-sm text-muted-foreground">No paper breakdown steps were recorded for this section.</p>;
+    const content = <>
       {sourceSteps}
-      {section.id === "experiment" ? <SkillExperimentOutline
+      {isExperiment ? <SkillExperimentOutline
         experiments={wizard.experiments} prefix={prefix} sourceCount={nodes.length} stage={stage} evidence={evidence}
       /> : null}
-    </section>;
+    </>;
+    return <details key={section.id} open={stage === "breakdown" || isExperiment}>
+      <summary id={id} className="cursor-pointer font-semibold">{title}</summary>
+      <div className="space-y-3 pt-3">{content}</div>
+    </details>;
   })}</div>;
 }
 
@@ -47,14 +48,14 @@ function PaperBreakdown({ claims, wizard }: Pick<AssessmentBundle, "claims" | "w
   return <section className="space-y-6" aria-labelledby="skill-breakdown">
     <h2 id="skill-breakdown" className="text-lg font-semibold">Paper Breakdown</h2>
     {wizard ? <AssessmentOutline wizard={wizard} stage="breakdown" /> : null}
-    <section className="space-y-3">
-      <h3 className="font-semibold">Claims and decision rules</h3>
-      {claims.map(claim => <div key={claim.id} className="space-y-1 border-t py-3">
-        <p className="text-sm font-medium">{claim.id} · PDF page {claim.page}</p>
-        <p className="whitespace-pre-wrap">{claim.claim}</p>
+    <details open className="space-y-3">
+      <summary className="cursor-pointer font-semibold">Claims and decision rules</summary>
+      {claims.map(claim => <details open key={claim.id} className="space-y-1 border-t py-3">
+        <summary className="cursor-pointer whitespace-pre-wrap"><span className="mr-2 text-sm font-medium">{claim.id}</span> {claim.claim}</summary>
+        <p className="text-xs text-muted-foreground">PDF page {claim.page}</p>
         <p className="text-sm whitespace-pre-wrap"><strong>Criterion</strong> {claim.criterion}</p>
-      </div>)}
-    </section>
+      </details>)}
+    </details>
   </section>;
 }
 
@@ -66,14 +67,14 @@ function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "meth
   return <section className="space-y-5" aria-labelledby="skill-plan">
     <h2 id="skill-plan" className="text-lg font-semibold">{setup ? EXPERIMENT_SETUP_TITLE : "Experiment Steps"}</h2>
     {wizard ? <AssessmentOutline wizard={wizard} stage={stage} /> : null}
-    {savedMethods.length ? <section className="space-y-3">
-      <h3 className="font-semibold">{wizard ? "Recorded methods" : "Experiment methods"}</h3>
-      {savedMethods.map((method, index) => <div key={index} className="space-y-2 border-t py-3">
-        <h4 className="font-medium">{method.title}</h4>
+    {savedMethods.length ? <details open className="space-y-3">
+      <summary className="cursor-pointer font-semibold">{wizard ? "Recorded methods" : "Experiment methods"}</summary>
+      {savedMethods.map((method, index) => <details open key={index} className="space-y-2 border-t py-3">
+        <summary className="cursor-pointer font-medium">{method.title}</summary>
         <p className="whitespace-pre-wrap">{method.procedure}</p>
         {setup && method.commands ? <SharedCommands label="Commands" commands={method.commands} /> : null}
-      </div>)}
-    </section> : null}
+      </details>)}
+    </details> : null}
     {!wizard && savedMethods.length === 0 ? <p>{setup
       ? "Shared commands are unavailable for this assessment."
       : "Experiment steps are unavailable for this assessment."}</p> : null}

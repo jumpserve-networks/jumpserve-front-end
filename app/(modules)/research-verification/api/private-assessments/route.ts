@@ -1,6 +1,7 @@
 import { getGoogleUser } from "@/lib/auth";
 import { readSavedAssessmentCatalog } from "@/lib/jumpserve-mcp-store";
 import { decodeAssessmentCursor } from "@/lib/research-assessment-cursor";
+import { ASSESSMENT_PAGE_SIZE, ASSESSMENT_SORT_BATCH_SIZE } from "@/lib/research-paper-catalog";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,16 +16,19 @@ export async function GET(request: Request) {
   const before = values.length ? decodeAssessmentCursor(values[0]) : undefined;
   const scopes = query.getAll("scope");
   const scope = scopes[0] ?? "mine";
+  const sizes = query.getAll("page_size");
+  const pageSize = sizes.length ? ASSESSMENT_SORT_BATCH_SIZE : ASSESSMENT_PAGE_SIZE;
   if (values.length > 1 || before === null || scopes.length > 1 || (scope !== "mine" && scope !== "all" && scope !== "public") ||
-      [...query.keys()].some(key => key !== "before" && key !== "scope")) {
+      (sizes.length && (sizes.length !== 1 || sizes[0] !== String(pageSize))) ||
+      [...query.keys()].some(key => key !== "before" && key !== "scope" && key !== "page_size")) {
     return json({ error: "The assessment page link is invalid." }, 400);
   }
   const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
   try {
-    if (scope === "public") return json(await readSavedAssessmentCatalog(undefined, before, scope));
+    if (scope === "public") return json(await readSavedAssessmentCatalog(undefined, before, scope, pageSize));
     const user = token ? await getGoogleUser(token) : null;
     if (!user) return json({ error: "Sign in to view saved assessments." }, 401);
-    return json(await readSavedAssessmentCatalog(user.id, before, scope));
+    return json(await readSavedAssessmentCatalog(user.id, before, scope, pageSize));
   } catch {
     return json({ error: "Saved assessments are temporarily unavailable." }, 503);
   }

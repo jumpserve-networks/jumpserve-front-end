@@ -6,8 +6,9 @@ import { Button } from "@/app/components/ui/button";
 import { Checkbox } from "@/app/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
+import { localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
 import { AssessmentMaterialsFields, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
+import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 
 export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims }: {
   ownerId: string;
@@ -18,6 +19,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
   const router = useRouter();
   const attempt = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [visibility, setVisibility] = useState<AssessmentVisibility>("private");
   const [error, setError] = useState("");
 
   async function resume(event: FormEvent<HTMLFormElement>) {
@@ -35,7 +37,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
     try {
       const token = await requireAccessToken("Sign in to resume an experiment.", ownerId);
       await startWithSupportingMaterials({ values: materialsFormValues(form), sourceId: assessmentId,
-        assessmentId: assessment, claimIds, token });
+        assessmentId: assessment, claimIds, token, visibility });
       router.push(localAssessmentSourcePage(assessment));
     } catch (error) {
       setError(error instanceof Error ? error.message : "JumpServe could not start the follow-up. Try again.");
@@ -50,7 +52,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
     <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg">
       <SheetHeader className="pr-14">
         <SheetTitle>Provide missing inputs</SheetTitle>
-        <SheetDescription>{title}. JumpServe saves the follow-up as a private assessment with a link to the original.</SheetDescription>
+        <SheetDescription>{title}. JumpServe saves a follow-up assessment linked to the original.</SheetDescription>
       </SheetHeader>
       <form className="space-y-5 px-4 pb-6" onSubmit={resume} onChange={() => { attempt.current = null; }}>
         <fieldset className="space-y-2" disabled={busy}>
@@ -61,6 +63,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
           </label>)}
         </fieldset>
         <AssessmentMaterialsFields disabled={busy} />
+        <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         <Button type="submit" disabled={busy}>{busy ? "Preparing follow-up…" : "Resume affected experiments"}</Button>
       </form>

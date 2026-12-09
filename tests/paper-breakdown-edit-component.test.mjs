@@ -39,6 +39,9 @@ test('the four sections contain numbered nested details with source evidence ben
 test('collapsing sections preserves unsaved drafts, saved descriptions and inclusion choices',async()=>{
  render(React.createElement(Review));const section=screen.getByRole('heading',{name:'Access'}).closest('details'),summary=section.querySelector('summary');
  assert.equal(section.open,true);await click('Edit Access detail 1');change('Keep this draft through collapsing');
+ const subsection=screen.getByRole('textbox',{name:'Access detail 1 description'}).closest('details');
+ fireEvent.click(subsection.firstElementChild);assert.equal(subsection.open,false);
+ fireEvent.click(subsection.firstElementChild);assert.equal(subsection.open,true);
  fireEvent.click(summary);assert.equal(section.open,false);
  fireEvent.click(summary);assert.equal(section.open,true);assert.equal(screen.getByRole('textbox',{name:'Access detail 1 description'}).value,'Keep this draft through collapsing');assert.deepEqual(changes,[]);
  await click('Save Access detail 1');await toggle();fireEvent.click(summary);fireEvent.click(summary);

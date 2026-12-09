@@ -11,6 +11,7 @@ import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/resea
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
+import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 import { SkillAssessmentHeader, type SkillAssessmentHeaderPaper } from "./skill-assessment-header";
@@ -26,26 +27,6 @@ async function requestSource(action: "reserve" | "verify" | "start", assessmentI
   return result;
 }
 
-function VisibilityChoice({ visibility, onChange, disabled }: {
-  visibility: AssessmentVisibility; onChange: (visibility: AssessmentVisibility) => void; disabled: boolean;
-}) {
-  return <fieldset disabled={disabled} className="space-y-2">
-    <legend className="text-sm font-medium">Assessment visibility</legend>
-    <div className="space-y-2 text-sm">
-      <label className="flex items-start gap-2">
-        <Input className="mt-0.5 size-4 shrink-0 border-0 p-0 accent-primary shadow-none dark:bg-transparent" type="radio" name="assessment-visibility" value="public"
-          checked={visibility === "public"} onChange={() => onChange("public")} />
-        <span><span className="font-medium">Public</span><span className="block text-muted-foreground">Anyone can view the completed assessment. Your uploaded PDF stays private.</span></span>
-      </label>
-      <label className="flex items-start gap-2">
-        <Input className="mt-0.5 size-4 shrink-0 border-0 p-0 accent-primary shadow-none dark:bg-transparent" type="radio" name="assessment-visibility" value="private"
-          checked={visibility === "private"} onChange={() => onChange("private")} />
-        <span><span className="font-medium">Private</span><span className="block text-muted-foreground">Only you can view the assessment.</span></span>
-      </label>
-    </div>
-  </fieldset>;
-}
-
 export function AssessmentStartUnavailable() {
   return <Button type="button" variant="secondary" disabled>Start assessment</Button>;
 }
@@ -57,7 +38,6 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [visibility, setVisibility] = useState<AssessmentVisibility>("public");
-  const [hasMaterials, setHasMaterials] = useState(false);
   const reservation = useRef<{ id: string; sha256: string } | null>(null);
   const busy = Boolean(progress) || pendingNavigation;
 
@@ -113,7 +93,7 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       }
       verifiedSource = metadata;
       report(withMaterials ? "Preparing supporting materials…" : "Queuing assessment…");
-      const status = withMaterials ? await startWithSupportingMaterials({ values: materials, sourceId: assessmentId, assessmentId, token })
+      const status = withMaterials ? await startWithSupportingMaterials({ values: materials, sourceId: assessmentId, assessmentId, token, visibility })
         : (await requestSource("start", assessmentId, metadata, token, visibility)).status;
       if (!isUploadedAssessmentStatus(status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
       track({ assessmentId, ownerId, status, fileName });
@@ -134,13 +114,9 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to {LOCAL_ASSESSMENT_PDF_MAX_BYTES / 1_000_000} MB. Your upload is private.</p>
       {materialsAvailable ? <details className="space-y-3 py-1">
           <summary className="cursor-pointer text-sm font-medium">Supporting materials (optional)</summary>
-          <p className="text-xs text-muted-foreground">Assessments that use supporting materials start private.</p>
-          <AssessmentMaterialsFields disabled={busy} onChange={value => {
-            reservation.current = null;
-            setHasMaterials(value);
-          }} />
+          <AssessmentMaterialsFields disabled={busy} onChange={() => { reservation.current = null; }} />
         </details> : null}
-      <VisibilityChoice visibility={hasMaterials ? "private" : visibility} onChange={setVisibility} disabled={busy || hasMaterials} />
+      <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={busy}>Upload and start assessment</Button>
         <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening assessment…" : "")}</span>
@@ -287,7 +263,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
         {refresh ? <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p> : null}
         {!refresh && !upload && !verifiedSource ? <p className="text-sm text-muted-foreground">No upload progress is available for this assessment.</p> : null}
         {!refresh && verifiedSource && upload?.status !== "uploading" ? hosted ? <div className="space-y-2">
-          <VisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
+          <AssessmentVisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
           <Button onClick={start} disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         </div> : <AssessmentStartUnavailable /> : null}

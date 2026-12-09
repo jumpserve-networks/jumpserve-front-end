@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import Form from "next/form";
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { LocalDateTime, useUserPreferences } from "@/app/components/user-preferences";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/app/components/ui/badge";
@@ -11,9 +12,9 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { NEW_ASSESSMENT_PATH, ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH } from "@/lib/test-modules";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
-import { CLAIM_OUTCOMES, type ClaimCounts, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { ASSESSMENT_PAGE_SIZE, CLAIM_OUTCOMES, type ClaimCounts, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
 import { assessmentStepLabel, loadAssessmentWizardProgress, type AssessmentStep } from "@/lib/assessment-wizard-progress";
-import { assessmentListPath, loadAssessmentList, type AssessmentListOptions, type AssessmentView } from "@/lib/research-assessment-list";
+import { assessmentListPath, loadAssessmentList, type AssessmentListOptions, type AssessmentSort, type AssessmentView } from "@/lib/research-assessment-list";
 import { PaperAuthors, usePaperBibliography } from "./paper-bibliography";
 import { ResearchHeader } from "./header";
 import { DeleteAssessment } from "./delete-assessment";
@@ -47,10 +48,10 @@ export function Assessments({ before, mine = false, inProgress = false, name = "
         <Button type="submit" variant="outline">Filter</Button>
         {name ? <Button variant="ghost" nativeButton={false} render={<Link href={assessmentListPath({ mine, view })} />}>Clear</Button> : null}
       </Form> : null}
-      {(mine || inProgress) && !userId ? <div className="mt-3 w-full">
+      {mine && !userId ? <div className="mt-3 w-full">
         {preferences?.loading ? <p role="status">Checking sign-in…</p> : preferences?.error ? <div role="alert" className="content-panel space-y-3 rounded-lg border p-4 text-sm"><p>{preferences.error}</p><Button variant="outline" onClick={() => preferences.refresh()}>Retry sign-in check</Button></div> : <p className="content-panel rounded-lg border p-4 text-sm"><Link className="underline" href={`/login?${new URLSearchParams({ next: returnPath })}`}>Sign in</Link> to view your assessments.</p>}
-      </div> : inProgress && userId ? <div className="w-full min-w-0">
-        <InProgressAssessments key={userId} userId={userId} />
+      </div> : inProgress ? <div className="w-full min-w-0">
+        <InProgressAssessments key={userId ?? "anonymous"} userId={userId ?? undefined} />
       </div> : <AssessmentList key={`${mine ? "mine" : "all"}:${userId ?? "anonymous"}:${before ?? "newest"}:${name}`} before={before} userId={userId ?? undefined} mine={mine} name={name} view={view} />}
     </div>
   </main>;
@@ -79,10 +80,20 @@ function withoutDeleted(data: PaperCatalog, ids: Set<string>): PaperCatalog {
 }
 
 type AssessmentCursor = string | undefined;
+const newestSort: AssessmentSort = { column: "submitted", direction: "descending" };
+const assessmentColumns = [
+  { id: "title", label: "Assessment" },
+  { id: "status", label: "Status" },
+  { id: "reproduced", label: "Claim outcomes", sortLabel: "Sort by reproduced claim count" },
+  { id: "initiator", label: "Initiated by" },
+  { id: "submitted", label: "Submitted" },
+] as const;
 
 function AssessmentList({ before: initialBefore, userId, mine, name, view }: { before?: string; userId?: string; mine: boolean; name: string; view: AssessmentView }) {
   const [cursors, setCursors] = useState<AssessmentCursor[]>(() => initialBefore ? [undefined, initialBefore] : [undefined]);
-  const [page, setPage] = useState<{ cursors: AssessmentCursor[]; data: PaperCatalog } | null>(null);
+  const [sort, setSort] = useState<AssessmentSort>();
+  const [sortedIndex, setSortedIndex] = useState(0);
+  const [page, setPage] = useState<{ cursors: AssessmentCursor[]; sort?: AssessmentSort; data: PaperCatalog } | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [deleted, setDeleted] = useState("");
@@ -90,8 +101,15 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
   const [failedProgressIds, setFailedProgressIds] = useState("");
   const [progressRevision, setProgressRevision] = useState(0);
   const deletedIds = useRef(new Set<string>());
+  const requestedSort = view === "table" ? sort : undefined;
+  const loadedSort = page?.sort ?? newestSort;
   const data = page?.data;
-  const paging = page !== null && page.cursors !== cursors && !error;
+  const paging = page !== null && (page.cursors !== cursors || page.sort !== requestedSort) && !error;
+  const visiblePapers = useMemo(() => page?.sort
+    ? data?.papers.slice(sortedIndex * ASSESSMENT_PAGE_SIZE, (sortedIndex + 1) * ASSESSMENT_PAGE_SIZE)
+    : data?.papers, [data, page?.sort, sortedIndex]);
+  const hasPrevious = page?.sort ? sortedIndex > 0 : (page?.cursors.length ?? 0) > 1;
+  const hasNext = page?.sort ? (sortedIndex + 1) * ASSESSMENT_PAGE_SIZE < page.data.papers.length : Boolean(data?.next_cursor);
   function removed(id: string) {
     deletedIds.current.add(id); setDeleted(id);
     setPage(value => value ? { ...value, data: withoutDeleted(value.data, deletedIds.current) } : value);
@@ -101,13 +119,21 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
     setError("");
     setCursors(next);
   }
-  const cataloguePapers = useMemo(() => data?.papers.filter(paper => !paper.private_preview && !paper.run_status), [data?.papers]);
+  function sortBy(column: AssessmentSort["column"]) {
+    const current = sort ?? newestSort;
+    const direction = column === current.column
+      ? current.direction === "ascending" ? "descending" : "ascending"
+      : column === "reproduced" || column === "submitted" ? "descending" : "ascending";
+    setSort(column === newestSort.column && direction === newestSort.direction ? undefined : { column, direction });
+    goToPage([undefined]);
+  }
+  const cataloguePapers = useMemo(() => visiblePapers?.filter(paper => !paper.private_preview && !paper.run_status), [visiblePapers]);
   const bibliography = usePaperBibliography(cataloguePapers);
-  const pendingTitles = useInProgressPaperTitles(data?.papers.filter(paper => paper.run_status && !paper.title).map(paper => paper.id).join(",") ?? "", userId);
+  const pendingTitles = useInProgressPaperTitles(visiblePapers?.filter(paper => paper.run_status && !paper.title).map(paper => paper.id).join(",") ?? "", userId);
   const options = { mine, name, view };
   const ownerId = mine ? userId : undefined;
   const nextCursor = data?.next_cursor;
-  const papers = data?.papers.map(paper => ({
+  const papers = visiblePapers?.map(paper => ({
     ...paper,
     href: paper.run_status ? localAssessmentSourcePage(paper.id) : researchAssessmentPath(paper.id),
     displayTitle: paper.title ?? bibliography[paper.id]?.title ?? pendingTitles[paper.id] ??
@@ -142,39 +168,53 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
     async function refresh(polling = false) {
       if (!polling || !document.hidden) {
         try {
-          const value = await loadAssessmentList({ userId, mine, before: cursors.at(-1), name }, signal);
+          const value = await loadAssessmentList({ userId, mine, before: cursors.at(-1), name, ...(requestedSort && { sort: requestedSort }) }, signal);
           if (signal.aborted) return;
           const data = withoutDeleted(value, deletedIds.current);
           hasActiveRuns = data.papers.some(paper => !!paper.run_status);
-          setPage({ cursors, data });
+          setSortedIndex(index => polling ? Math.min(index, Math.max(0, Math.ceil(data.papers.length / ASSESSMENT_PAGE_SIZE) - 1)) : 0);
+          setPage({ cursors, data, sort: requestedSort });
           setError("");
         } catch (failure) {
           if (!signal.aborted) setError(failure instanceof Error ? failure.message : "The assessment list is unavailable. Counts are unknown.");
         }
       }
-      if (hasActiveRuns && !signal.aborted) timer = window.setTimeout(() => void refresh(true), 10_000);
+      if (hasActiveRuns && !signal.aborted) timer = window.setTimeout(() => void refresh(true), requestedSort ? 30_000 : 10_000);
     }
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [cursors, userId, mine, name, revision]);
+  }, [cursors, requestedSort, userId, mine, name, revision]);
   const loadError = error ? <div role="alert" className="content-panel space-y-3 rounded-lg border p-4 text-sm"><p>{error}</p><Button variant="outline" onClick={() => { setError(""); setRevision(value => value + 1); }}>Try again</Button></div> : null;
   return <>
-    {page && (page.cursors.length > 1 || nextCursor) ? <nav aria-label="Assessment pages" className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
-      <Button type="button" size="sm" variant="outline" className="aria-disabled:opacity-50" disabled={paging || page.cursors.length === 1} focusableWhenDisabled onClick={() => goToPage(page.cursors.slice(0, -1))}>Newer assessments</Button>
-      <Button type="button" size="sm" variant="outline" className="aria-disabled:opacity-50" disabled={paging || !nextCursor} focusableWhenDisabled onClick={() => {
-        if (nextCursor) goToPage([...page.cursors, nextCursor]);
-      }}>Older assessments</Button>
-      {page.cursors.length > 2 ? <Button type="button" size="sm" variant="ghost" disabled={paging} onClick={() => goToPage([undefined])}>Newest assessments</Button> : null}
+    {page && (hasPrevious || hasNext) ? <nav aria-label="Assessment pages" className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+      <Button type="button" size="sm" variant="outline" className="aria-disabled:opacity-50" disabled={paging || !hasPrevious} focusableWhenDisabled onClick={() => {
+        if (page.sort) setSortedIndex(index => index - 1);
+        else goToPage(page.cursors.slice(0, -1));
+      }}>{mine ? "Newer assessments" : "Previous"}</Button>
+      <Button type="button" size="sm" variant="outline" className="aria-disabled:opacity-50" disabled={paging || !hasNext} focusableWhenDisabled onClick={() => {
+        if (page.sort) setSortedIndex(index => index + 1);
+        else if (nextCursor) goToPage([...page.cursors, nextCursor]);
+      }}>{mine ? "Older assessments" : "Next"}</Button>
+      {mine && page.cursors.length > 2 ? <Button type="button" size="sm" variant="ghost" disabled={paging} onClick={() => goToPage([undefined])}>Newest assessments</Button> : null}
     </nav> : null}
     <div className="mt-3 w-full min-w-0 space-y-6">
-      {paging ? <p role="status" className="text-sm text-muted-foreground">Loading assessments…</p> : null}
+      {paging ? <p role="status" className="text-sm text-muted-foreground">{page.sort !== requestedSort ? "Sorting assessments…" : "Loading assessments…"}</p> : null}
       {deleted ? <p role="status" className="text-sm">Assessment deleted.</p> : null}
       {progressError ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm"><p>Assessment steps could not be refreshed. Previously retrieved steps may be stale.</p><Button size="sm" variant="outline" onClick={() => setProgressRevision(value => value + 1)}>Retry steps</Button></div> : null}
       {!page ? loadError ?? <p role="status">{name ? "Filtering assessments…" : "Loading paper assessments…"}</p> : <>
         {loadError}
         {!page.data.papers.length ? <section className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <div aria-busy={paging} className="content-panel rounded-lg border"><Table className="min-w-[58rem]">
           <TableCaption className="sr-only">Assessments</TableCaption>
-          <TableHeader><TableRow><TableHead scope="col">Assessment</TableHead><TableHead scope="col">Status</TableHead><TableHead scope="col">Claim outcomes</TableHead><TableHead scope="col">Initiated by</TableHead><TableHead scope="col">Submitted</TableHead>{ownerId ? <TableHead scope="col">Actions</TableHead> : null}</TableRow></TableHeader>
+          <TableHeader><TableRow>{assessmentColumns.map(column => {
+            const direction = loadedSort.column === column.id ? loadedSort.direction : undefined;
+            const Icon = direction === "ascending" ? ArrowUp : direction === "descending" ? ArrowDown : ArrowUpDown;
+            const label = "sortLabel" in column ? column.sortLabel : undefined;
+            return <TableHead key={column.id} scope="col" aria-sort={mine ? undefined : direction}>
+              {mine ? column.label : <Button type="button" size="sm" variant="ghost" className="-ml-2" title={label} onClick={() => sortBy(column.id)}>
+                {column.label}<Icon aria-hidden="true" />
+              </Button>}
+            </TableHead>;
+          })}{ownerId ? <TableHead scope="col">Actions</TableHead> : null}</TableRow></TableHeader>
           <TableBody>{papers?.map(paper => <TableRow key={paper.id} data-paper-id={paper.id} className="relative focus-within:bg-muted/50">
             <TableCell className="min-w-64 max-w-lg space-y-2 whitespace-normal align-top"><Link className="break-words font-semibold underline after:absolute after:inset-0" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>{paper.displayTitle}</Link><PaperAuthors authors={paper.authors} loading={paper.authorsLoading} /></TableCell>
             <TableCell className="min-w-44 max-w-56 whitespace-normal align-top"><AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} paper={paper} /></TableCell>

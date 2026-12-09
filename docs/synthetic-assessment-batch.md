@@ -231,10 +231,12 @@ The isolated Generator executor mounts the pack read-only at
 `/author-artifacts`. Uploads without a matching pack continue with the PDF.
 
 Signed-in assessment owners can supply a file, a pinned code snapshot, or a
-setup clarification when uploading a paper. On Step 5, **Provide missing inputs**
-starts a private follow-up for selected untested or inconclusive claims. The
-follow-up retains the original PDF and decision rules and links to the original
-assessment. JumpServe fetches private GitHub snapshots using the submitted token
+setup clarification when uploading a paper. New assessments default to Public
+and retain the owner's visibility choice when using supporting materials. On
+Step 5, **Provide missing inputs** starts a follow-up for selected untested or
+inconclusive claims. The follow-up defaults to Private and retains the original
+PDF and decision rules. Supporting materials stay in private storage for either
+visibility. JumpServe fetches private GitHub snapshots using the submitted token
 for that request. The coordinator receives verified file identities and private
 download tickets, then mounts the inputs read-only in the isolated executor.
 
@@ -247,7 +249,9 @@ visibility picker and result access checks. Apply
 `202612090001_jumpserve_assessment_materials.sql` before releasing the materials
 form and coordinator. Release the updated site before the coordinator version
 that claims materials-aware jobs. Older coordinators can still claim ordinary
-uploads. Install the matching coordinator
+uploads. Apply `202612090002_jumpserve_materials_assessment_visibility.sql` and
+release the updated worker instructions before enabling public assessments with
+materials on the site. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the

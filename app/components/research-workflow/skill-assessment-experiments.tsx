@@ -85,16 +85,16 @@ export function SharedCommands({ label, commands }: { label: string; commands: s
 
 function ExperimentResources({ experiment }: { experiment: Experiment }) {
   return <>
-    {experiment.prerequisites.length ? <div className="space-y-1 text-sm">
-      <p className="font-medium">Prerequisites</p>
+    {experiment.prerequisites.length ? <details open className="space-y-1 text-sm">
+      <summary className="cursor-pointer font-medium">Prerequisites</summary>
       <ul className="list-disc space-y-1 pl-5">{experiment.prerequisites.map((item, index) => <li key={index}>{item}</li>)}</ul>
-    </div> : null}
+    </details> : null}
     {experiment.command_notes ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{experiment.command_notes}</p> : null}
-    {experiment.scripts?.length ? <div className="space-y-2">
-      <p className="text-sm font-medium">Experiment scripts</p>
+    {experiment.scripts?.length ? <details open className="space-y-2">
+      <summary className="cursor-pointer text-sm font-medium">Experiment scripts</summary>
       <p className="text-sm text-muted-foreground">Save each file at the path shown, relative to the experiment directory.</p>
       <ul className="space-y-2">{experiment.scripts.map(script => <li key={script.path}><ExperimentScript {...script} /></li>)}</ul>
-    </div> : null}
+    </details> : null}
     {experiment.setup ? <SharedCommands label="Setup commands" commands={experiment.setup} /> : null}
   </>;
 }
@@ -116,38 +116,51 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
     {experiments.map((experiment, index) => {
       const number = `${prefix}.${sourceCount + index + 1}`;
       const headingId = skillExperimentHeadingId(index);
+      const titleId = `${headingId}-title`;
       const runs = evidence?.byExperiment.get(experiment) ?? [];
       const findings = evidence ? experiment.claim_ids.flatMap(id => {
         const claim = evidence.claims.get(id);
         return claim ? [claim] : [];
       }) : [];
-      return <li key={experiment.id ? `id:${experiment.id}` : number}>
-        <section aria-labelledby={headingId} className="min-w-0 space-y-3 border-t py-3">
-          <h4 id={headingId} tabIndex={-1} className="scroll-mt-24 font-semibold"><span className="mr-2 tabular-nums text-muted-foreground">{number}</span> {experiment.title}</h4>
-          <p className="text-sm text-muted-foreground">Claims {experiment.claim_ids.join(", ")}</p>
-          {showCommands ? <ExperimentResources experiment={experiment} /> : null}
-          {stage !== "breakdown" ? <ol role="list" className="space-y-4 border-l pl-3 text-sm sm:pl-5">
-            {experiment.steps.map((step, stepIndex) => {
-              const stepNumber = `${number}.${stepIndex + 1}`;
-              return <li key={stepNumber} className="space-y-2">
-                <h5 className="font-medium"><span className="mr-2 tabular-nums text-muted-foreground">{stepNumber}</span> {step.title}</h5>
-                <p className="whitespace-pre-wrap">{step.instructions}</p>
-                {showCommands ? step.commands
-                  ? <SharedCommands label={`Commands for step ${stepNumber}`} commands={step.commands} />
-                  : <p className="text-xs text-muted-foreground">No commands were recorded for this step.</p> : null}
-              </li>;
-            })}
-          </ol> : null}
-          {showCommands && experiment.cleanup ? <SharedCommands label="Cleanup commands" commands={experiment.cleanup} /> : null}
-          {evidence ? <div className="space-y-3 border-l pl-3 sm:pl-5">
-            <h5 className="font-semibold">Results</h5>
-            {findings.length ? <div className="space-y-2">
-              <p className="text-sm font-medium">Assessment-level claim findings</p>
-              <ClaimFindings claims={findings} />
-            </div> : null}
-            {runs.length ? runs.map(run => <RunMeasurements key={run.id} run={run} claims={evidence.claims} linkedByClaim={!run.experiment_id} />)
-              : <p className="text-sm text-muted-foreground">No measurement runs are linked to this experiment.</p>}
+      const title = <><span className="mr-2 tabular-nums text-muted-foreground">{number}</span> {experiment.title}</>;
+      const content = <>
+        <p className="text-sm text-muted-foreground">Claims {experiment.claim_ids.join(", ")}</p>
+        {showCommands ? <ExperimentResources experiment={experiment} /> : null}
+        {stage !== "breakdown" ? <ol role="list" className="space-y-4 border-l pl-3 text-sm sm:pl-5">
+          {experiment.steps.map((step, stepIndex) => {
+            const stepNumber = `${number}.${stepIndex + 1}`;
+            const stepTitle = <><span className="mr-2 tabular-nums text-muted-foreground">{stepNumber}</span> {step.title}</>;
+            const stepContent = <>
+              <p className="whitespace-pre-wrap">{step.instructions}</p>
+              {showCommands ? step.commands
+                ? <SharedCommands label={`Commands for step ${stepNumber}`} commands={step.commands} />
+                : <p className="text-xs text-muted-foreground">No commands were recorded for this step.</p> : null}
+            </>;
+            return <li key={stepNumber}>
+              <details open className="space-y-2">
+                <summary className="cursor-pointer font-medium">{stepTitle}</summary>
+                {stepContent}
+              </details>
+            </li>;
+          })}
+        </ol> : null}
+        {showCommands && experiment.cleanup ? <SharedCommands label="Cleanup commands" commands={experiment.cleanup} /> : null}
+        {evidence ? <div className="space-y-3 border-l pl-3 sm:pl-5">
+          <h5 className="font-semibold">Results</h5>
+          {findings.length ? <div className="space-y-2">
+            <p className="text-sm font-medium">Assessment-level claim findings</p>
+            <ClaimFindings claims={findings} />
           </div> : null}
+          {runs.length ? runs.map(run => <RunMeasurements key={run.id} run={run} claims={evidence.claims} linkedByClaim={!run.experiment_id} />)
+            : <p className="text-sm text-muted-foreground">No measurement runs are linked to this experiment.</p>}
+        </div> : null}
+      </>;
+      return <li key={experiment.id ? `id:${experiment.id}` : number}>
+        <section aria-labelledby={titleId} className="min-w-0 space-y-3 border-t py-3">
+          <details open className="space-y-3">
+            <summary id={titleId} className="cursor-pointer text-base font-semibold">{title}</summary>
+            <div id={headingId} tabIndex={-1} className="scroll-mt-24 space-y-3">{content}</div>
+          </details>
         </section>
       </li>;
     })}

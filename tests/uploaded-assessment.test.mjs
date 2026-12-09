@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -303,14 +303,60 @@ test('the in-progress endpoint queries only active rows for the verified user an
   assert.equal((await get('uploader-access')).status, 503);
 });
 
-test('the paper title comes from the verified private PDF and is visible only to its uploader', async t => {
+test('the public in-progress endpoint lists public active runs across accounts without returning owner IDs', async t => {
+  mockSupabaseEnvironment(t);
+  const path = origin + '/research-verification/api/assessment-source/in-progress?scope=public';
+  const requested_at = '2026-12-02T10:00:00Z';
+  const rows = [
+    {assessment_id:assessmentId,status:'queued',requested_at,owner_id:uploader,visibility:'public'},
+    {assessment_id:leaseId,status:'running',requested_at,owner_id:owner,visibility:'public'},
+    {assessment_id:'10000000-0000-4000-8000-000000000001',status:'running',requested_at,owner_id:owner,visibility:'private'},
+    {assessment_id:'10000000-0000-4000-8000-000000000002',status:'completed',requested_at,owner_id:owner,visibility:'public'},
+  ];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    const params = url.searchParams;
+    if (url.pathname === '/rest/v1/profiles') return Response.json([
+      {id:uploader,first_name:'Alex',last_name:'Chen'}, {id:owner,first_name:'Jordan',last_name:'Patel'},
+    ]);
+    assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
+    assert.equal(params.get('select'), 'assessment_id,status,requested_at,owner_id');
+    assert.equal(params.get('visibility'), 'eq.public');
+    assert.equal(params.get('status'), 'in.(queued,running)');
+    assert.equal(params.has('owner_id'), false);
+    const id = params.get('assessment_id')?.slice(3);
+    return Response.json(rows.filter(row => row.visibility === 'public' && ['queued','running'].includes(row.status) && (!id || id === row.assessment_id)));
+  });
+  const get = token => inProgress(new Request(path, {headers:token ? {Authorization:`Bearer ${token}`} : {}}));
+  const assessments = [
+    {assessment_id:assessmentId,status:'queued',requested_at,initiated_by:'Alex Chen',can_view_progress:false},
+    {assessment_id:leaseId,status:'running',requested_at,initiated_by:'Jordan Patel',can_view_progress:false},
+  ];
+  const result = await get();
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), {assessments});
+  assert.deepEqual(await (await get('other-access')).json(), {assessments:[assessments[0], {...assessments[1],can_view_progress:true}]});
+  for (const row of rows.slice(2)) {
+    const response = await inProgress(new Request(`${path}&action=title&assessment_id=${row.assessment_id}`));
+    assert.equal(response.status, 404);
+  }
+});
+
+test('the paper title uses the verified PDF and anonymous title reads require a public active run', async t => {
   mockSupabaseEnvironment(t);
   const original = await readFile(new URL('../pdfs/synthetic_papers/training-set-1/SNC-MIX-002_router_buffers.pdf', import.meta.url));
   const sha256 = createHash('sha256').update(original).digest('hex');
   let stored = original;
   let storageReads = 0;
+  let visibility = 'public';
   const fetch = t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = new URL(input);
+    if (url.pathname === '/rest/v1/research_uploaded_assessment_runs') {
+      assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
+      assert.equal(url.searchParams.get('visibility'), 'eq.public');
+      assert.equal(url.searchParams.get('status'), 'in.(queued,running)');
+      return Response.json(visibility === 'public' ? [{owner_id:uploader}] : []);
+    }
     if (url.pathname === '/rest/v1/research_skill_sources') {
       assert.equal(url.searchParams.get('id'), 'eq.' + assessmentId);
       assert.equal(url.searchParams.get('select'), 'sha256,byte_count');
@@ -335,6 +381,12 @@ test('the paper title comes from the verified private PDF and is visible only to
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await response.json(), { title: 'Router Buffer Capacity and Interactive Delay Under Persistent Bottleneck Load' });
+  const publicTitle = () => inProgress(new Request(origin + '/research-verification/api/assessment-source/in-progress?scope=public&action=title&assessment_id=' + assessmentId));
+  assert.deepEqual(await (await publicTitle()).json(), { title: 'Router Buffer Capacity and Interactive Delay Under Persistent Bottleneck Load' });
+  visibility = 'private';
+  const readsBeforePrivateRequest = storageReads;
+  assert.equal((await publicTitle()).status, 404);
+  assert.equal(storageReads, readsBeforePrivateRequest);
   stored = Buffer.from(original);
   stored[stored.length - 1] ^= 1;
   assert.equal((await get('uploader-access')).status, 404);

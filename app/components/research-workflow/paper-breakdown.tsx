@@ -74,10 +74,11 @@ export function PaperBreakdownPanel({ value, version, preparing, busy, onPrepare
             const affected = paperDependencyClosure(entries, item.id, "dependents");
             const affectsEditor = included && entries.some(entry => affected.has(entry.id) && editing?.id === `${breakdown?.source_id}:${breakdown?.policy_sha256}:${entry.id}`);
             return <li key={item.id}>
-              <div className="flex items-start gap-3 text-sm">
-                <span aria-hidden="true" className="shrink-0 tabular-nums text-muted-foreground">{detailNumber}</span>
-                <div className="min-w-0 flex-1 space-y-2">
-                  {item.label ? <h4 className="font-medium">{item.label}</h4> : null}
+              <details open>
+                <summary className="cursor-pointer text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
+                  <h4 className="inline"><span className="mr-2 tabular-nums text-muted-foreground">{detailNumber}</span> {item.label ?? "Details"}</h4>
+                </summary>
+                <div className="mt-2 min-w-0 space-y-2 pl-4 text-sm">
                   {item.kind === "reported_result" ? <p className="text-xs font-medium text-muted-foreground">Paper-reported result{breakdown?.provenance?.classification === "synthetic" ? " · Fabricated benchmark value" : ""}</p> : null}
                   {review && onReviewChange ? <div className="flex items-start gap-3">
                     <Checkbox className="mt-1" aria-label={`Include ${label}`} checked={included} disabled={busy || active || affectsEditor} onCheckedChange={checked => {
@@ -114,8 +115,8 @@ export function PaperBreakdownPanel({ value, version, preparing, busy, onPrepare
                     <PaperEvidenceCitations citations={item.citations ?? [{ quote: item.quote, page: item.page }]} label={item.citations ? "Source quotes" : "Source quote"} />
                   </div>
                 </div>
-              </div>
-              {children.length ? renderDetails(children, detailNumber) : null}
+                {children.length ? renderDetails(children, detailNumber) : null}
+              </details>
             </li>;
           })}
         </ol>;
