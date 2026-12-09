@@ -4,7 +4,9 @@ import { createClient } from "@supabase/supabase-js";
 import { isAssessmentChatPrompt, type AssessmentChatStep } from "@/lib/assessment-chat";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
-import { prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
+import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
+import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepository, type MaterialFile, type Materials, type MaterialsReceipt, type MaterialsSnapshot } from "@/lib/assessment-materials";
+import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
 import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -151,9 +153,13 @@ export async function localAssessmentSourceDownload(owner: string, assessmentId:
   return (await localAssessmentSourceTicket(owner, assessmentId))?.download_url ?? null;
 }
 
+export function uploadedAssessmentStartsEnabled() {
+  return process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED === "true";
+}
+
 export function uploadedAssessmentCoordinator() {
   const owner = process.env.JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID?.trim();
-  return process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED === "true" && isResearchId(owner) ? owner : null;
+  return uploadedAssessmentStartsEnabled() && isResearchId(owner) ? owner : null;
 }
 
 export async function canCoordinateUploadedAssessments(owner: string, provided: string | null) {
@@ -224,6 +230,104 @@ export async function queueUploadedAssessment(owner: string, assessmentId: strin
   return data === "queued" || data === "running" || data === "completed" || data === "failed" ? data : null;
 }
 
+const materialObject = (owner: string, assessmentId: string, sha256: string) => `${owner}/${assessmentId}/${sha256}`;
+
+export async function assessmentMaterialsAvailable() {
+  const db = await serviceDatabase();
+  const { error } = await db.from("research_uploaded_assessment_runs").select("supporting_materials").limit(0);
+  return !error;
+}
+
+export async function assessmentMaterialsContext(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const [source, run] = await Promise.all([sourceIdentity(db, owner, assessmentId), storedMaterials(db, assessmentId, owner, false)]);
+  const snapshot = run?.supporting_materials;
+  const receipt: MaterialsReceipt | undefined = snapshot ? {
+    fileName: snapshot.file?.name, repository: snapshot.repository,
+    snapshotReady: Boolean(snapshot.archive), clarificationProvided: Boolean(snapshot.clarification),
+  } : undefined;
+  return { available: Boolean(source), resumedFrom: run?.resumed_from ?? null, receipt };
+}
+
+export async function reserveAssessmentMaterialFile(owner: string, sourceId: string, assessmentId: string, file: MaterialFile) {
+  const db = await serviceDatabase();
+  if (!await sourceIdentity(db, owner, sourceId) ||
+      (sourceId !== assessmentId && !await readCompletedSkillAssessment(owner, sourceId, true))) return null;
+  const storage = db.storage.from(ASSESSMENT_MATERIALS_BUCKET);
+  const path = materialObject(owner, assessmentId, file.sha256);
+  if ((await storage.exists(path)).data) return { status: "stored" } as const;
+  const { data, error } = await storage.createSignedUploadUrl(path, { upsert: false });
+  if (error || !data) {
+    if ((await storage.exists(path)).data) return { status: "stored" } as const;
+    throw new Error("JumpServe could not prepare the private supporting-file upload.");
+  }
+  return { status: "pending", path, token: data.token } as const;
+}
+
+async function storedMaterials(db: ServiceDatabase, assessmentId: string, owner: string, allowMissingSchema = true) {
+  const { data, error } = await db.from("research_uploaded_assessment_runs").select("supporting_materials,resumed_from,status")
+    .eq("assessment_id", assessmentId).eq("owner_id", owner).maybeSingle()
+    .overrideTypes<{ supporting_materials: MaterialsSnapshot | null; resumed_from: string | null; status: UploadedAssessmentStatus }, { merge: false }>();
+  if (error && (!allowMissingSchema || error.code !== "42703")) throw new Error("JumpServe could not read the assessment inputs.");
+  return data;
+}
+
+async function storedMaterialMatches(storage: PaperStorage, path: string, file: MaterialFile) {
+  if (!(await storage.exists(path)).data) return false;
+  const { data, error } = await storage.download(path);
+  if (error || !data || data.size !== file.byte_count) return false;
+  return createHash("sha256").update(Buffer.from(await data.arrayBuffer())).digest("hex") === file.sha256;
+}
+
+export async function queueAssessmentWithMaterials(owner: string, sourceId: string, assessmentId: string,
+  materials: Materials, claimIds: string[], repositoryToken?: string) {
+  const db = await serviceDatabase();
+  const followUp = sourceId !== assessmentId;
+  if (!await readLocalAssessmentSource(owner, sourceId)) return null;
+  const snapshot: MaterialsSnapshot = { ...materials };
+  if (followUp) {
+    const assessment = await readCompletedSkillAssessment(owner, sourceId, true);
+    if (!assessment) return null;
+    const claims = assessment.bundle.claims.filter(claim => claimIds.includes(claim.id) &&
+      (claim.outcome === "untested" || claim.outcome === "inconclusive"));
+    if (!claims.length || claims.length !== claimIds.length) return "invalid_claims";
+    snapshot.target = {
+      claims: claims.map(({ id, page, claim, criterion, finding }) => ({ id, page, claim, criterion, previous_finding: finding })),
+      experiments: assessment.bundle.wizard?.experiments.flatMap(experiment => {
+        const claim_ids = experiment.claim_ids.filter(id => claimIds.includes(id));
+        return claim_ids.length ? [{ title: experiment.title, claim_ids, prerequisites: experiment.prerequisites,
+          steps: experiment.steps.map(({ title, instructions }) => ({ title, instructions })) }] : [];
+      }) ?? [],
+    };
+  }
+  const existing = await storedMaterials(db, assessmentId, owner);
+  if (existing) {
+    if (!existing.supporting_materials || existing.resumed_from !== (followUp ? sourceId : null)) return "conflict";
+    const { archive, ...saved } = existing.supporting_materials;
+    const retry = canonicalJson(saved) === canonicalJson(snapshot);
+    // The produced archive is saved with its byte identity solely for worker transfer.
+    return retry && (!snapshot.repository || !githubMaterialRepository(snapshot.repository.url) || archive)
+      ? existing.status : "conflict";
+  }
+  const storage = db.storage.from(ASSESSMENT_MATERIALS_BUCKET);
+  if (snapshot.file && !await storedMaterialMatches(storage, materialObject(owner, assessmentId, snapshot.file.sha256), snapshot.file)) {
+    return "invalid_file";
+  }
+  if (snapshot.repository && githubMaterialRepository(snapshot.repository.url)) {
+    const bytes = await downloadRepositorySnapshot(snapshot.repository, repositoryToken);
+    const archive = { name: "repository.tar.gz", sha256: createHash("sha256").update(bytes).digest("hex"), byte_count: bytes.length };
+    const path = materialObject(owner, assessmentId, archive.sha256);
+    const { error } = await storage.upload(path, bytes, { contentType: "application/octet-stream", upsert: false });
+    if (error && !await storedMaterialMatches(storage, path, archive)) throw new Error("JumpServe could not save the private repository snapshot.");
+    snapshot.archive = archive;
+  }
+  const { data, error } = await db.rpc("research_queue_assessment_with_materials", {
+    p_owner: owner, p_source: sourceId, p_assessment: assessmentId, p_materials: snapshot,
+  });
+  if (error) throw new Error("JumpServe could not queue the supported assessment.");
+  return data as UploadedAssessmentStatus | "conflict" | null;
+}
+
 export async function failUploadedAssessment(assessmentId: string, lease: string) {
   const db = await serviceDatabase();
   const { error } = await db.rpc("research_fail_uploaded_assessment", { p_assessment: assessmentId, p_lease: lease });
@@ -239,12 +343,12 @@ export async function recordUploadedAssessmentMilestone(assessmentId: string, le
   return data === true;
 }
 
-export async function claimUploadedAssessment(lease: string) {
+export async function claimUploadedAssessment(lease: string, supportsMaterials = false) {
   const active = await getSkillInstructions("generator");
   if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("research_claim_uploaded_assessment", {
-    p_lease: lease, p_guidance: active.version_id,
+    p_lease: lease, p_guidance: active.version_id, ...(supportsMaterials && { p_supports_materials: true }),
   }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string }, { merge: false }>();
   if (error) throw new Error("JumpServe could not claim the next assessment.");
   if (!data) return null;
@@ -256,7 +360,24 @@ export async function claimUploadedAssessment(lease: string) {
     await failUploadedAssessment(data.assessment_id, lease);
     return null;
   }
-  return { source, guidance };
+  if (!supportsMaterials) return { source, guidance };
+  try {
+    const run = await storedMaterials(db, data.assessment_id, data.owner_id);
+    const snapshot = run?.supporting_materials;
+    if (!snapshot) return { source, guidance };
+    const { file, archive, ...context } = snapshot;
+    const storage = db.storage.from(ASSESSMENT_MATERIALS_BUCKET);
+    const files = (await Promise.all(Object.entries({ file, archive }).map(async ([slot, item]) => {
+      if (!item) return null;
+      const signed = await storage.createSignedUrl(materialObject(data.owner_id, data.assessment_id, item.sha256), 300);
+      if (signed.error || !signed.data) throw new Error("JumpServe could not prepare the supporting file download.");
+      return { ...item, slot, download_url: signed.data.signedUrl };
+    }))).filter(item => item !== null);
+    return { source, guidance, materials: { ...context, files } };
+  } catch (error) {
+    await failUploadedAssessment(data.assessment_id, lease);
+    throw error;
+  }
 }
 
 export async function finishUploadedAssessment(assessmentId: string, lease: string, input: unknown) {
@@ -271,14 +392,16 @@ export async function finishUploadedAssessment(assessmentId: string, lease: stri
   const bundle = { ...artifact, paper: { ...artifact.paper, pdf_copy: true as const } };
   const prepared = prepareAssessmentBundle(bundle);
   if (data.status === "running") {
-    const [source, guidance] = await Promise.all([
+    const [source, guidance, run] = await Promise.all([
       sourceIdentity(db, data.owner_id, assessmentId),
       getSkillInstructions("generator", data.guidance_version_id),
+      storedMaterials(db, assessmentId, data.owner_id),
     ]);
     const pinned = bundle.skill_instructions;
     if (!source || source.sha256 !== bundle.paper.sha256 || source.byte_count !== bundle.paper.byte_count ||
         !guidance || pinned?.source !== "supabase" || pinned.version_id !== guidance.version_id ||
         pinned.sha256 !== guidance.sha256) throw new Error("The Generator result does not match the pinned PDF and guidance.");
+    if (run?.supporting_materials?.target) assertMaterialsTarget(run.supporting_materials.target, bundle.claims);
     await attachStepOnePdf(db, data.owner_id, assessmentId, source);
   }
   const { data: id, error: saveError } = await db.rpc("research_finish_uploaded_assessment", {

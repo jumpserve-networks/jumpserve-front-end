@@ -1,0 +1,69 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useRef, useState, type FormEvent } from "react";
+import { Button } from "@/app/components/ui/button";
+import { Checkbox } from "@/app/components/ui/checkbox";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
+import { requireAccessToken } from "@/lib/browser-auth";
+import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
+import { AssessmentMaterialsFields, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
+
+export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims }: {
+  ownerId: string;
+  assessmentId: string;
+  title: string;
+  claims: Array<{ id: string; claim: string }>;
+}) {
+  const router = useRouter();
+  const attempt = useRef<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function resume(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    const claimIds = form.getAll("claim").map(String);
+    if (!claimIds.length) {
+      setError("Choose at least one claim to resume.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const assessment = attempt.current ??= crypto.randomUUID();
+    try {
+      const token = await requireAccessToken("Sign in to resume an experiment.", ownerId);
+      await startWithSupportingMaterials({ values: materialsFormValues(form), sourceId: assessmentId,
+        assessmentId: assessment, claimIds, token });
+      router.push(localAssessmentSourcePage(assessment));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "JumpServe could not start the follow-up. Try again.");
+      setBusy(false);
+    }
+  }
+
+  return <Sheet>
+    <SheetTrigger render={<Button type="button" variant="outline" size="sm" />} aria-label={`Provide missing inputs for ${title}`}>
+      Provide missing inputs
+    </SheetTrigger>
+    <SheetContent className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg">
+      <SheetHeader className="pr-14">
+        <SheetTitle>Provide missing inputs</SheetTitle>
+        <SheetDescription>{title}. JumpServe saves the follow-up as a private assessment with a link to the original.</SheetDescription>
+      </SheetHeader>
+      <form className="space-y-5 px-4 pb-6" onSubmit={resume} onChange={() => { attempt.current = null; }}>
+        <fieldset className="space-y-2" disabled={busy}>
+          <legend className="mb-2 text-sm font-medium">Claims to resume</legend>
+          {claims.map(claim => <label key={claim.id} className="flex items-start gap-2 text-sm">
+            <Checkbox name="claim" value={claim.id} defaultChecked disabled={busy} className="mt-0.5" />
+            <span>{claim.claim}</span>
+          </label>)}
+        </fieldset>
+        <AssessmentMaterialsFields disabled={busy} />
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+        <Button type="submit" disabled={busy}>{busy ? "Preparing follow-up…" : "Resume affected experiments"}</Button>
+      </form>
+    </SheetContent>
+  </Sheet>;
+}

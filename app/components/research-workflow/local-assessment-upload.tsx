@@ -5,12 +5,12 @@ import { useEffect, useRef, useState, useTransition, type FormEvent } from "reac
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentPrompt, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentStages, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentStages, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
-import { AssessmentPrompt } from "./assessment-prompt";
+import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 import { SkillAssessmentHeader, type SkillAssessmentHeaderPaper } from "./skill-assessment-header";
@@ -50,13 +50,14 @@ export function AssessmentStartUnavailable() {
   return <Button type="button" variant="secondary" disabled>Start assessment</Button>;
 }
 
-export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: string; hosted?: boolean }) {
+export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId: string; materialsAvailable: boolean }) {
   const router = useRouter();
   const { track } = useUploadedAssessments();
   const [pendingNavigation, startNavigation] = useTransition();
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [visibility, setVisibility] = useState<AssessmentVisibility>("public");
+  const [hasMaterials, setHasMaterials] = useState(false);
   const reservation = useRef<{ id: string; sha256: string } | null>(null);
   const busy = Boolean(progress) || pendingNavigation;
 
@@ -65,14 +66,17 @@ export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: st
     if (busy) return;
     setError("");
     setProgress("Checking PDF…");
-    const file = new FormData(event.currentTarget).get("paper");
+    const form = new FormData(event.currentTarget);
+    const file = form.get("paper");
     if (!(file instanceof File)) {
       setError("Choose a PDF to upload.");
       setProgress("");
       return;
     }
     const fileName = file.name;
-    const hostedId = hosted ? crypto.randomUUID() : undefined;
+    const materials = materialsFormValues(form);
+    const withMaterials = materialsAvailable && hasSupportingMaterials(materials);
+    const hostedId = withMaterials ? undefined : crypto.randomUUID();
     function report(message: string) {
       if (hostedId) track({ assessmentId: hostedId, ownerId, status: "uploading", fileName, message, visibility });
       else setProgress(message);
@@ -107,15 +111,13 @@ export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: st
       } catch (error) {
         throw uploadError ? new Error(`PDF upload could not be confirmed. ${uploadError}`) : error;
       }
-      if (hosted) {
-        verifiedSource = metadata;
-        report("Queuing assessment…");
-        const result = await requestSource("start", assessmentId, metadata, token, visibility);
-        if (!isUploadedAssessmentStatus(result.status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
-        track({ assessmentId, ownerId, status: result.status, fileName });
-      } else {
-        startNavigation(() => router.replace(localAssessmentSourcePage(assessmentId)));
-      }
+      verifiedSource = metadata;
+      report(withMaterials ? "Preparing supporting materials…" : "Queuing assessment…");
+      const status = withMaterials ? await startWithSupportingMaterials({ values: materials, sourceId: assessmentId, assessmentId, token })
+        : (await requestSource("start", assessmentId, metadata, token, visibility)).status;
+      if (!isUploadedAssessmentStatus(status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
+      track({ assessmentId, ownerId, status, fileName });
+      if (withMaterials) startNavigation(() => router.replace(localAssessmentSourcePage(assessmentId)));
     } catch (error) {
       const message = error instanceof Error ? error.message : "JumpServe could not upload the PDF. Try again.";
       if (hostedId) track({ assessmentId: hostedId, ownerId, status: "upload_failed", fileName, message, visibility, source: verifiedSource });
@@ -130,9 +132,17 @@ export function LocalAssessmentUpload({ ownerId, hosted = false }: { ownerId: st
       <label htmlFor="assessment-source-pdf" className="text-sm font-medium">Research paper PDF</label>
       <Input id="assessment-source-pdf" name="paper" type="file" accept=".pdf,application/pdf" required disabled={busy} aria-describedby="assessment-source-hint" />
       <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to {LOCAL_ASSESSMENT_PDF_MAX_BYTES / 1_000_000} MB. Your upload is private.</p>
-      {hosted ? <VisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} /> : null}
+      {materialsAvailable ? <details className="space-y-3 py-1">
+          <summary className="cursor-pointer text-sm font-medium">Supporting materials (optional)</summary>
+          <p className="text-xs text-muted-foreground">Assessments that use supporting materials start private.</p>
+          <AssessmentMaterialsFields disabled={busy} onChange={value => {
+            reservation.current = null;
+            setHasMaterials(value);
+          }} />
+        </details> : null}
+      <VisibilityChoice visibility={hasMaterials ? "private" : visibility} onChange={setVisibility} disabled={busy || hasMaterials} />
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={busy}>{hosted ? "Upload and start assessment" : "Upload PDF"}</Button>
+        <Button type="submit" disabled={busy}>Upload and start assessment</Button>
         <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening assessment…" : "")}</span>
       </div>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
@@ -235,7 +245,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   }, [refresh, router]);
 
   async function start() {
-    if (!verifiedSource || starting) return;
+    if (!hosted || !verifiedSource || starting) return;
     setStarting(true);
     setError("");
     try {
@@ -280,10 +290,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
           <VisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
           <Button onClick={start} disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-        </div> : <>
-          <AssessmentPrompt value={localAssessmentPrompt(assessmentId)} />
-          <AssessmentStartUnavailable />
-        </> : null}
+        </div> : <AssessmentStartUnavailable /> : null}
       </>}
     </section>
   </>;

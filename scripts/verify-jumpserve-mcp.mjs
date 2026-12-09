@@ -232,10 +232,19 @@ const fixture = createServer(async (req, res) => {
   }
   if (path === 'research_uploaded_assessment_runs') {
     const query = url.searchParams;
+    if (query.get('select') === 'supporting_materials') return send(400, { code: '42703', message: 'Fixture schema predates supporting materials' });
     if (!activeRun || query.get('owner_id') !== 'eq.' + owner ||
         (query.has('assessment_id') && query.get('assessment_id') !== 'eq.' + activeRun.assessment_id)) return send(200, []);
     const fields = query.get('select').split(',');
     return send(200, [Object.fromEntries(fields.map(field => [field, activeRun[field]]))]);
+  }
+  if (path === 'rpc/research_queue_uploaded_assessment') {
+    assert.equal(input.p_owner, owner);
+    assert.equal(input.p_visibility, 'private');
+    assert.equal(sources.get(input.p_assessment)?.owner_id, owner);
+    activeRun = { assessment_id: input.p_assessment, status: 'queued', requested_at: new Date().toISOString(),
+      started_at: null, finished_at: null, milestones: {} };
+    return send(200, activeRun.status);
   }
   if (path === 'jumpserve_mcp_codes') {
     if (req.method === 'POST') codes.set(input.code_hash, input);
@@ -500,6 +509,7 @@ try {
     cwd: workspace, stdio: ['ignore', 'inherit', 'inherit'],
     env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: api, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'fixture-anon',
       NEXT_PUBLIC_SITE_URL: origin, JUMPSERVE_MCP_ENABLED: 'true', SUPABASE_SECRET_KEY: 'fixture-service',
+      JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED: 'true', JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID: '',
       NEXT_PUBLIC_BENCHMARK_API_URL: api, NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL: api, NEXT_PUBLIC_RESEARCH_CATALOG_API_URL: api,
       NEXT_PUBLIC_AGENT_URL: '', PAPER_INTAKE_SECRET_ID: '', NEXT_TELEMETRY_DISABLED: '1' },
   };
@@ -832,34 +842,22 @@ try {
   await page.goto(uploadPage);
   const fileInput = page.getByLabel('Research paper PDF');
   await fileInput.setInputFiles({ name: 'paper.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a PDF') });
-  await page.getByRole('button', { name: 'Upload PDF' }).click();
-  await page.getByText(/no PDF signature/i).waitFor();
+  await page.getByRole('button', { name: 'Upload and start assessment' }).click();
+  await page.getByTestId('assessment-detail').getByRole('alert').filter({ hasText: /no PDF signature/i }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Copy assessment prompt' }).count(), 0);
+  await page.goto(uploadPage);
+  await page.getByRole('radio', { name: /^Private/ }).check();
   await fileInput.setInputFiles({ name: 'paper.pdf', mimeType: 'application/octet-stream', buffer: sourcePdf });
-  await page.getByRole('button', { name: 'Upload PDF' }).click();
+  await page.getByRole('button', { name: 'Upload and start assessment' }).click();
   const uploadStep = /^\/research-verification\/assessment\/([a-f0-9-]{36})\/step\/1$/;
   await page.waitForURL(url => uploadStep.test(url.pathname));
   const assessmentId = new URL(page.url()).pathname.match(uploadStep)[1];
   const sourceDownload = origin + '/research-verification/api/assessment-source?assessment_id=' + assessmentId;
-  const prompt = page.locator('[aria-label="assessment prompt"]');
-  await prompt.waitFor();
-  assert.equal(await prompt.textContent(), `Use the JumpServe Generator skill (jumpserve-paper-assessment) for ${assessmentId}. Recreate the paper's testbed and run experiments to test its claims with fresh measurements. Use published figures and tables only as reference values.`);
-  await page.evaluate(() => {
-    let copied = '';
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-      writeText: async text => { copied = text; }, readText: async () => copied,
-    } });
-  });
-  const copyPrompt = page.getByRole('button', { name: 'Copy assessment prompt' });
-  await copyPrompt.click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await prompt.textContent());
-  await page.evaluate(() => {
-    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
-  });
-  await copyPrompt.press('Enter');
-  await page.getByText('Copy failed. Select the text and copy it manually.', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Assessment queued' }).waitFor();
+  assert.equal(activeRun?.assessment_id, assessmentId);
+  assert.equal(await page.locator('[aria-label="assessment prompt"]').count(), 0);
   await page.reload();
-  await prompt.waitFor();
+  await page.getByText('Queued for a worker', { exact: true }).waitFor();
   const downloaded = await context.request.get(sourceDownload);
   assert.deepEqual(await downloaded.body(), sourcePdf);
   assert.equal(downloaded.headers()['content-disposition'], `attachment; filename="paper-${assessmentId}.pdf"`);
@@ -868,6 +866,8 @@ try {
   await stranger.addCookies([cookie(other)]);
   assert.equal((await stranger.request.get(sourceDownload)).status(), 404);
   await stranger.close();
+  activeRun = undefined;
+  console.log('PASS a localhost browser upload queues a private hosted assessment and reloads its recorded progress');
   const sourceBundle = { ...linkedBundle, paper: { ...linkedBundle.paper, sha256: sourceSha, byte_count: sourcePdf.length } };
   const downloadCall = { name: 'download_assessment_pdf', arguments: { assessment_id: assessmentId } };
   const downloadTicket = (await client.callTool(downloadCall)).structuredContent;

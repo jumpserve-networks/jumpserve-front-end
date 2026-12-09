@@ -1,8 +1,10 @@
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
+import { AssessmentMaterialsDrawer } from "./assessment-materials-drawer";
 import { ClaimFindings, skillClaimOutcomeLabel, skillExperimentHeadingId, type ExperimentEvidence } from "./skill-assessment-experiments";
 
 type Claim = AssessmentBundle["claims"][number];
 type Experiment = NonNullable<AssessmentBundle["wizard"]>["experiments"][number];
+export type MaterialsOwner = { ownerId: string; assessmentId: string };
 
 const outcomes = [
   { id: "reproduced" },
@@ -22,7 +24,9 @@ function verdict(total: number, reproduced: number, discrepant: number, untested
 
 const disclosure = "cursor-pointer rounded-sm py-2 text-sm font-medium marker:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring";
 
-function ClaimLimitations({ reason, claims, experiments }: { reason: string; claims: Claim[]; experiments: Experiment[] }) {
+function ClaimLimitations({ reason, claims, experiments, materialsOwner }: {
+  reason: string; claims: Claim[]; experiments: Experiment[]; materialsOwner?: MaterialsOwner;
+}) {
   const claimsById = new Map(claims.map(claim => [claim.id, claim]));
   const linked = new Set<string>();
   const groups = experiments.flatMap((experiment, index) => {
@@ -43,25 +47,32 @@ function ClaimLimitations({ reason, claims, experiments }: { reason: string; cla
         <summary className={disclosure}>{experiment.title}</summary>
         <div className="space-y-2 border-l py-2 pl-4">
           <ClaimFindings claims={findings} />
-          <a className="text-sm text-primary underline underline-offset-4" href={`#${skillExperimentHeadingId(index)}`}>
-            View experiment evidence
-          </a>
+          <div className="flex flex-wrap items-center gap-3">
+            {materialsOwner ? <AssessmentMaterialsDrawer {...materialsOwner} title={experiment.title}
+              claims={findings.map(({ id, claim }) => ({ id, claim }))} /> : null}
+            <a className="text-sm text-primary underline underline-offset-4" href={`#${skillExperimentHeadingId(index)}`}>
+              View experiment evidence
+            </a>
+          </div>
         </div>
       </details>)}
       {unlinked.length ? <section aria-label="Claims without an experiment link" className="space-y-2 py-2">
         <p className="text-sm font-medium">Claims without an experiment link</p>
         <ClaimFindings claims={unlinked} />
+        {materialsOwner ? <AssessmentMaterialsDrawer {...materialsOwner} title="Claims without an experiment link"
+          claims={unlinked.map(({ id, claim }) => ({ id, claim }))} /> : null}
       </section> : null}
     </div>
   </details>;
 }
 
-export function SkillReproducibilitySummary({ summary, claims, limitations, experiments, byExperiment }: {
+export function SkillReproducibilitySummary({ summary, claims, limitations, experiments, byExperiment, materialsOwner }: {
   summary: string;
   claims: Claim[];
   limitations: string[];
   experiments: Experiment[];
   byExperiment: ExperimentEvidence["byExperiment"];
+  materialsOwner?: MaterialsOwner;
 }) {
   const claimsByOutcome: Record<Claim["outcome"], Claim[]> = { reproduced: [], discrepant: [], inconclusive: [], untested: [] };
   for (const claim of claims) claimsByOutcome[claim.outcome].push(claim);
@@ -84,7 +95,8 @@ export function SkillReproducibilitySummary({ summary, claims, limitations, expe
     {reproduced.length < claims.length || withoutLinkedRuns.length || limitations.length ? <div className="space-y-1 border-t pt-3">
       <h4 className="font-medium">Limitations and discrepancies</h4>
       {outcomes.map(outcome => "reason" in outcome && claimsByOutcome[outcome.id].length
-        ? <ClaimLimitations key={outcome.id} reason={outcome.reason} claims={claimsByOutcome[outcome.id]} experiments={experiments} />
+        ? <ClaimLimitations key={outcome.id} reason={outcome.reason} claims={claimsByOutcome[outcome.id]} experiments={experiments}
+          materialsOwner={outcome.id === "discrepant" ? undefined : materialsOwner} />
         : null)}
       {withoutLinkedRuns.length ? <details>
         <summary className={disclosure}>Planned experiments without linked measurements · {withoutLinkedRuns.length}</summary>

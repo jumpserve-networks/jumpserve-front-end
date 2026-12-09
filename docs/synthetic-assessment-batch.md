@@ -230,12 +230,24 @@ and 64 MiB of stored data. The coordinator and worker both validate the bytes.
 The isolated Generator executor mounts the pack read-only at
 `/author-artifacts`. Uploads without a matching pack continue with the PDF.
 
+Signed-in assessment owners can supply a file, a pinned code snapshot, or a
+setup clarification when uploading a paper. On Step 5, **Provide missing inputs**
+starts a private follow-up for selected untested or inconclusive claims. The
+follow-up retains the original PDF and decision rules and links to the original
+assessment. JumpServe fetches private GitHub snapshots using the submitted token
+for that request. The coordinator receives verified file identities and private
+download tickets, then mounts the inputs read-only in the isolated executor.
+
 Apply `202611290002_jumpserve_uploaded_assessment_runs.sql` after the private
 assessment and Generator result migrations. Apply
 `202611300002_jumpserve_uploaded_assessment_progress.sql` before deploying
 progress readers and coordinator writers. Apply
 `202612020001_jumpserve_assessment_visibility.sql` before deploying the
-visibility picker and result access checks. Install the matching coordinator
+visibility picker and result access checks. Apply
+`202612090001_jumpserve_assessment_materials.sql` before releasing the materials
+form and coordinator. Release the updated site before the coordinator version
+that claims materials-aware jobs. Older coordinators can still claim ordinary
+uploads. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the
@@ -254,11 +266,12 @@ Set `JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY` to the same random
 64-character lowercase hexadecimal value in the website's existing
 `PAPER_INTAKE_SECRET_ID` Secrets Manager value and the coordinator's root-owned
 `/etc/jumpserve-uploaded-assessment.env` with mode `0600`.
-For a local website use the server-only `.env.local` variable.
-The website also needs `JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID` for the
-coordinator's results account. Enable `JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED=true`
-on the website after the migration and coordinator are ready. Reload systemd
-and enable the timer with
+The website that serves the coordinator API also needs
+`JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID` for the results account. For browser testing
+at `localhost:6001`, set `JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED=true` in
+`.env.local` and use the Supabase project served by the hosted coordinator.
+Localhost queues those uploads for the same hosted worker pool. On the
+coordinator, reload systemd and enable the timer with
 `sudo systemctl daemon-reload` and
 `sudo systemctl enable --now jumpserve-uploaded-assessment.timer`.
 

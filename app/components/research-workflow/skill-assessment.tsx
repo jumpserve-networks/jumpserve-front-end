@@ -1,13 +1,15 @@
+import Link from "next/link";
+import type { MaterialsReceipt } from "@/lib/assessment-materials";
 import { assessmentBreakdownSteps, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { EXPERIMENT_SETUP_TITLE } from "@/lib/paper-assessment-wizard";
 import { paperDetailTree } from "@/lib/paper-detail-dependencies";
 import { PAPER_BREAKDOWN_SECTIONS } from "@/lib/research-paper-breakdown";
-import { researchAssessmentPath, researchSearchSuffix } from "@/lib/research-pathways";
+import { researchAssessmentPath, researchAssessmentStepPath, researchSearchSuffix } from "@/lib/research-pathways";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { PaperDetailOutline } from "./paper-detail-outline";
 import { ClaimFindings, groupExperimentRuns, RunMeasurements, SharedCommands, SkillExperimentOutline, type ExperimentEvidence } from "./skill-assessment-experiments";
 import { SkillAssessmentHeader } from "./skill-assessment-header";
-import { SkillReproducibilitySummary } from "./skill-assessment-reproducibility";
+import { SkillReproducibilitySummary, type MaterialsOwner } from "./skill-assessment-reproducibility";
 
 type Wizard = NonNullable<AssessmentBundle["wizard"]>;
 type Stage = "breakdown" | "implementation" | "execution" | "results";
@@ -78,7 +80,10 @@ function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "meth
   </section>;
 }
 
-function ExperimentResults({ summary, claims, runs, limitations, wizard }: Pick<AssessmentBundle, "summary" | "claims" | "runs" | "limitations" | "wizard">) {
+type AssessmentMaterialsProps = { materialsOwner?: MaterialsOwner; materialsReceipt?: MaterialsReceipt; resumedFrom?: string | null };
+
+function ExperimentResults({ summary, claims, runs, limitations, wizard, materialsOwner, materialsReceipt, resumedFrom }: Pick<AssessmentBundle,
+  "summary" | "claims" | "runs" | "limitations" | "wizard"> & AssessmentMaterialsProps) {
   const claimsById = new Map(claims.map(claim => [claim.id, claim]));
   const experiments = wizard?.experiments ?? [];
   const { byExperiment, unassigned } = groupExperimentRuns(experiments, runs);
@@ -86,8 +91,19 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard }: Pick<
   const otherClaims = claims.filter(claim => !experimentClaims.has(claim.id));
   return <section className="space-y-6" aria-labelledby="skill-results">
     <h2 id="skill-results" className="text-lg font-semibold">Experiment Results</h2>
+    {resumedFrom ? <Link className="inline-block text-sm text-primary underline underline-offset-4"
+      href={researchAssessmentStepPath(resumedFrom, "results")}>View original assessment results</Link> : null}
+    {materialsReceipt ? <details className="space-y-2 text-sm">
+      <summary className="cursor-pointer font-medium">Supporting materials supplied for this run</summary>
+      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+        {materialsReceipt.repository ? <li>{materialsReceipt.snapshotReady ? "Code snapshot staged" : "Code reference"} · {materialsReceipt.repository.url}
+          {materialsReceipt.repository.revision ? <> · <code>{materialsReceipt.repository.revision}</code></> : null}</li> : null}
+        {materialsReceipt.fileName ? <li>File staged · {materialsReceipt.fileName}</li> : null}
+        {materialsReceipt.clarificationProvided ? <li>Setup clarification supplied</li> : null}
+      </ul>
+    </details> : null}
     <SkillReproducibilitySummary summary={summary} claims={claims} limitations={limitations}
-      experiments={experiments} byExperiment={byExperiment} />
+      experiments={experiments} byExperiment={byExperiment} materialsOwner={materialsOwner} />
     {wizard ? <AssessmentOutline wizard={wizard} stage="results" evidence={{ claims: claimsById, byExperiment }} /> : null}
     {otherClaims.length ? <section className="space-y-3">
       <h3 className="font-semibold">Claim findings</h3>
@@ -102,9 +118,9 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard }: Pick<
   </section>;
 }
 
-export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen }: {
+export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen, materialsOwner, materialsReceipt, resumedFrom }: {
   bundle: AssessmentBundle; assessmentId: string; current: Stage; query: Record<string, string | string[] | undefined>; pdfReady?: boolean; chatInitiallyOpen?: boolean;
-}) {
+} & AssessmentMaterialsProps) {
   const { paper, claims, methods, wizard, summary, runs, limitations } = bundle;
   const path = researchAssessmentPath(assessmentId);
   return <article className="min-w-0 space-y-7 break-words">
@@ -113,6 +129,7 @@ export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady
       pdfHref={paper.pdf_copy && pdfReady ? `${path}/paper` : undefined} />
     {current === "breakdown" ? <PaperBreakdown claims={claims} wizard={wizard} /> : null}
     {current === "implementation" || current === "execution" ? <ExperimentPlan methods={methods} wizard={wizard} stage={current} /> : null}
-    {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations} wizard={wizard} /> : null}
+    {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations} wizard={wizard}
+      materialsOwner={materialsOwner} materialsReceipt={materialsReceipt} resumedFrom={resumedFrom} /> : null}
   </article>;
 }

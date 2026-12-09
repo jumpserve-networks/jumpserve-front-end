@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { ResearchHeader } from "@/app/components/research-workflow/header";
 import { AssessmentStartUnavailable, LocalAssessmentUpload } from "@/app/components/research-workflow/local-assessment-upload";
 import { getGoogleUser } from "@/lib/auth";
-import { uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { assessmentMaterialsAvailable, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
@@ -15,7 +15,8 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
   if (isResearchId(assessment)) redirect(localAssessmentSourcePage(assessment));
   const owner = await getGoogleUser();
   const signIn = `/login?${new URLSearchParams({ next: NEW_ASSESSMENT_PATH })}`;
-  const hosted = !!uploadedAssessmentCoordinator();
+  const hosted = uploadedAssessmentStartsEnabled();
+  const materialsAvailable = owner && hosted ? await assessmentMaterialsAvailable().catch(() => false) : false;
 
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
@@ -26,8 +27,8 @@ export default async function NewAssessment({ searchParams }: { searchParams: Pr
           Upload an academic research paper in PDF format.
           {hosted ? " JumpServe will run experiments to verify the claims in the paper." : null}
         </p>
-        {owner ? <LocalAssessmentUpload ownerId={owner.id} hosted={hosted} /> : <Link href={signIn} className="text-primary underline underline-offset-4">Sign in with Google to upload</Link>}
-        {!hosted ? <AssessmentStartUnavailable /> : null}
+        {!hosted ? <AssessmentStartUnavailable /> : owner ? <LocalAssessmentUpload ownerId={owner.id} materialsAvailable={materialsAvailable} />
+          : <Link href={signIn} className="text-primary underline underline-offset-4">Sign in with Google to upload</Link>}
       </section>
     </main>
   );

@@ -33,10 +33,73 @@ const replacements={
 const hooks=registerHooks({resolve(specifier,context,next){return replacements[specifier]?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(replacements[specifier])}:next(specifier,context);}});
 const {PaperUploadsProvider,usePaperUploads}=await import('../app/components/research-workflow/paper-uploads-provider.tsx');
 const {LocalAssessmentUpload,UploadedAssessmentProgress}=await import('../app/components/research-workflow/local-assessment-upload.tsx');
+const {AssessmentMaterialsDrawer}=await import('../app/components/research-workflow/assessment-materials-drawer.tsx');
 hooks.deregister();
 let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
+
+test('the missing inputs drawer submits the selected claim and opens the private follow-up progress', async t => {
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const assessmentId = '49fba703-453c-4fa1-9185-28f0cc8cba7a';
+ const OriginalFormData = globalThis.FormData;
+ globalThis.FormData = window.FormData;
+ t.after(() => { globalThis.FormData = OriginalFormData; });
+ const destinations = [];
+ globalThis.__uploadRouter = { push: path => destinations.push(path) };
+ const fetcher = t.mock.method(globalThis, 'fetch', async (path, options) => {
+   assert.equal(path, '/research-verification/api/assessment-materials');
+   assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+   const body = JSON.parse(options.body);
+   assert.equal(body.action, 'start');
+   assert.equal(body.source_id, assessmentId);
+   assert.notEqual(body.assessment_id, assessmentId);
+   assert.deepEqual(body.claim_ids, ['C2']);
+   assert.equal(body.clarification, 'Use the latency distribution from the supplemental trace.');
+   return Response.json({ status: 'queued' }, { status: 202 });
+ });
+ render(React.createElement(AssessmentMaterialsDrawer, { ownerId, assessmentId, title: 'Queue discipline comparison', claims: [
+   { id: 'C1', claim: 'The control has higher loss.' }, { id: 'C2', claim: 'The treatment reduces tail latency.' },
+ ] }));
+ await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Provide missing inputs for Queue discipline comparison' })));
+ assert.ok(screen.getByRole('dialog', { name: 'Provide missing inputs' }));
+ await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: 'The control has higher loss.' })));
+ fireEvent.change(screen.getByLabelText('Setup clarification'), { target: { value: 'Use the latency distribution from the supplemental trace.' } });
+ await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Resume affected experiments' })));
+ assert.equal(fetcher.mock.callCount(), 1);
+ assert.match(destinations[0], /^\/research-verification\/assessment\/[0-9a-f-]+\/step\/1$/);
+});
+
+test('new assessments with optional supporting material start privately through the materials route', async t => {
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', { type: 'application/pdf' });
+ const OriginalFormData = globalThis.FormData;
+ globalThis.FormData = class extends window.FormData { get(name) { return name === 'paper' ? file : super.get(name); } };
+ t.after(() => { globalThis.FormData = OriginalFormData; });
+ const destinations = [];
+ const requests = [];
+ globalThis.__uploadRouter = { replace: path => destinations.push(path) };
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   requests.push({ path, ...JSON.parse(options.body) });
+   const status = requests.at(-1).action === 'reserve' ? 'stored' : requests.at(-1).action === 'verify' ? 'ready' : 'queued';
+   return Response.json({ status });
+ });
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(LocalAssessmentUpload, { ownerId, materialsAvailable: true })));
+ const publicChoice = screen.getByRole('radio', { name: /^Public/ });
+ const privateChoice = screen.getByRole('radio', { name: /^Private/ });
+ assert.equal(publicChoice.checked, true);
+ const field = screen.getByLabelText('Setup clarification');
+ fireEvent.change(field, { target: { value: 'Use a warmed-up baseline before collecting latency.' } });
+ assert.equal(privateChoice.checked, true);
+ await act(async () => fireEvent.submit(field.form));
+ await waitFor(() => assert.equal(destinations.length, 1));
+ assert.deepEqual(requests.map(request => request.action), ['reserve', 'verify', 'start']);
+ assert.equal(requests.at(-1).path, '/research-verification/api/assessment-materials');
+ assert.equal(requests.at(-1).clarification, 'Use a warmed-up baseline before collecting latency.');
+ assert.equal(requests.at(-1).source_id, requests[0].assessment_id);
+ assert.equal(requests.at(-1).assessment_id, requests[0].assessment_id);
+ assert.deepEqual(destinations, [`/research-verification/assessment/${requests[0].assessment_id}/step/1`]);
+});
 const show=()=>render(React.createElement(PaperUploadsProvider,{},React.createElement(Consumer)));
 function Consumer(){const context=usePaperUploads();return React.createElement('p',{},context.signedIn?'Owner context':'Logged out context');}
 const emit=async state=>act(async()=>manager().emit(state));
@@ -76,7 +139,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const ownerId = globalThis.__uploadPreferences.userId;
  const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', {type:'application/pdf'});
  const OriginalFormData = globalThis.FormData;
- globalThis.FormData = class { get(name) { assert.equal(name, 'paper'); return file; } };
+ globalThis.FormData = class { get(name) { return name === 'paper' ? file : null; } };
  t.after(() => { globalThis.FormData = OriginalFormData; });
  const destinations = [];
  let refreshes = 0;
@@ -130,7 +193,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    return Promise.all(ready.map(fn => fn()));
  };
  const page = content => React.createElement(PaperUploadsProvider, {}, content);
- const view = render(page(React.createElement(LocalAssessmentUpload, {ownerId, hosted:true})));
+ const view = render(page(React.createElement(LocalAssessmentUpload, {ownerId, materialsAvailable:false})));
  const publicOption = screen.getByRole('radio', {name:/^Public/});
  const privateOption = screen.getByRole('radio', {name:/^Private/});
  assert.equal(publicOption.checked, true);
@@ -193,13 +256,37 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(screen.queryByRole('heading',{name:'Assessment complete'}), null);
 });
 
-test('a verified PDF can open the local Generator prompt when hosted status is unavailable', () => {
+test('a verified PDF has a disabled start and no device handoff when hosted starts are unavailable', () => {
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const ownerId = globalThis.__uploadPreferences.userId;
  render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
    assessmentId, ownerId, source:{sha256:'c'.repeat(64),byte_count:9276}, status:null, unavailable:true, hosted:false,
  })));
- assert.match(screen.getByLabelText('assessment prompt').textContent, new RegExp(assessmentId));
+ assert.equal(screen.queryByLabelText('assessment prompt'), null);
  assert.equal(screen.getByRole('button',{name:'Start assessment',exact:true}).disabled, true);
  assert.ok(screen.getByRole('link',{name:'Download source PDF'}));
+});
+
+test('an already verified PDF can start on the hosted queue from Step 1', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const source = { sha256: 'c'.repeat(64), byte_count: 9276 };
+ globalThis.__uploadRouter = { refresh() {} };
+ const starts = [];
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   if (options.method === 'POST') {
+     starts.push(JSON.parse(options.body));
+     return Response.json({ status: 'queued' });
+   }
+   return String(path).includes('action=title') ? Response.json({ title: 'Previously uploaded paper' })
+     : Response.json({ status: 'queued', requested_at: new Date().toISOString(), milestones: {} });
+ });
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, source, status: null, hosted: true,
+ })));
+ fireEvent.click(screen.getByRole('radio', { name: /^Private/ }));
+ await click('Start assessment');
+ assert.deepEqual(starts, [{ action: 'start', assessment_id: assessmentId, ...source, visibility: 'private' }]);
+ assert.ok(await screen.findByRole('heading', { name: 'Assessment queued' }));
+ assert.equal(screen.queryByLabelText('assessment prompt'), null);
 });
