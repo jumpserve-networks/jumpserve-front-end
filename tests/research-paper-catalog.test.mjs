@@ -106,7 +106,43 @@ test('name filtering crosses catalogue pages without skipping matching lookahead
  }finally{if(old===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL=old;}
 });
 
-test('sorting covers later catalogue pages and combines saved and canonical assessments before ordering',async t=>{
+test('sparse name matches use large saved pages and reuse the results for the next page',async t=>{
+ const env = 'NEXT_PUBLIC_RESEARCH_CATALOG_API_URL';
+ const old = process.env[env];
+ process.env[env] = 'https://catalog.example.test';
+ t.after(() => {if(old === undefined) delete process.env[env]; else process.env[env] = old;});
+ const saved = Array.from({length:496},(_,index) => ({
+   id:`60000000-0000-4000-8000-${String(index).padStart(12,'0')}`, title:`Saved assessment ${index}`,
+   authors:['Fixture Author'], initiated_by:index >= 484 ? 'Bradley Example' : 'Different Initiator',
+   created_at:new Date(Date.UTC(2026,11,9)-index*60000).toISOString(), workflow_status:null, visibility:'public',
+ }));
+ const legacy = {...saved[0],id,title:'Bradley fixture paper'};
+ const listCache = {};
+ let savedReads = 0, legacyReads = 0;
+ const fetcher = async input => {
+   const url = new URL(input,'https://jumpserve.example.test');
+   const response = (papers,next_cursor = null) => Response.json({...fixture(),papers,coverage:{papers:papers.length},next_cursor});
+   if (url.pathname === savedPath) {
+     savedReads++;
+     assert.equal(url.searchParams.get('page_size'),'150');
+     const cursor = url.searchParams.get('before');
+     const beginning = cursor ? saved.findIndex(paper => encodeAssessmentCursor(paper) === cursor) + 1 : 0;
+     const papers = saved.slice(beginning,beginning+150);
+     return response(papers,beginning+150 < saved.length ? encodeAssessmentCursor(papers.at(-1)) : null);
+   }
+   assert.ok(url.pathname.endsWith('/research/papers'));
+   legacyReads++;
+   return response([legacy]);
+ };
+ const search = before => loadAssessmentList({name:'bradley',before,listCache},undefined,fetcher);
+ const first = await search();
+ const next = await search(first.next_cursor);
+ assert.deepEqual([...first.papers, ...next.papers].map(paper => paper.id),[id,...saved.slice(484).map(paper => paper.id)]);
+ assert.equal(next.next_cursor,null);
+ assert.deepEqual([savedReads,legacyReads],[4,1]);
+});
+
+test('sorting covers later catalogue pages and reuses the complete snapshot for the same viewer and filter',async t=>{
  const env = 'NEXT_PUBLIC_RESEARCH_CATALOG_API_URL';
  const old = process.env[env];
  process.env[env] = 'https://catalog.example.test';
@@ -118,27 +154,42 @@ test('sorting covers later catalogue pages and combines saved and canonical asse
    claim_counts:{reproduced:index,discrepant:0,inconclusive:0,untested:0},
  }));
  const saved = {...papers[0],id,title:'Paper 0',claim_counts:null,visibility:'public'};
+ const privatePaper = {...saved,id:'70000000-0000-4000-8000-000000000001',title:'Private paper',visibility:'private'};
  const legacyCursor = encodeAssessmentCursor(papers[9]);
- let reads = 0;
+ let legacyReads = 0, savedReads = 0;
+ let now = Date.now();
+ t.mock.method(Date,'now',()=>now);
+ const listCache = {};
  const fetcher = async input => {
    const url = new URL(input, 'https://jumpserve.example.test');
-   const response = (page, next_cursor = null) => Response.json({...fixture(),papers:page,coverage:{papers:page.length},next_cursor});
+   const response = (page, next_cursor = null, access = 'public-read-only') => Response.json({...fixture(),access,papers:page,coverage:{papers:page.length},next_cursor});
    if (url.pathname === savedPath) {
-     assert.equal(url.searchParams.get('scope'),'public');
-     assert.equal(url.searchParams.get('page_size'),'50');
-     return response([saved, {...saved,id:papers[0].id}]);
+     assert.equal(url.searchParams.get('page_size'),'150');
+     savedReads++;
+     const rows = [saved, {...saved,id:papers[0].id}];
+     return url.searchParams.get('scope') === 'all'
+       ? response([...rows, privatePaper], null, 'authenticated-read-only') : response(rows);
    }
    assert.ok(url.pathname.endsWith('/research/papers'));
-   reads++;
+   legacyReads++;
    const cursor = url.searchParams.get('before');
    assert.ok(cursor === null || cursor === legacyCursor);
    return cursor ? response(papers.slice(10)) : response(papers.slice(0,10),legacyCursor);
  };
- const byTitle = await loadAssessmentList({name:'LEO',sort:{column:'title',direction:'ascending'}},undefined,fetcher);
- assert.deepEqual(byTitle.papers.map(paper => paper.title),Array.from({length:13},(_,index) => `Paper ${index}`));
- const byClaims = await loadAssessmentList({sort:{column:'reproduced',direction:'descending'}},undefined,fetcher);
+ const load = (column, direction, options = {}) => loadAssessmentList({name:'LEO',mine:false,listCache,sort:{column,direction},...options},undefined,fetcher);
+ const titles = Array.from({length:13},(_,index) => `Paper ${index}`);
+ assert.deepEqual((await load('title','ascending')).papers.map(paper => paper.title),titles);
+ assert.deepEqual((await load('title','descending')).papers.map(paper => paper.title),[...titles].reverse());
+ const byClaims = await load('reproduced','descending');
  assert.deepEqual(byClaims.papers.map(paper => paper.claim_counts?.reproduced ?? null),[11,10,9,8,7,6,5,4,3,2,1,0,null]);
- assert.equal(reads,4);
+ assert.deepEqual([legacyReads,savedReads],[2,1]);
+
+ now += 31000;
+ await load('reproduced','ascending');
+ assert.deepEqual([legacyReads,savedReads],[4,2]);
+ assert.equal((await load('title','ascending',{name:'Private',userId:id})).papers[0].id,privatePaper.id);
+ assert.equal((await load('title','ascending',{name:'Private'})).papers.length,0);
+ assert.deepEqual([legacyReads,savedReads],[8,4]);
 });
 
 test('personal catalogue interleaves private and shared results without leaks, duplicates or page gaps',async t=>{
@@ -162,9 +213,10 @@ test('personal catalogue interleaves private and shared results without leaks, d
   assert.equal(options.headers.Authorization,authenticated?'Bearer synthetic-test-token':undefined);
   const before=u.searchParams.get('before'),edge=before?JSON.parse(Buffer.from(before,'base64url').toString()):null;
   const rows=(publicSaved?[publicResult]:local?privateRows:shared).filter(p=>!edge||newestAssessmentFirst(p,edge)>0).sort(newestAssessmentFirst);
-  const page=rows.slice(0,10);
+  const pageSize=local ? Number(u.searchParams.get('page_size') ?? 10) : 10;
+  const page=rows.slice(0,pageSize);
   const access=u.searchParams.get('scope')==='all'?'authenticated-read-only':authenticated?'owner-read-only':'public-read-only';
-  return Response.json({...fixture(),access,papers:page,coverage:{papers:page.length},next_cursor:rows.length>10?encodeAssessmentCursor(page[9]):null});
+  return Response.json({...fixture(),access,papers:page,coverage:{papers:page.length},next_cursor:rows.length>pageSize?encodeAssessmentCursor(page.at(-1)):null});
  };
  let before, results=[];
  do {

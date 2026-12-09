@@ -1,13 +1,25 @@
 import { ASSESSMENTS_PATH, IN_PROGRESS_ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH } from "@/lib/test-modules";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { readUploadedPaperTitle } from "@/lib/local-assessment-source";
-import { loadMyPaperCatalog, loadPaperCatalog, loadPaperMetadata, loadSavedPaperCatalog, validPaperAuthors, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
-import { encodeAssessmentCursor, newestAssessmentFirst } from "@/lib/research-assessment-cursor";
+import { ASSESSMENT_PAGE_SIZE, loadMyPaperCatalog, loadPaperCatalog, loadPaperMetadata, loadSavedPaperCatalog, validPaperAuthors, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { decodeAssessmentCursor, encodeAssessmentCursor, newestAssessmentFirst } from "@/lib/research-assessment-cursor";
 import { loadAssessmentWizardProgress } from "@/lib/assessment-wizard-progress";
 
 export type AssessmentView = "card" | "table";
 export type AssessmentListOptions = { before?: string; mine?: boolean; inProgress?: boolean; name?: string; view?: AssessmentView };
 export type AssessmentSort = { column: "title" | "status" | "reproduced" | "initiator" | "submitted"; direction: "ascending" | "descending" };
+type AssessmentListSnapshot = {
+  userId?: string;
+  mine: boolean;
+  search: string;
+  expiresAt: number;
+  catalogue: PaperCatalog;
+  titled?: PaperAssessment[];
+  steps?: Map<string, number | null>;
+};
+export type AssessmentListCache = { snapshot?: AssessmentListSnapshot };
+const SNAPSHOT_LIFETIME_MS = 30000;
+const SEARCH_PAGE_LIMIT = 100;
 
 export function assessmentListPath({ before, mine = false, inProgress = false, name = "", view = "table" }: AssessmentListOptions = {}) {
   if (inProgress) return IN_PROGRESS_ASSESSMENTS_PATH;
@@ -76,11 +88,11 @@ function assessmentNameReader(userId: string | undefined, search: string, readTi
   };
 }
 
-async function collectCatalogue(read: (before?: string) => Promise<PaperCatalog>, signal: AbortSignal) {
+async function collectCatalogue(read: (before?: string) => Promise<PaperCatalog>, signal: AbortSignal, pageLimit = Infinity) {
   const papers = new Map<string, PaperAssessment>();
   const cursors = new Set<string>();
   let before: string | undefined;
-  for (;;) {
+  for (let scanned = 0; scanned < pageLimit; scanned++) {
     signal.throwIfAborted();
     const page = await read(before);
     for (const paper of page.papers) {
@@ -93,32 +105,47 @@ async function collectCatalogue(read: (before?: string) => Promise<PaperCatalog>
     cursors.add(next);
     before = next;
   }
+  throw new Error("The name filter exceeded its lookup limit. No partial list is shown.");
 }
 
-async function sortedAssessmentList(userId: string | undefined, mine: boolean, search: string, sort: AssessmentSort, signal: AbortSignal, fetcher: typeof fetch): Promise<PaperCatalog> {
+async function readListSnapshot(userId: string | undefined, mine: boolean, search: string, signal: AbortSignal, fetcher: typeof fetch): Promise<AssessmentListSnapshot> {
   const scope = userId ? mine ? "mine" : "all" : "public";
+  const pageLimit = search ? SEARCH_PAGE_LIMIT : undefined;
   const [catalog, saved] = await Promise.all([
-    collectCatalogue(before => userId && mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher), signal),
-    collectCatalogue(before => loadSavedPaperCatalog({ userId, before, scope, sortBatch: true }, signal, fetcher), signal),
+    collectCatalogue(before => userId && mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher), signal, pageLimit),
+    collectCatalogue(before => loadSavedPaperCatalog({ userId, before, scope, batch: true }, signal, fetcher), signal, pageLimit),
   ]);
   const merged = new Map([...saved.papers, ...catalog.papers]);
   let papers = Array.from(merged.values());
-  if (search || sort.column === "title") {
-    papers = await parallelMap(papers, assessmentNameReader(userId, search, sort.column === "title", signal, fetcher), signal, 6);
-    if (search) papers = papers.filter(paper => matches(paper, search));
+  if (search) {
+    const named = await parallelMap(papers, assessmentNameReader(userId, search, false, signal, fetcher), signal, 6);
+    papers = named.filter(paper => matches(paper, search)).sort(newestAssessmentFirst);
   }
-  const steps = new Map<string, number | null>();
-  if (sort.column === "status") {
-    const ids = papers.filter(paper => !paper.private_preview && !paper.run_status).map(paper => paper.id);
+  signal.throwIfAborted();
+  return { userId, mine, search, expiresAt: Date.now() + SNAPSHOT_LIFETIME_MS,
+    catalogue: { version: saved.version, access: saved.access, papers, coverage: { papers: papers.length }, next_cursor: null } };
+}
+
+async function sortedAssessmentList(snapshot: AssessmentListSnapshot, sort: AssessmentSort, signal: AbortSignal, fetcher: typeof fetch): Promise<PaperCatalog> {
+  const { catalogue, userId } = snapshot;
+  if (sort.column === "title" && !snapshot.titled) {
+    snapshot.titled = await parallelMap(catalogue.papers, assessmentNameReader(userId, "", true, signal, fetcher), signal, 6);
+  }
+  if (sort.column === "status" && !snapshot.steps) {
+    const ids = catalogue.papers.filter(paper => !paper.private_preview && !paper.run_status).map(paper => paper.id);
     const groups = Array.from({ length: Math.ceil(ids.length / 10) }, (_, index) => ids.slice(index * 10, index * 10 + 10));
     const results = await parallelMap(groups, group => loadAssessmentWizardProgress(group, signal, fetcher), signal, 6);
+    const steps = new Map<string, number | null>();
     for (const result of results) for (const step of result.assessments) steps.set(step.id, step.step);
+    snapshot.steps = steps;
   }
+  const papers = [...(snapshot.titled ?? catalogue.papers)];
+  const steps = snapshot.steps;
   const value = (paper: PaperAssessment) => {
     switch (sort.column) {
       case "title": return paper.title;
       case "status": return paper.run_status === "queued" ? -1 : paper.run_status === "running" ? 0
-        : paper.private_preview ? paper.visibility === "public" ? 7 : 6 : steps.get(paper.id);
+        : paper.private_preview ? paper.visibility === "public" ? 7 : 6 : steps?.get(paper.id);
       case "reproduced": return paper.claim_counts?.reproduced;
       case "initiator": return paper.initiated_by;
       case "submitted": return paper.created_at;
@@ -133,45 +160,36 @@ async function sortedAssessmentList(userId: string | undefined, mine: boolean, s
     const comparison = typeof left === "number" && typeof right === "number" ? left - right : collator.compare(String(left), String(right));
     return multiplier * comparison || newestAssessmentFirst(a, b);
   });
-  return { version: saved.version, access: saved.access, papers, coverage: { papers: papers.length }, next_cursor: null };
+  return { ...catalogue, papers };
 }
 
 // Search the same catalogue used for cards. A matching page can
 // span several catalogue pages; its cursor belongs to the last displayed match,
 // so lookahead never skips matches that share the underlying page.
-export async function loadAssessmentList({ before, userId, mine = Boolean(userId), name = "", sort }: {
-  before?: string; userId?: string; mine?: boolean; name?: string; sort?: AssessmentSort;
+export async function loadAssessmentList({ before, userId, mine = Boolean(userId), name = "", sort, listCache }: {
+  before?: string; userId?: string; mine?: boolean; name?: string; sort?: AssessmentSort; listCache?: AssessmentListCache;
 }, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
   if (name.length > 200) throw new Error("Use at most 200 characters in the name filter.");
   const search = normalize(name);
-  const read = (cursor: string | undefined, readSignal = signal) => visiblePage(userId, mine, cursor, readSignal, fetcher);
-  if (!search && !sort) return read(before);
+  if (!search && !sort) return visiblePage(userId, mine, before, signal, fetcher);
+  const boundary = !sort && before !== undefined ? decodeAssessmentCursor(before) : undefined;
+  if (boundary === null) throw new Error("The assessment page link is invalid.");
   const controller = new AbortController();
   const relay = () => controller.abort(signal?.reason);
   if (signal?.aborted) relay(); else signal?.addEventListener("abort", relay, { once: true });
   const timer = setTimeout(() => controller.abort(new Error(sort ? "Sorting assessments took too long. Try again." : "The name filter took too long to load. Try again.")), sort ? 60000 : 30000);
-  const found: PaperAssessment[] = [], seen = new Set<string>(), cursors = new Set<string>();
-  let cursor = before;
   try {
-    if (sort) return await sortedAssessmentList(userId, mine, search, sort, controller.signal, fetcher);
-    const readName = assessmentNameReader(userId, search, false, controller.signal, fetcher);
-    for (let scanned = 0; scanned < 100; scanned++) {
-      controller.signal.throwIfAborted();
-      const page = await read(cursor, controller.signal);
-      const papers = await parallelMap(page.papers, readName, controller.signal, 2);
-      for (const paper of papers) {
-        if (seen.has(paper.id)) throw new Error("The assessment service repeated a page. Try again.");
-        seen.add(paper.id);
-        if (matches(paper, search)) found.push(paper);
-      }
-      if (found.length > 10 || page.next_cursor === null) {
-        const selected = found.slice(0, 10), last = selected.at(-1);
-        const next = found.length > 10 && last ? encodeAssessmentCursor(last) : null;
-        return { ...page, papers: selected, coverage: { papers: selected.length }, next_cursor: next };
-      }
-      if (cursors.has(page.next_cursor)) throw new Error("The assessment service repeated a page. Try again.");
-      cursors.add(page.next_cursor); cursor = page.next_cursor;
+    controller.signal.throwIfAborted();
+    let snapshot = listCache?.snapshot;
+    if (!snapshot || snapshot.userId !== userId || snapshot.mine !== mine || snapshot.search !== search || snapshot.expiresAt <= Date.now()) {
+      snapshot = await readListSnapshot(userId, mine, search, controller.signal, fetcher);
+      if (listCache) listCache.snapshot = snapshot;
     }
-    throw new Error("The name filter exceeded its lookup limit. No partial list is shown.");
+    if (sort) return await sortedAssessmentList(snapshot, sort, controller.signal, fetcher);
+    const { catalogue } = snapshot;
+    const remaining = boundary ? catalogue.papers.filter(paper => newestAssessmentFirst(paper, boundary) > 0) : catalogue.papers;
+    const papers = remaining.slice(0, ASSESSMENT_PAGE_SIZE);
+    const next = remaining.length > ASSESSMENT_PAGE_SIZE ? encodeAssessmentCursor(papers[ASSESSMENT_PAGE_SIZE - 1]) : null;
+    return { ...catalogue, papers, coverage: { papers: papers.length }, next_cursor: next };
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", relay); controller.abort(); }
 }

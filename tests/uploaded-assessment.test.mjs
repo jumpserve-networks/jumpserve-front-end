@@ -120,6 +120,7 @@ test('saved assessments project initiator names only for visible assessments', a
   const privateRow = { ...publicRow, id: leaseId, title: 'Private study', visibility: 'private' };
   let profileExists = true;
   let googleReads = 0;
+  const publicLimits = [];
   const reads = t.mock.method(globalThis, 'fetch', async request => {
     const url = new URL(request);
     if (url.pathname === '/rest/v1/research_uploaded_assessment_runs') return Response.json([]);
@@ -145,6 +146,7 @@ test('saved assessments project initiator names only for visible assessments', a
     }
     if (url.searchParams.get('visibility') === 'eq.public') {
       assert.ok(url.searchParams.get('select').includes('owner_id'));
+      publicLimits.push(url.searchParams.get('limit'));
       return Response.json([publicRow]);
     }
     if (url.searchParams.get('owner_id') === 'eq.' + uploader) {
@@ -161,6 +163,13 @@ test('saved assessments project initiator names only for visible assessments', a
   const publicList = await (await catalog('public')).json();
   assert.deepEqual(publicList.papers.map(row => [row.title, row.visibility, row.initiated_by]), [['Public study', 'public', 'María José de la Cruz']]);
   assert.doesNotMatch(JSON.stringify(publicList), /owner_id|first_name|last_name|private@example/);
+  for (const size of ['50', '150']) {
+    const response = await savedAssessments(new Request(`${catalogPath}?scope=public&page_size=${size}`));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), publicList);
+  }
+  assert.deepEqual(publicLimits, ['11', '51', '151']);
+  assert.equal((await savedAssessments(new Request(`${catalogPath}?scope=public&page_size=151`))).status, 400);
   assert.deepEqual((await (await catalog('all', 'other-access')).json()).papers.map(row => [row.title,row.initiated_by]), [['Public study','María José de la Cruz']]);
   assert.deepEqual((await (await catalog('mine', 'uploader-access')).json()).papers.map(row => [row.title,row.initiated_by]), [['Private study','María José de la Cruz']]);
   profileExists = false;
