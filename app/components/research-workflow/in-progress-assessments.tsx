@@ -7,26 +7,26 @@ import { Button } from "@/app/components/ui/button";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/app/components/ui/table";
 import { LocalDateTime } from "@/app/components/user-preferences";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { IN_PROGRESS_ASSESSMENTS_API, localAssessmentSourcePage, readUploadedPaperTitle, type InProgressAssessment } from "@/lib/local-assessment-source";
+import { IN_PROGRESS_ASSESSMENTS_API, localAssessmentSourcePage, readUploadedPaperTitle, type PublicInProgressAssessment } from "@/lib/local-assessment-source";
 import { NEW_ASSESSMENT_PATH } from "@/lib/test-modules";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 
-export function useInProgressPaperTitles(assessmentIds: string, userId?: string) {
+export function useInProgressPaperTitles(assessmentIds: string, userId?: string, publicOnly = false) {
   const [titles, setTitles] = useState<Record<string, string | null>>({});
   const resolved = useRef(new Set<string>());
   useEffect(() => {
-    if (!assessmentIds || !userId) return;
+    if (!assessmentIds || (!publicOnly && !userId)) return;
     const pending = assessmentIds.split(",").filter(id => !resolved.current.has(id));
     if (!pending.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     let next = 0;
     async function readTitles() {
-      const token = await requireAccessToken("Sign in to view your assessment titles.", userId).catch(() => null);
+      const token = publicOnly ? null : await requireAccessToken("Sign in to view your assessment titles.", userId).catch(() => null);
       async function worker() {
         while (!signal.aborted && next < pending.length) {
           const id = pending[next++];
-          const title = token ? await readUploadedPaperTitle(id, token, signal).catch(() => null) : null;
+          const title = (publicOnly || token) ? await readUploadedPaperTitle(id, token, signal).catch(() => null) : null;
           if (signal.aborted) return;
           resolved.current.add(id);
           setTitles(previous => ({ ...previous, [id]: title }));
@@ -36,16 +36,16 @@ export function useInProgressPaperTitles(assessmentIds: string, userId?: string)
     }
     void readTitles();
     return () => controller.abort();
-  }, [assessmentIds, userId]);
+  }, [assessmentIds, userId, publicOnly]);
   return titles;
 }
 
-export function InProgressAssessments({ userId }: { userId: string }) {
+export function InProgressAssessments({ userId }: { userId?: string }) {
   const { runs } = useUploadedAssessments();
-  const [assessments, setAssessments] = useState<InProgressAssessment[] | null>(null);
+  const [assessments, setAssessments] = useState<PublicInProgressAssessment[] | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [revision, setRevision] = useState(0);
-  const titles = useInProgressPaperTitles(assessments?.map(assessment => assessment.assessment_id).join(",") ?? "", userId);
+  const titles = useInProgressPaperTitles(assessments?.map(assessment => assessment.assessment_id).join(",") ?? "", undefined, true);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,10 +54,10 @@ export function InProgressAssessments({ userId }: { userId: string }) {
     async function refresh() {
       if (!document.hidden) {
         try {
-          const token = await requireAccessToken("Sign in to view your assessments in progress.", userId);
+          const token = userId ? await requireAccessToken("Sign in to view your assessment progress.", userId).catch(() => null) : null;
           signal.throwIfAborted();
-          const response = await fetch(IN_PROGRESS_ASSESSMENTS_API, {
-            headers: { Authorization: `Bearer ${token}` },
+          const response = await fetch(`${IN_PROGRESS_ASSESSMENTS_API}?scope=public`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
             cache: "no-store",
             signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
           });
@@ -92,6 +92,7 @@ export function InProgressAssessments({ userId }: { userId: string }) {
         <TableHeader><TableRow>
           <TableHead scope="col">Research paper</TableHead>
           <TableHead scope="col">Status</TableHead>
+          <TableHead scope="col">Initiated by</TableHead>
           <TableHead scope="col">Requested</TableHead>
         </TableRow></TableHeader>
         <TableBody>{assessments.map(assessment => {
@@ -99,15 +100,18 @@ export function InProgressAssessments({ userId }: { userId: string }) {
           const label = titles[id] ?? fileNames.get(id) ?? (titles[id] === null ? "Paper title unavailable" : "Reading paper title…");
           return <TableRow key={id}>
             <TableCell className="whitespace-normal">
-              <Link className="break-words font-semibold underline" href={localAssessmentSourcePage(id)} prefetch={false}>{label}</Link>
+              {assessment.can_view_progress
+                ? <Link className="break-words font-semibold underline" href={localAssessmentSourcePage(id)} prefetch={false}>{label}</Link>
+                : <span className="break-words font-semibold">{label}</span>}
             </TableCell>
             <TableCell><Badge variant="secondary">{assessment.status === "queued" ? "Queued" : "Running"}</Badge></TableCell>
+            <TableCell className="whitespace-normal">{assessment.initiated_by ?? "Name unavailable"}</TableCell>
             <TableCell className="whitespace-normal"><LocalDateTime value={assessment.requested_at} /></TableCell>
           </TableRow>;
         })}</TableBody>
       </Table>
     </div> : assessments && !unavailable ? <section className="content-panel space-y-3 rounded-lg border p-5">
-      <h2 className="font-semibold">You have no assessments in progress</h2>
+      <h2 className="font-semibold">No public assessments in progress</h2>
       <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>
     </section> : null}
   </div>;

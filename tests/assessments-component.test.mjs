@@ -487,22 +487,59 @@ test('pagination loads older and newer pages in place and keeps track of each vi
   await screen.findByRole('link', {name: 'First page'});
   const filter = screen.getByLabelText('Filter by name');
   fireEvent.change(filter, {target: {value: 'Draft filter'}});
-  const older = screen.getByRole('button', {name: 'Older assessments'});
-  const newer = screen.getByRole('button', {name: 'Newer assessments'});
-  assert.equal(newer.getAttribute('aria-disabled'), 'true');
-  fireEvent.click(older);
+  const next = screen.getByRole('button', {name: 'Next'});
+  const previous = screen.getByRole('button', {name: 'Previous'});
+  assert.equal(previous.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(next);
   await screen.findByRole('link', {name: 'Second page'});
-  fireEvent.click(older);
+  fireEvent.click(next);
   await screen.findByRole('link', {name: 'Third page'});
-  assert.equal(older.getAttribute('aria-disabled'), 'true');
-  fireEvent.click(newer);
+  assert.deepEqual(within(screen.getByRole('navigation', {name: 'Assessment pages'})).getAllByRole('button'), [previous, next]);
+  assert.equal(next.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(previous);
   await screen.findByRole('link', {name: 'Second page'});
-  fireEvent.click(newer);
+  fireEvent.click(previous);
   await screen.findByRole('link', {name: 'First page'});
   assert.deepEqual(cursors, [undefined, 'second', 'third', 'second', undefined]);
   assert.equal(window.location.href, url);
   assert.equal(screen.getByLabelText('Filter by name'), filter);
   assert.equal(filter.value, 'Draft filter');
+});
+
+test('the table sorts asynchronously, aborts superseded sorts and paginates the ordered results without navigating', async () => {
+  const buffer = [];
+  const ordered = Array.from({length:11}, (_, index) => paper({
+    id:`10000000-0000-4000-8000-${String(index).padStart(12,'0')}`, title:`Assessment ${index + 1}`,
+  }));
+  globalThis.__assessmentLoad = async (options, signal) => {
+    if (!options.sort) return catalog([paper()], 'next-page');
+    return new Promise(resolve => buffer.push({options, signal, resolve}));
+  };
+  const url = window.location.href;
+  show({before:'existing-page',name:'filter term'});
+  await screen.findByRole('link', {name:'Synthetic networking paper'});
+  const header = name => screen.getByRole('columnheader', {name});
+  const sortBy = name => fireEvent.click(within(header(name)).getByRole('button'));
+  assert.equal(header('Submitted').getAttribute('aria-sort'), 'descending');
+  sortBy('Assessment');
+  assert.equal(screen.getByRole('status').textContent, 'Sorting assessments…');
+  sortBy('Assessment');
+  assert.equal(buffer[0].signal.aborted, true);
+  assert.deepEqual(buffer[0].options.sort, {column:'title',direction:'ascending'});
+  assert.deepEqual(buffer[1].options, {before:undefined,userId:undefined,mine:false,name:'filter term',sort:{column:'title',direction:'descending'}});
+  await act(async () => buffer[1].resolve(catalog([...ordered].reverse())));
+  await act(async () => buffer[0].resolve(catalog(ordered)));
+  assert.equal(header('Assessment').getAttribute('aria-sort'), 'descending');
+  assert.equal(header('Submitted').getAttribute('aria-sort'), null);
+  assert.equal(screen.getAllByRole('link', {name:/^Assessment \d+$/})[0].textContent, 'Assessment 11');
+  assert.equal(screen.queryByRole('link', {name:'Assessment 1'}), null);
+  fireEvent.click(screen.getByRole('button', {name:'Next'}));
+  assert.ok(screen.getByRole('link', {name:'Assessment 1'}));
+  assert.equal(screen.queryByRole('link', {name:'Assessment 11'}), null);
+  fireEvent.click(screen.getByRole('button', {name:'Previous'}));
+  assert.ok(screen.getByRole('link', {name:'Assessment 11'}));
+  assert.equal(buffer.length, 2);
+  assert.equal(window.location.href, url);
 });
 
 test('a failed page request leaves the current page visible and can retry the requested cursor', async () => {
@@ -515,11 +552,11 @@ test('a failed page request leaves the current page visible and can retry the re
     return new Promise(resolve => { resolvePage = resolve; });
   };
   show();
-  const older = await screen.findByRole('button', {name: 'Older assessments'});
-  fireEvent.click(older);
+  const next = await screen.findByRole('button', {name: 'Next'});
+  fireEvent.click(next);
   assert.equal(screen.getByRole('status').textContent, 'Loading assessments…');
-  assert.equal(older.getAttribute('aria-disabled'), 'true');
-  fireEvent.click(older);
+  assert.equal(next.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(next);
   assert.deepEqual(cursors, [undefined, 'second']);
   await act(async () => rejectPage(new Error('Page unavailable')));
   assert.ok(screen.getByRole('link', {name: 'First page'}));
@@ -531,7 +568,7 @@ test('a failed page request leaves the current page visible and can retry the re
   assert.deepEqual(cursors, [undefined, 'second', 'second']);
 });
 test('missing catalogue bibliography remains loading until its own metadata arrives and records missing initiator names',async t=>{
- const prior=process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL='https://catalog.example.test';t.after(()=>{if(prior===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL=prior;});let resolve;t.mock.method(globalThis,'fetch',()=>new Promise(done=>{resolve=done;}));show({before:'older'},catalog([paper({title:null,authors:null,initiated_by:null})]));await screen.findByText('Reading paper title…');assert.ok(screen.getByText('Name unavailable'));assert.notEqual(screen.getByRole('button',{name:'Newer assessments'}).getAttribute('aria-disabled'),'true');assert.equal(screen.getByRole('button',{name:'Older assessments'}).getAttribute('aria-disabled'),'true');await waitFor(()=>assert.equal(typeof resolve,'function'));resolve(Response.json({version:'research-paper-catalog-v1',access:'public-read-only',id,title:'Retained metadata title',authors:['Retained Author']}));await screen.findByRole('link',{name:'Retained metadata title'});assert.ok(screen.getByText('Retained Author'));
+ const prior=process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL='https://catalog.example.test';t.after(()=>{if(prior===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL=prior;});let resolve;t.mock.method(globalThis,'fetch',()=>new Promise(done=>{resolve=done;}));show({before:'older'},catalog([paper({title:null,authors:null,initiated_by:null})]));await screen.findByText('Reading paper title…');assert.ok(screen.getByText('Name unavailable'));assert.notEqual(screen.getByRole('button',{name:'Previous'}).getAttribute('aria-disabled'),'true');assert.equal(screen.getByRole('button',{name:'Next'}).getAttribute('aria-disabled'),'true');await waitFor(()=>assert.equal(typeof resolve,'function'));resolve(Response.json({version:'research-paper-catalog-v1',access:'public-read-only',id,title:'Retained metadata title',authors:['Retained Author']}));await screen.findByRole('link',{name:'Retained metadata title'});assert.ok(screen.getByText('Retained Author'));
 });
 
 test('card view, personal scope and name filters survive pagination', async () => {
@@ -568,17 +605,18 @@ test('personal lists wait for sign-in and retain the requested filters in the lo
   assert.equal(calls, 0);
 });
 
-test('the in-progress tab preserves its destination through sign-in', t => {
+test('the in-progress tab is available at its own path without signing in', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ assessments: [] }));
   globalThis.__assessmentPreferences = { loading: false };
   show({ inProgress: true });
-  const path = '/research-verification/assessments?status=in-progress';
+  const path = '/research-verification/in-progress/assessments';
   const tab = screen.getByRole('button', { name: 'In Progress Assessments' });
   assert.equal(tab.getAttribute('href'), path);
   assert.equal(tab.getAttribute('aria-current'), 'page');
-  const login = new URL(screen.getByRole('link', { name: 'Sign in' }).href);
-  assert.equal(login.searchParams.get('next'), path);
-  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(screen.queryByRole('link', {name:'Sign in'}), null);
+  await screen.findByRole('heading', {name:'No public assessments in progress'});
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(fetch.mock.calls[0].arguments[1].headers, undefined);
 });
 
 test('both assessment lists show active rows and update their link after completion', async t => {
@@ -619,11 +657,13 @@ test('both assessment lists show active rows and update their link after complet
   assert.equal(screen.queryByText('Running'),null);
 });
 
-test('the in-progress tab refreshes its own runs even when the browser never tracked them', async t => {
+test('the in-progress tab refreshes public runs and shows their initiators and owner links', async t => {
   const anotherId = '3705a384-081d-4d8c-b75d-7e576c149151';
   const paperTitle = 'Measuring the Internet’s Readiness for DNS over IPv6';
   const requested_at = '2026-11-29T12:00:00Z';
-  let runs = [{ assessment_id: id, status: 'queued', requested_at }, { assessment_id: anotherId, status: 'running', requested_at }];
+  const own = {assessment_id:id, status:'queued', requested_at, initiated_by:'Alex Chen', can_view_progress:true};
+  const another = {assessment_id:anotherId, status:'running', requested_at, initiated_by:'Jordan Patel', can_view_progress:false};
+  let runs = [own, another];
   let poll;
   const schedule = window.setTimeout.bind(window);
   t.mock.method(window, 'setTimeout', (callback, delay) => {
@@ -632,8 +672,9 @@ test('the in-progress tab refreshes its own runs even when the browser never tra
   });
   const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
     const query = new URL(path, window.location.origin).searchParams;
+    assert.equal(query.get('scope'), 'public');
     if (query.get('action') === 'title') {
-      assert.equal(options.headers.Authorization, 'Bearer owner-token');
+      assert.equal(options.headers, undefined);
       return Response.json({ title: query.get('assessment_id') === anotherId ? paperTitle : null });
     }
     return runs ? Response.json({ assessments: runs }) : new Response(null, { status: 503 });
@@ -644,14 +685,16 @@ test('the in-progress tab refreshes its own runs even when the browser never tra
   const {rerender} = show({ inProgress: true });
   const rowLink = await screen.findByRole('link', { name: 'networking.pdf' });
   assert.equal(rowLink.getAttribute('href'), '/research-verification/assessment/' + id + '/step/1');
-  const titledLink = await screen.findByRole('link', { name: paperTitle });
-  assert.equal(titledLink.getAttribute('href'), '/research-verification/assessment/' + anotherId + '/step/1');
+  await screen.findByText(paperTitle);
+  assert.equal(screen.queryByRole('link', {name:paperTitle}), null);
+  assert.ok(screen.getByRole('row', {name:/networking.pdf.*Queued.*Alex Chen/}));
+  assert.ok(screen.getByRole('row', {name:/Measuring.*Running.*Jordan Patel/}));
   assert.equal(screen.queryByText(id), null);
   assert.equal(screen.queryByText(anotherId), null);
   assert.ok(screen.getByText('Queued'));
   assert.ok(screen.getByText('Running'));
   const [url, options] = fetch.mock.calls[0].arguments;
-  assert.equal(url, '/research-verification/api/assessment-source/in-progress');
+  assert.equal(url, '/research-verification/api/assessment-source/in-progress?scope=public');
   assert.equal(options.headers.Authorization, 'Bearer owner-token');
 
   runs = null;
@@ -659,18 +702,18 @@ test('the in-progress tab refreshes its own runs even when the browser never tra
   assert.match(screen.getByRole('alert').textContent, /list may be out of date/);
   assert.ok(screen.getByRole('link', { name: 'networking.pdf' }));
 
-  runs = [{ assessment_id: id, status: 'running', requested_at }];
+  runs = [{...own, status:'running'}];
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })));
   assert.equal(screen.queryByRole('alert'), null);
   assert.equal(screen.queryByText('Queued'), null);
-  assert.equal(screen.queryByRole('link', { name: paperTitle }), null);
+  assert.equal(screen.queryByText(paperTitle), null);
   assert.equal(fetch.mock.calls.filter(call => call.arguments[0].includes('action=title')).length, 2);
 
   globalThis.__assessmentPreferences = { userId: 'other' };
   runs = [];
   rerender(React.createElement(Assessments, { inProgress: true }));
   assert.equal(screen.queryByRole('link', { name: 'networking.pdf' }), null);
-  await screen.findByRole('heading', { name: 'You have no assessments in progress' });
+  await screen.findByRole('heading', { name: 'No public assessments in progress' });
   assert.ok(options.signal.aborted);
   assert.equal(fetch.mock.calls.at(-1).arguments[1].headers.Authorization, 'Bearer other-token');
 });

@@ -45,7 +45,7 @@ test('materials route binds uploads and follow-ups to the verified actor and cla
     return args[0] === owner ? { status: 'pending', token: 'signed-upload', path: 'reserved' } : null;
   };
   globalThis.__queueMaterials = async (...args) => {
-    assert.deepEqual(args.slice(1), [original, attempt, { file, repository }, ['C1'], repositoryToken]);
+    assert.deepEqual(args.slice(1), [original, attempt, { file, repository }, ['C1'], 'private', repositoryToken]);
     return args[0] === owner ? 'queued' : null;
   };
   const start = { action: 'start', file, repository, claim_ids: ['C1'], repository_token: repositoryToken };
@@ -59,6 +59,20 @@ test('materials route binds uploads and follow-ups to the verified actor and cla
   assert.deepEqual(await response.json(), { status: 'queued' });
   assert.equal((await post({ action: 'upload', file }, 'other')).status, 404);
   assert.equal((await post({ action: 'upload', file }, 'owner')).status, 200);
+});
+
+test('materials starts validate and preserve the requested assessment visibility', async () => {
+  const start = { action: 'start', assessment_id: original, clarification: 'Use the saved baseline.' };
+  globalThis.__queueMaterials = async (_owner, _source, _assessment, _materials, _claims, visibility) => {
+    assert.equal(visibility, 'public');
+    return 'queued';
+  };
+  assert.equal((await post({ ...start, visibility: 'unlisted' }, 'owner')).status, 400);
+  assert.equal((await post({ ...start, visibility: 'public' }, 'owner')).status, 202);
+  globalThis.__queueMaterials = async () => 'visibility_conflict';
+  const conflict = await post({ ...start, visibility: 'private' }, 'owner');
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /different visibility/);
 });
 
 test('repository credentials reach only the pinned GitHub request', async t => {

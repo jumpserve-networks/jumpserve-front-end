@@ -106,6 +106,41 @@ test('name filtering crosses catalogue pages without skipping matching lookahead
  }finally{if(old===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL=old;}
 });
 
+test('sorting covers later catalogue pages and combines saved and canonical assessments before ordering',async t=>{
+ const env = 'NEXT_PUBLIC_RESEARCH_CATALOG_API_URL';
+ const old = process.env[env];
+ process.env[env] = 'https://catalog.example.test';
+ t.after(() => {if(old === undefined) delete process.env[env]; else process.env[env] = old;});
+ const papers = Array.from({length:12}, (_, index) => ({
+   ...fixture().papers[0], id:`60000000-0000-4000-8000-${String(index).padStart(12,'0')}`,
+   title:`Paper ${12-index}`, authors:['A. Researcher'], initiated_by:'Léo Example',
+   created_at:`2026-10-${String(22-index).padStart(2,'0')}T00:00:00Z`,
+   claim_counts:{reproduced:index,discrepant:0,inconclusive:0,untested:0},
+ }));
+ const saved = {...papers[0],id,title:'Paper 0',claim_counts:null,visibility:'public'};
+ const legacyCursor = encodeAssessmentCursor(papers[9]);
+ let reads = 0;
+ const fetcher = async input => {
+   const url = new URL(input, 'https://jumpserve.example.test');
+   const response = (page, next_cursor = null) => Response.json({...fixture(),papers:page,coverage:{papers:page.length},next_cursor});
+   if (url.pathname === savedPath) {
+     assert.equal(url.searchParams.get('scope'),'public');
+     assert.equal(url.searchParams.get('page_size'),'50');
+     return response([saved, {...saved,id:papers[0].id}]);
+   }
+   assert.ok(url.pathname.endsWith('/research/papers'));
+   reads++;
+   const cursor = url.searchParams.get('before');
+   assert.ok(cursor === null || cursor === legacyCursor);
+   return cursor ? response(papers.slice(10)) : response(papers.slice(0,10),legacyCursor);
+ };
+ const byTitle = await loadAssessmentList({name:'LEO',sort:{column:'title',direction:'ascending'}},undefined,fetcher);
+ assert.deepEqual(byTitle.papers.map(paper => paper.title),Array.from({length:13},(_,index) => `Paper ${index}`));
+ const byClaims = await loadAssessmentList({sort:{column:'reproduced',direction:'descending'}},undefined,fetcher);
+ assert.deepEqual(byClaims.papers.map(paper => paper.claim_counts?.reproduced ?? null),[11,10,9,8,7,6,5,4,3,2,1,0,null]);
+ assert.equal(reads,4);
+});
+
 test('personal catalogue interleaves private and shared results without leaks, duplicates or page gaps',async t=>{
  const old=process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;
  t.after(()=>{if(old===undefined)delete process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL;else process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL=old;});

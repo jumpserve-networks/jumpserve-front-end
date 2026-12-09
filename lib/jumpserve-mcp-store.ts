@@ -8,12 +8,12 @@ import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepository, type MaterialFile, type Materials, type MaterialsReceipt, type MaterialsSnapshot } from "@/lib/assessment-materials";
 import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
-import { validPaperAuthors, type AssessmentCatalogScope, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { ASSESSMENT_PAGE_SIZE, validPaperAuthors, type AssessmentCatalogScope, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
 import type { prepareGeneratorResult, prepareVerifierResult, VerifierScorecard } from "@/lib/jumpserve-verification";
 import type { prepareCoachReport } from "@/lib/jumpserve-coach";
 
@@ -200,21 +200,50 @@ function inProgressAssessmentQuery(db: ServiceDatabase, owner: string) {
     .eq("owner_id", owner).in("status", ["queued", "running"]);
 }
 
-export async function listInProgressAssessments(owner: string) {
-  const db = await serviceDatabase();
-  const assessments: InProgressAssessment[] = [];
+function publicInProgressAssessmentQuery(db: ServiceDatabase) {
+  return db.from("research_uploaded_assessment_runs").select("assessment_id,status,requested_at,owner_id")
+    .eq("visibility", "public").in("status", ["queued", "running"]);
+}
+
+type InProgressRow = InProgressAssessment & { owner_id?: string };
+
+async function listInProgressRows(db: ServiceDatabase, owner?: string) {
+  const assessments: InProgressRow[] = [];
   const pageSize = 100;
   // Page by immutable ID so a run finishing between reads cannot shift the next page.
   for (;;) {
-    const query = inProgressAssessmentQuery(db, owner).order("assessment_id").limit(pageSize);
+    const query = (owner === undefined ? publicInProgressAssessmentQuery(db) : inProgressAssessmentQuery(db, owner))
+      .order("assessment_id").limit(pageSize);
     const last = assessments.at(-1);
     if (last) query.gt("assessment_id", last.assessment_id);
-    const { data, error } = await query.overrideTypes<InProgressAssessment[], { merge: false }>();
+    const { data, error } = await query.overrideTypes<InProgressRow[], { merge: false }>();
     if (error) throw new Error("JumpServe could not load assessments in progress.");
     assessments.push(...data);
     if (data.length < pageSize) break;
   }
   return assessments.sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at));
+}
+
+export async function listInProgressAssessments(owner: string): Promise<InProgressAssessment[]> {
+  return listInProgressRows(await serviceDatabase(), owner);
+}
+
+export async function listPublicInProgressAssessments(viewerId?: string): Promise<PublicInProgressAssessment[]> {
+  const db = await serviceDatabase();
+  const rows = await listInProgressRows(db);
+  const names = await assessmentInitiatorNames(db, Array.from(new Set(rows.map(row => row.owner_id).filter(isResearchId))), Boolean(viewerId));
+  return rows.map(({ assessment_id, status, requested_at, owner_id }) => ({
+    assessment_id, status, requested_at,
+    initiated_by: owner_id ? names.get(owner_id) ?? null : null,
+    can_view_progress: Boolean(viewerId && viewerId === owner_id),
+  }));
+}
+
+export async function readPublicInProgressPaperTitle(assessmentId: string) {
+  const { data, error } = await publicInProgressAssessmentQuery(await serviceDatabase())
+    .eq("assessment_id", assessmentId).maybeSingle();
+  if (error) throw new Error("JumpServe could not look up the public assessment.");
+  return data && isResearchId(data.owner_id) ? readLocalAssessmentSourceTitle(data.owner_id, assessmentId) : null;
 }
 
 export function queueUploadedAssessment(owner: string, assessmentId: string): Promise<UploadedAssessmentStatus | null>;
@@ -265,9 +294,9 @@ export async function reserveAssessmentMaterialFile(owner: string, sourceId: str
 }
 
 async function storedMaterials(db: ServiceDatabase, assessmentId: string, owner: string, allowMissingSchema = true) {
-  const { data, error } = await db.from("research_uploaded_assessment_runs").select("supporting_materials,resumed_from,status")
+  const { data, error } = await db.from("research_uploaded_assessment_runs").select("supporting_materials,resumed_from,status,visibility")
     .eq("assessment_id", assessmentId).eq("owner_id", owner).maybeSingle()
-    .overrideTypes<{ supporting_materials: MaterialsSnapshot | null; resumed_from: string | null; status: UploadedAssessmentStatus }, { merge: false }>();
+    .overrideTypes<{ supporting_materials: MaterialsSnapshot | null; resumed_from: string | null; status: UploadedAssessmentStatus; visibility: AssessmentVisibility | null }, { merge: false }>();
   if (error && (!allowMissingSchema || error.code !== "42703")) throw new Error("JumpServe could not read the assessment inputs.");
   return data;
 }
@@ -280,7 +309,7 @@ async function storedMaterialMatches(storage: PaperStorage, path: string, file: 
 }
 
 export async function queueAssessmentWithMaterials(owner: string, sourceId: string, assessmentId: string,
-  materials: Materials, claimIds: string[], repositoryToken?: string) {
+  materials: Materials, claimIds: string[], visibility: AssessmentVisibility, repositoryToken?: string) {
   const db = await serviceDatabase();
   const followUp = sourceId !== assessmentId;
   if (!await readLocalAssessmentSource(owner, sourceId)) return null;
@@ -303,6 +332,7 @@ export async function queueAssessmentWithMaterials(owner: string, sourceId: stri
   const existing = await storedMaterials(db, assessmentId, owner);
   if (existing) {
     if (!existing.supporting_materials || existing.resumed_from !== (followUp ? sourceId : null)) return "conflict";
+    if (existing.visibility !== visibility) return "visibility_conflict";
     const { archive, ...saved } = existing.supporting_materials;
     const retry = canonicalJson(saved) === canonicalJson(snapshot);
     // The produced archive is saved with its byte identity solely for worker transfer.
@@ -323,9 +353,10 @@ export async function queueAssessmentWithMaterials(owner: string, sourceId: stri
   }
   const { data, error } = await db.rpc("research_queue_assessment_with_materials", {
     p_owner: owner, p_source: sourceId, p_assessment: assessmentId, p_materials: snapshot,
+    ...(visibility === "public" && { p_visibility: visibility }),
   });
   if (error) throw new Error("JumpServe could not queue the supported assessment.");
-  return data as UploadedAssessmentStatus | "conflict" | null;
+  return data as UploadedAssessmentStatus | "conflict" | "visibility_conflict" | null;
 }
 
 export async function failUploadedAssessment(assessmentId: string, lease: string) {
@@ -624,13 +655,13 @@ const missingAssessmentVisibility = (error: { code?: string; message?: string } 
   error?.code === "42703" && /\bvisibility\b/.test(error.message ?? "");
 const savedAssessmentAccess = (viewerId: string) => `visibility.is.null,visibility.eq.public,owner_id.eq.${viewerId}`;
 
-async function readInProgressAssessmentPage(db: ServiceDatabase, ownerId: string, before: AssessmentCursor | undefined) {
+async function readInProgressAssessmentPage(db: ServiceDatabase, ownerId: string, before: AssessmentCursor | undefined, pageSize: number) {
   const query = inProgressAssessmentQuery(db, ownerId);
   if (before) {
     query.or(`requested_at.lt.${before.created_at},and(requested_at.eq.${before.created_at},assessment_id.lt.${before.id})`);
   }
   const { data, error } = await query.order("requested_at", { ascending: false }).order("assessment_id", { ascending: false })
-    .limit(11).overrideTypes<InProgressAssessment[], { merge: false }>();
+    .limit(pageSize + 1).overrideTypes<InProgressAssessment[], { merge: false }>();
   if (error?.code === "42P01" || error?.code === "PGRST205") return [];
   if (error) throw new Error("JumpServe could not load assessments in progress.");
   return data;
@@ -649,7 +680,7 @@ async function assessmentInitiatorNames(db: ServiceDatabase, ownerIds: string[],
     .overrideTypes<Array<{ id: string; first_name: string; last_name: string }>, { merge: false }>();
   if (error) return names;
   for (const profile of data ?? []) {
-    const name = assessmentInitiatorName([profile.first_name, profile.last_name].map(part => part.trim()).filter(Boolean).join(" "));
+    const name = assessmentInitiatorName([profile.first_name, profile.last_name].map(part => part?.trim()).filter(Boolean).join(" "));
     if (name) names.set(profile.id, name);
   }
   if (includeGoogleFallback) {
@@ -666,7 +697,7 @@ async function assessmentInitiatorNames(db: ServiceDatabase, ownerIds: string[],
   return names;
 }
 
-export async function readSavedAssessmentCatalog(viewerId: string | undefined, before: AssessmentCursor | undefined, scope: AssessmentCatalogScope): Promise<PaperCatalog> {
+export async function readSavedAssessmentCatalog(viewerId: string | undefined, before: AssessmentCursor | undefined, scope: AssessmentCatalogScope, pageSize = ASSESSMENT_PAGE_SIZE): Promise<PaperCatalog> {
   if (scope !== "public" && !viewerId) throw new Error("Saved assessments require a signed-in viewer.");
   const db = await serviceDatabase();
   type Row = {
@@ -686,10 +717,10 @@ export async function readSavedAssessmentCatalog(viewerId: string | undefined, b
       query = query.or(`completed_at.lt.${before.created_at},and(completed_at.eq.${before.created_at},id.lt.${before.id})`);
     }
     return query.order("completed_at", { ascending: false }).order("id", { ascending: false })
-      .limit(11).overrideTypes<Row[], { merge: false }>();
+      .limit(pageSize + 1).overrideTypes<Row[], { merge: false }>();
   }
   // Read active runs first so a completion between reads appears at least once.
-  const active = scope !== "public" && viewerId ? await readInProgressAssessmentPage(db, viewerId, before) : [];
+  const active = scope !== "public" && viewerId ? await readInProgressAssessmentPage(db, viewerId, before, pageSize) : [];
   let result = await readPage(true, true);
   if (result.error?.code === "42703" && !missingAssessmentVisibility(result.error)) result = await readPage(true, false);
   if (missingAssessmentVisibility(result.error)) {
@@ -704,7 +735,7 @@ export async function readSavedAssessmentCatalog(viewerId: string | undefined, b
   }]));
   // Final results win when an assessment finishes between the two reads.
   for (const row of data) records.set(row.id, row);
-  const pageRows = Array.from(records.values()).sort(newestAssessmentFirst).slice(0, 10);
+  const pageRows = Array.from(records.values()).sort(newestAssessmentFirst).slice(0, pageSize);
   const ownerIds = Array.from(new Set(pageRows.map(row => row.owner_id).filter(isResearchId)));
   const names = await assessmentInitiatorNames(db, ownerIds, scope !== "public");
   const papers = pageRows.map(row => {
@@ -725,7 +756,7 @@ export async function readSavedAssessmentCatalog(viewerId: string | undefined, b
   });
   return {
     version: "research-paper-catalog-v1", access, papers,
-    coverage: { papers: papers.length }, next_cursor: records.size > 10 ? encodeAssessmentCursor(papers[9]) : null,
+    coverage: { papers: papers.length }, next_cursor: records.size > pageSize ? encodeAssessmentCursor(papers[pageSize - 1]) : null,
   };
 }
 

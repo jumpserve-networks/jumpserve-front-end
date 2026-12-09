@@ -10,13 +10,13 @@ const CommandContext = createContext<{ set: TerminalCommandSet; study: string; i
 export function TerminalInputs({ inputs }: { inputs: TerminalCommandSet["inputs"] }) {
   const [message, setMessage] = useState("");const commands = terminalInputsClipboard(inputs);
   async function copy() { try { await navigator.clipboard.writeText(commands);setMessage("Input commands copied."); } catch { setMessage("Select and copy the input commands below."); } }
-  return <div className="space-y-2">
-    <h4 className="font-medium">Inputs to configure on the research host</h4>
+  return <details open className="space-y-2">
+    <summary className="cursor-pointer"><h4 className="inline font-medium">Inputs to configure on the research host</h4></summary>
     <ul className="list-disc space-y-1 pl-5">{inputs.map(input => <li key={input.name}><code>{input.name}</code>: {input.description}{input.secret ? " Keep this value private." : ""}</li>)}</ul>
     <p className="text-xs text-muted-foreground">Paste these prompts into the same Bash terminal first. The browser does not receive the values you enter there.</p>
     <Button size="xs" variant="outline" onClick={() => void copy()}>Copy input commands</Button><span role="status" className="ml-2 text-xs">{message}</span>
     <pre tabIndex={0} className="overflow-auto bg-muted/40 p-3 font-mono text-xs whitespace-pre"><code>{commands}</code></pre>
-  </div>;
+  </details>;
 }
 export function CommandBlock({ block, label, study, index, individual = false, layout, initiallyOpen = false }: { block: TerminalBlock; label: string; study: string; index: number; individual?: boolean; layout?: typeof SHARED_TERMINAL_LAYOUT; initiallyOpen?: boolean }) {
   const [message, setMessage] = useState("");

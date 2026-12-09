@@ -35,43 +35,52 @@ export function SharedLocalPaperAssessment({ value, requested, header }: { value
     {current === "breakdown" ? <div className="space-y-6">
       <h2 className="text-lg font-semibold">Paper Breakdown</h2>
       {value.provenance ? <p className="text-sm">{value.provenance.statement}</p> : null}
-      {PAPER_BREAKDOWN_SECTIONS.map((section, index) => <section key={section.id} aria-labelledby={`shared-${section.id}`} className="space-y-3">
-        <h3 id={`shared-${section.id}`} className="font-semibold">{index + 1}. {section.title}</h3>
-        <PaperDetailOutline nodes={paperDetailTree(value.sections[section.id], String(index + 1))} renderDetail={item => <>
-          {item.label ? <h4 className="font-medium">{item.label}</h4> : null}
+      {PAPER_BREAKDOWN_SECTIONS.map((section, index) => <section key={section.id} aria-labelledby={`shared-${section.id}`}><details open className="space-y-3">
+        <summary className="cursor-pointer"><h3 id={`shared-${section.id}`} className="inline font-semibold">{index + 1}. {section.title}</h3></summary>
+        <PaperDetailOutline nodes={paperDetailTree(value.sections[section.id], String(index + 1))}
+          summaryLabel={item => item.label ?? "Details"} renderDetail={item => <>
           {item.kind === "reported_result" ? <p className="text-xs text-muted-foreground">Paper-reported assertion{value.provenance?.classification === "synthetic" ? " · Fabricated value" : ""}</p> : null}
           <p>{item.description}</p>
           {item.specification ? <dl className="space-y-2">{Object.entries(item.specification).map(([key, text]) => <div key={key}><dt className="font-medium capitalize">{key}</dt><dd>{text}</dd></div>)}</dl> : null}
           {item.criterion ? <PaperClaimCriterion criterion={item.criterion} /> : null}
           <p className="text-xs text-muted-foreground">Source PDF {item.pages.length === 1 ? "page" : "pages"} {item.pages.join(", ")}. Source quotations are omitted from this shared copy.</p>
         </>} />
-      </section>)}
-      {value.implementation_choices.length ? <section className="space-y-3"><h3 className="font-semibold">Implementation choices</h3><ul className="space-y-3 text-sm">{value.implementation_choices.map(choice => <li key={choice.name}><p className="font-medium">{choice.name}</p><p>{choice.reason}</p></li>)}</ul></section> : null}
+      </details></section>)}
+      {value.implementation_choices.length ? <details open className="space-y-3">
+        <summary className="cursor-pointer"><h3 className="inline font-semibold">Implementation choices</h3></summary>
+        <ul className="space-y-3 text-sm">{value.implementation_choices.map(choice => <li key={choice.name}>
+          <details open><summary className="cursor-pointer font-medium">{choice.name}</summary><p>{choice.reason}</p></details>
+        </li>)}</ul>
+      </details> : null}
       <p className="text-sm text-muted-foreground">{value.limitation}</p>
     </div> : <div className="space-y-8">
       <h2 className="text-lg font-semibold">{current === "execution" ? EXPERIMENT_SETUP_TITLE : "Experiment Steps"}</h2>
       {value.plan.experiments.map((experiment, i) => {
         const index = i + 1, scripts = value.scripts[i];
         const stages = experiment.stages ?? [{ title: "Steps", steps: experiment.steps }];
-        return <section key={i} className="space-y-5 [overflow-wrap:anywhere]">
-          <h3 className="font-semibold">{index}. {experiment.title}</h3>
+        return <details open key={i} className="space-y-5 [overflow-wrap:anywhere]">
+          <summary className="cursor-pointer"><h3 className="inline font-semibold">{index}. {experiment.title}</h3></summary>
           {current === "execution" ? <>
             {scripts.inputs.length ? <TerminalInputs inputs={scripts.inputs} /> : null}
-            <h4 className="font-medium">Shared setup script</h4>
-            <SharedCommand block={scripts.setup} label="shared setup" study={value.study_id} index={index} initiallyOpen />
+            <details open className="space-y-2">
+              <summary className="cursor-pointer"><h4 className="inline font-medium">Shared setup script</h4></summary>
+              <SharedCommand block={scripts.setup} label="shared setup" study={value.study_id} index={index} initiallyOpen />
+            </details>
           </> : null}
-          {stages.map((stage, s) => <section key={s} className="space-y-4 pl-3 sm:pl-5">
-            <h4 className="font-medium">{index}.{s + 1} {stage.title}</h4>
+          {stages.map((stage, s) => <details open key={s} className="space-y-4 pl-3 sm:pl-5">
+            <summary className="cursor-pointer"><h4 className="inline font-medium">{index}.{s + 1} {stage.title}</h4></summary>
             <ol className="space-y-5 pl-3 text-sm">{stage.steps.map((action, a) => {
               const ref = experiment.stages ? `${index}.${s + 1}.${a + 1}` : `${index}.${a + 1}`;
-              return <li key={ref} className="space-y-2"><h5 className="font-medium">{ref} {action.title}{action.basis === "proposed" ? " · Proposed implementation" : ""}</h5><p>{action.instructions}</p>
+              return <li key={ref}><details open className="space-y-2">
+                <summary className="cursor-pointer"><h5 className="inline font-medium">{ref} {action.title}{action.basis === "proposed" ? " · Proposed implementation" : ""}</h5></summary>
+                <p>{action.instructions}</p>
                 {current === "execution" ? <SharedCommand block={scripts.actions[ref]} label={`step ${ref}`} study={value.study_id} index={index} /> : null}
-              </li>;
+              </details></li>;
             })}</ol>
-          </section>)}
-          {experiment.open_questions.length ? <div className="space-y-2 text-sm"><h4 className="font-medium">Decisions to resolve before execution</h4><ul className="list-disc space-y-2 pl-5">{experiment.open_questions.map((text, n) => <li key={n}>{text}</li>)}</ul></div> : null}
+          </details>)}
+          {experiment.open_questions.length ? <details open className="space-y-2 text-sm"><summary className="cursor-pointer font-medium">Decisions to resolve before execution</summary><ul className="list-disc space-y-2 pl-5">{experiment.open_questions.map((text, n) => <li key={n}>{text}</li>)}</ul></details> : null}
           {current === "execution" ? <SharedCommand block={scripts.cleanup} label="experiment cleanup" study={value.study_id} index={index} /> : null}
-        </section>;
+        </details>;
       })}
     </div>}
   </section>;

@@ -11,6 +11,8 @@ export type ClaimCounts = Record<typeof CLAIM_OUTCOMES[number], number>;
 export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; claim_counts?: ClaimCounts | null; visibility?: AssessmentVisibility; run_status?: InProgressAssessment["status"]; private_preview?: true };
 export type PaperMetadata = { title: string; authors: string[] | null };
 export type AssessmentCatalogScope = "mine" | "all" | "public";
+export const ASSESSMENT_PAGE_SIZE = 10;
+export const ASSESSMENT_SORT_BATCH_SIZE = 50;
 export type PaperCatalog = { version: "research-paper-catalog-v1"; access: "public-read-only" | "owner-read-only" | "authenticated-read-only"; papers: PaperAssessment[]; coverage: { papers: number }; next_cursor: string | null };
 export type PaperDetail = { version: "research-paper-detail-v1"; access: "public-read-only"; paper: PaperAssessment; preparation_status: "preparing" | "ready" | "failed" | "confirmed" | null };
 const fields = (v: unknown, keys: string[]): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
@@ -24,11 +26,11 @@ const validClaimCounts = (value: unknown): value is ClaimCounts => fields(value,
     return typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= 2_147_483_647;
   });
 
-export function validatePaperCatalog(value: unknown, access: PaperCatalog["access"] = "public-read-only"): PaperCatalog {
+export function validatePaperCatalog(value: unknown, access: PaperCatalog["access"] = "public-read-only", pageSize = ASSESSMENT_PAGE_SIZE): PaperCatalog {
   const q = value as PaperCatalog;
   if (!fields(q, ["version", "access", "papers", "coverage", "next_cursor"]) || q.version !== "research-paper-catalog-v1" || q.access !== access ||
-      !Array.isArray(q.papers) || q.papers.length > 10 || !fields(q.coverage, ["papers"]) || q.coverage.papers !== q.papers.length ||
-      (q.next_cursor !== null && (!cursor(q.next_cursor) || q.papers.length !== 10))) fail();
+      !Array.isArray(q.papers) || q.papers.length > pageSize || !fields(q.coverage, ["papers"]) || q.coverage.papers !== q.papers.length ||
+      (q.next_cursor !== null && (!cursor(q.next_cursor) || q.papers.length !== pageSize))) fail();
   for (const p of q.papers) {
     if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts", "visibility", "run_status"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
         (p.title !== null && !title(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
@@ -130,8 +132,8 @@ export async function loadMyPaperCatalog(userId: string, before?: string, signal
   return result;
 }
 
-export async function loadSavedPaperCatalog({ userId, before, scope }: {
-  userId?: string; before?: string; scope: AssessmentCatalogScope;
+export async function loadSavedPaperCatalog({ userId, before, scope, sortBatch = false }: {
+  userId?: string; before?: string; scope: AssessmentCatalogScope; sortBatch?: boolean;
 }, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperCatalog> {
   if (before !== undefined && !cursor(before)) throw new Error("The assessment page link is invalid.");
   signal?.throwIfAborted();
@@ -139,6 +141,7 @@ export async function loadSavedPaperCatalog({ userId, before, scope }: {
   const query = new URLSearchParams();
   if (before) query.set("before", before);
   if (scope !== "mine") query.set("scope", scope);
+  if (sortBatch) query.set("page_size", String(ASSESSMENT_SORT_BATCH_SIZE));
   const path = query.size ? `${PRIVATE_ASSESSMENTS_API_PATH}?${query}` : PRIVATE_ASSESSMENTS_API_PATH;
   const timeout = AbortSignal.timeout(30000);
   const response = await fetcher(path, {
@@ -147,7 +150,7 @@ export async function loadSavedPaperCatalog({ userId, before, scope }: {
   });
   if (!response.ok) throw new Error("Saved assessments could not be loaded. Try again.");
   const result = validatePaperCatalog(await response.json(), scope === "mine" ? "owner-read-only"
-    : scope === "all" ? "authenticated-read-only" : "public-read-only");
+    : scope === "all" ? "authenticated-read-only" : "public-read-only", sortBatch ? ASSESSMENT_SORT_BATCH_SIZE : ASSESSMENT_PAGE_SIZE);
   if (before && result.next_cursor === before) fail();
   return { ...result, papers: result.papers.map(paper => ({ ...paper, private_preview: true })) };
 }

@@ -39,7 +39,7 @@ let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
 
-test('the missing inputs drawer submits the selected claim and opens the private follow-up progress', async t => {
+test('the missing inputs drawer submits the selected claim and visibility for the follow-up', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const assessmentId = '49fba703-453c-4fa1-9185-28f0cc8cba7a';
  const OriginalFormData = globalThis.FormData;
@@ -55,6 +55,7 @@ test('the missing inputs drawer submits the selected claim and opens the private
    assert.equal(body.source_id, assessmentId);
    assert.notEqual(body.assessment_id, assessmentId);
    assert.deepEqual(body.claim_ids, ['C2']);
+   assert.equal(body.visibility, 'public');
    assert.equal(body.clarification, 'Use the latency distribution from the supplemental trace.');
    return Response.json({ status: 'queued' }, { status: 202 });
  });
@@ -63,6 +64,8 @@ test('the missing inputs drawer submits the selected claim and opens the private
  ] }));
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Provide missing inputs for Queue discipline comparison' })));
  assert.ok(screen.getByRole('dialog', { name: 'Provide missing inputs' }));
+ assert.equal(screen.getByRole('radio', {name:/^Private/}).checked, true);
+ fireEvent.click(screen.getByRole('radio', {name:/^Public/}));
  await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: 'The control has higher loss.' })));
  fireEvent.change(screen.getByLabelText('Setup clarification'), { target: { value: 'Use the latency distribution from the supplemental trace.' } });
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Resume affected experiments' })));
@@ -70,7 +73,7 @@ test('the missing inputs drawer submits the selected claim and opens the private
  assert.match(destinations[0], /^\/research-verification\/assessment\/[0-9a-f-]+\/step\/1$/);
 });
 
-test('new assessments with optional supporting material start privately through the materials route', async t => {
+for (const visibility of ['public', 'private']) test(`new assessments with optional supporting material can start ${visibility}`, async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', { type: 'application/pdf' });
  const OriginalFormData = globalThis.FormData;
@@ -90,12 +93,15 @@ test('new assessments with optional supporting material start privately through 
  assert.equal(publicChoice.checked, true);
  const field = screen.getByLabelText('Setup clarification');
  fireEvent.change(field, { target: { value: 'Use a warmed-up baseline before collecting latency.' } });
- assert.equal(privateChoice.checked, true);
+ assert.equal(publicChoice.checked, true);
+ assert.equal(privateChoice.matches(':disabled'), false);
+ if (visibility === 'private') fireEvent.click(privateChoice);
  await act(async () => fireEvent.submit(field.form));
  await waitFor(() => assert.equal(destinations.length, 1));
  assert.deepEqual(requests.map(request => request.action), ['reserve', 'verify', 'start']);
  assert.equal(requests.at(-1).path, '/research-verification/api/assessment-materials');
  assert.equal(requests.at(-1).clarification, 'Use a warmed-up baseline before collecting latency.');
+ assert.equal(requests.at(-1).visibility, visibility);
  assert.equal(requests.at(-1).source_id, requests[0].assessment_id);
  assert.equal(requests.at(-1).assessment_id, requests[0].assessment_id);
  assert.deepEqual(destinations, [`/research-verification/assessment/${requests[0].assessment_id}/step/1`]);

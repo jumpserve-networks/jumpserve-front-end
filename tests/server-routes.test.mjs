@@ -83,6 +83,7 @@ const paths = {
   reviewStep: 'app/(modules)/research-verification/assessment/[assessmentId]/step/[stepNumber]/page.tsx',
   assessmentChat: 'app/(modules)/research-verification/assessment/[assessmentId]/chat/page.tsx',
   myAssessments: 'app/(modules)/research-verification/my-assessments/page.tsx',
+  inProgressAssessments: 'app/(modules)/research-verification/in-progress/assessments/page.tsx',
   trainingBatches: 'app/(modules)/research-verification/training-batches/page.tsx', trainingBatch: 'app/(modules)/research-verification/training-batch/[id]/page.tsx',
   design: 'app/(modules)/research-verification/experiment-design/[studyId]/page.tsx', designClaim: 'app/(modules)/research-verification/design-claim/[studyId]/[claimId]/page.tsx', workspace: 'app/(modules)/research-verification/workspace/[studyId]/page.tsx', ideaEvidence: 'app/(modules)/research-ideas/workspace/[studyId]/page.tsx',
   newIdea: 'app/(modules)/research-ideas/new-idea/page.tsx', ideas: 'app/(modules)/research-ideas/workspace/page.tsx', idea: 'app/(modules)/research-ideas/ideas/[studyId]/page.tsx', publishedPaper: 'app/(modules)/research-verification/assessments/[assessmentId]/page.tsx', publishedIdea: 'app/(modules)/research-ideas/studies/[studyId]/page.tsx',
@@ -400,15 +401,17 @@ test('assessment list passes safe filters and selects the in-progress tab', asyn
   for (const [query, expected] of [
     [{}, {before: undefined, mine: false, inProgress: false, name: '', view: 'table'}],
     [{before: ['first', 'second'], mine: ['1'], name: ['unexpected'], status: ['in-progress'], view: ['card']}, {before: 'invalid', mine: false, inProgress: false, name: '', view: 'table'}],
-    [{status: 'in-progress', before: 'old'}, {before: undefined, mine: false, inProgress: true, name: '', view: 'table'}],
   ]) {
     await renderPage('assessments', props({}, query)); assert.deepEqual(capture('Assessments'), expected);
   }
   await renderPage('myAssessments', props({}, {before:'recorded-cursor',name:'  Example Ω  ',view:'card'}));
   assert.deepEqual(capture('Assessments'), {before:'recorded-cursor',mine:true,inProgress:false,name:'Example Ω',view:'card'});
+  await renderPage('inProgressAssessments', props());
+  assert.deepEqual(capture('Assessments'), {inProgress:true});
   for (const [route, query, url] of [
     ['assessments',{mine:'1',view:'card',before:'recorded-cursor',tag:['a&b','second']},BASE+'/my-assessments?view=card&before=recorded-cursor&tag=a%26b&tag=second'],
-    ['assessments',{mine:'1',status:'in-progress'},BASE+'/assessments?status=in-progress'],
+    ['assessments',{mine:'1',status:'in-progress'},BASE+'/in-progress/assessments'],
+    ['assessments',{status:'in-progress',before:'old'},BASE+'/in-progress/assessments?before=old'],
     ['myAssessments',{mine:'0',name:'A & B'},BASE+'/my-assessments?name=A+%26+B'],
   ]) await assert.rejects(pages[route].default(props({},query)), {code:'NEXT_REDIRECT',url});
   assert.deepEqual(state.authPaths, []);
@@ -527,6 +530,8 @@ test('new assessment shows the upload form and redirects saved upload links to S
  assert.doesNotMatch(unavailable.body.textContent, /JumpServe will run experiments/);
  state.hostedStarts=true;
  const hosted=await renderPage('newPaper');
+ assert.equal(hosted.querySelector('h1').textContent,'Assess a Paper');
+ assert.doesNotMatch(hosted.body.textContent,/Verify Existing Claims/i);
  assert.equal(capture('LocalAssessmentUpload').ownerId,state.user.id);
  assert.equal(capture('LocalAssessmentUpload').materialsAvailable,false);
  assert.equal(hosted.querySelector('[data-boundary="AssessmentStartUnavailable"]'),null);

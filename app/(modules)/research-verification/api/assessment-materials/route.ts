@@ -4,6 +4,7 @@ import { RepositorySnapshotError } from "@/lib/assessment-materials-github";
 import { checkAssessmentText } from "@/lib/jumpserve-assessment-bundle";
 import { BoundedBodyError, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
 import { assessmentMaterialsAvailable, queueAssessmentWithMaterials, reserveAssessmentMaterialFile, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { isAssessmentVisibility } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 
 export const runtime = "nodejs";
@@ -35,6 +36,8 @@ export async function POST(request: Request) {
       return ticket ? reply(ticket) : reply({ error: "Assessment not found." }, 404);
     }
     if (action !== "start") return reply({ error: "Choose a valid materials operation." }, 400);
+    const visibility = input.visibility === undefined ? "private" : input.visibility;
+    if (!isAssessmentVisibility(visibility)) return reply({ error: "Choose public or private assessment visibility." }, 400);
 
     const repository = parseMaterialRepository(input.repository);
     if (input.repository !== undefined && !repository) {
@@ -64,9 +67,10 @@ export async function POST(request: Request) {
     if (!file && !repository && !clarification) return reply({ error: "Provide a code link, a file, or a setup clarification." }, 400);
     const result = await queueAssessmentWithMaterials(owner.id, sourceId, assessmentId, {
       ...(file && { file }), ...(repository && { repository }), ...(clarification && { clarification }),
-    }, ids, repositoryToken);
+    }, ids, visibility, repositoryToken);
     if (!result) return reply({ error: "Assessment not found or its source PDF is unavailable." }, 404);
     if (result === "conflict") return reply({ error: "This assessment already has different inputs. Open its progress or start a new follow-up." }, 409);
+    if (result === "visibility_conflict") return reply({ error: "This assessment already has a different visibility setting. Open its progress or start a new assessment." }, 409);
     if (result === "invalid_file") return reply({ error: "The supporting file could not be verified. Upload it again." }, 400);
     if (result === "invalid_claims") return reply({ error: "Only the selected assessment’s untested or inconclusive claims can be resumed." }, 400);
     return reply({ status: result }, 202);

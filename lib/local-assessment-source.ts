@@ -30,6 +30,10 @@ export type InProgressAssessment = {
   status: "queued" | "running";
   requested_at: string;
 };
+export type PublicInProgressAssessment = InProgressAssessment & {
+  initiated_by: string | null;
+  can_view_progress: boolean;
+};
 
 export function isUploadedAssessmentStatus(value: unknown): value is UploadedAssessmentStatus {
   return value === "queued" || value === "running" || value === "completed" || value === "failed";
@@ -47,10 +51,12 @@ export function localAssessmentSourcePage(assessmentId: string) {
   return researchAssessmentStepPath(assessmentId, "upload");
 }
 
-export async function readUploadedPaperTitle(assessmentId: string, token: string, signal: AbortSignal, fetcher: typeof fetch = fetch) {
+export async function readUploadedPaperTitle(assessmentId: string, token: string | null, signal: AbortSignal, fetcher: typeof fetch = fetch) {
   const query = new URLSearchParams({ action: "title", assessment_id: assessmentId });
-  const response = await fetcher(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
-    headers: { Authorization: `Bearer ${token}` },
+  if (!token) query.set("scope", "public");
+  const path = token ? LOCAL_ASSESSMENT_SOURCE_API : IN_PROGRESS_ASSESSMENTS_API;
+  const response = await fetcher(`${path}?${query}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });

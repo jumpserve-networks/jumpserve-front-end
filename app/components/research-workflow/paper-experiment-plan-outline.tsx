@@ -10,17 +10,18 @@ type Source = ReturnType<typeof planningSources>["access"][number];
 function PlanAction({ step, number, sources, nested, renderCommands }: { step: ExperimentStep; number: string; sources: Map<string, Source>; nested: boolean; renderCommands?: (number: string) => ReactNode }) {
   const Heading = nested ? "h5" : "h4";
   const claim = step.validation_ref ? sources.get(step.validation_ref) : undefined;
-  return <li className="space-y-2 text-sm [overflow-wrap:anywhere]">
-    <Heading className="flex min-w-0 flex-1 items-baseline gap-2 font-medium">
-      <span className="shrink-0 tabular-nums text-muted-foreground">{number}</span>
-      <span>{step.title}{step.basis === "proposed" ? " · Proposed implementation" : ""}</span>
-    </Heading>
+  return <li className="text-sm [overflow-wrap:anywhere]"><details open className="space-y-2">
+    <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2">
+      <Heading className="inline font-medium">
+        <span className="mr-2 tabular-nums text-muted-foreground">{number}</span> {step.title}{step.basis === "proposed" ? " · Proposed implementation" : ""}
+      </Heading>
+    </summary>
     <p className="whitespace-pre-wrap">{step.instructions}</p>
     {renderCommands?.(number)}
-    {claim?.criterion ? <div className="space-y-1">
-      <p className="font-medium">Validation check: {claim.label ?? step.validation_ref}</p>
+    {claim?.criterion ? <details open className="space-y-1">
+      <summary className="cursor-pointer font-medium">Validation check: {claim.label ?? step.validation_ref}</summary>
       <PaperClaimCriterion criterion={claim.criterion} />
-    </div> : null}
+    </details> : null}
     {step.source_refs.length ? <details>
       <summary className="cursor-pointer text-xs text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2">Confirmed supporting details</summary>
       <ul className="mt-2 space-y-3 pl-3">{step.source_refs.map(ref => {
@@ -34,7 +35,7 @@ function PlanAction({ step, number, sources, nested, renderCommands }: { step: E
         </li>;
       })}</ul>
     </details> : null}
-  </li>;
+  </details></li>;
 }
 
 export function PaperExperimentPlanOutline({ plan, breakdown, experimentIndex, renderCommands, beforeActions, afterActions }: { plan: ExperimentPlan; breakdown: PaperBreakdown; experimentIndex?: number; renderCommands?: (number: string) => ReactNode; beforeActions?: ReactNode; afterActions?: ReactNode }) {
@@ -53,12 +54,19 @@ export function PaperExperimentPlanOutline({ plan, breakdown, experimentIndex, r
             </details>
           </li>)}
         </ol> : <ol role="list" aria-label={`Steps for experiment ${number}`} className="space-y-5 pl-3 sm:pl-5">{experiment.steps.map((step, actionIndex) => <PlanAction key={actionIndex} step={step} number={`${number}.${actionIndex + 1}`} sources={sources} nested={false} renderCommands={renderCommands} />)}</ol>}
-        {experiment.open_questions.length ? <div className="space-y-2 text-sm"><h4 className="font-medium">Decisions to resolve before execution</h4><ul className="list-disc space-y-1 pl-5">{experiment.open_questions.map((question, questionIndex) => <li key={questionIndex}>{question}</li>)}</ul></div> : null}
+        {experiment.open_questions.length ? <details open className="space-y-2 text-sm">
+          <summary className="cursor-pointer"><h4 className="inline font-medium">Decisions to resolve before execution</h4></summary>
+          <ul className="list-disc space-y-1 pl-5">{experiment.open_questions.map((question, questionIndex) => <li key={questionIndex}>{question}</li>)}</ul>
+        </details> : null}
       </>;
       return <li key={experiment.experiment_refs.join("|")}>
         <section aria-labelledby={`${id}-experiment-${index}`} className="space-y-5">
-          <h3 id={`${id}-experiment-${index}`} className="font-semibold [overflow-wrap:anywhere]">{number}. {experiment.title}</h3>
-          {beforeActions}{body}{afterActions}
+          <details open className="space-y-5">
+            <summary className="cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-4">
+              <h3 id={`${id}-experiment-${index}`} className="inline font-semibold">{number}. {experiment.title}</h3>
+            </summary>
+            {beforeActions}{body}{afterActions}
+          </details>
         </section>
       </li>;
     })}

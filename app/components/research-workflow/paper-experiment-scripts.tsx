@@ -58,9 +58,11 @@ export function PaperExperimentScripts({ assessmentId, ownerId, index, plan, bre
     {view && view.prior_pending > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform("cancel_previous")}>Cancel earlier command generation</Button> : null}
     {set ? <>
       {set.inputs.length ? <TerminalInputs inputs={set.inputs} /> : null}
-      <h4 className="font-semibold">Shared setup script</h4>
-      <p className="text-muted-foreground">Run this setup first on the Ubuntu/Debian host, then run the numbered commands below.</p>
-      <CommandBlock block={set.setup} label="shared setup" study={assessmentId} index={index} layout={SHARED_TERMINAL_LAYOUT} initiallyOpen />
+      <details open className="space-y-2">
+        <summary className="cursor-pointer"><h4 className="inline font-semibold">Shared setup script</h4></summary>
+        <p className="text-muted-foreground">Run this setup first on the Ubuntu/Debian host, then run the numbered commands below.</p>
+        <CommandBlock block={set.setup} label="shared setup" study={assessmentId} index={index} layout={SHARED_TERMINAL_LAYOUT} initiallyOpen />
+      </details>
     </> : null}
   </section>;
   const outline = <PaperExperimentPlanOutline plan={plan} breakdown={breakdown} experimentIndex={index} beforeActions={before} renderCommands={number => set?.actions[number] ? <CommandBlock block={set.actions[number]} label={`step ${number}`} study={assessmentId} index={index} layout={SHARED_TERMINAL_LAYOUT} /> : null} afterActions={set ? <CommandBlock block={set.cleanup} label="experiment cleanup" study={assessmentId} index={index} layout={SHARED_TERMINAL_LAYOUT} /> : null} />;

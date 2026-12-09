@@ -4,7 +4,7 @@ import { useId } from "react";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { ASSESSMENT_MATERIALS_API, ASSESSMENT_MATERIALS_BUCKET, MAX_CLARIFICATION_LENGTH, MAX_MATERIAL_BYTES, parseMaterialFile, parseMaterialRepository } from "@/lib/assessment-materials";
-import { isUploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isUploadedAssessmentStatus, type AssessmentVisibility } from "@/lib/local-assessment-source";
 import { createClient } from "@/lib/supabase/client";
 
 export function materialsFormValues(form: FormData) {
@@ -21,12 +21,13 @@ export function hasSupportingMaterials(values: ReturnType<typeof materialsFormVa
   return Boolean(values.file || values.url || values.revision || values.clarification || values.repositoryToken);
 }
 
-export async function startWithSupportingMaterials({ values, sourceId, assessmentId, claimIds, token }: {
+export async function startWithSupportingMaterials({ values, sourceId, assessmentId, claimIds, token, visibility }: {
   values: ReturnType<typeof materialsFormValues>;
   sourceId: string;
   assessmentId: string;
   claimIds?: string[];
   token: string;
+  visibility: AssessmentVisibility;
 }) {
   const { file, url, revision, clarification, repositoryToken } = values;
   const repository = url ? parseMaterialRepository({ url, revision }) : null;
@@ -54,17 +55,15 @@ export async function startWithSupportingMaterials({ values, sourceId, assessmen
         file.slice(0, file.size, "application/octet-stream"), { contentType: "application/octet-stream", upsert: false }).catch(() => null);
     }
   }
-  const { status } = await request({ action: "start", claim_ids: claimIds, file: metadata, repository: repository ?? undefined,
+  const { status } = await request({ action: "start", visibility, claim_ids: claimIds, file: metadata, repository: repository ?? undefined,
     clarification: clarification || undefined, repository_token: repositoryToken || undefined });
   if (!isUploadedAssessmentStatus(status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
   return status;
 }
 
-export function AssessmentMaterialsFields({ disabled, onChange }: { disabled: boolean; onChange?: (hasInputs: boolean) => void }) {
+export function AssessmentMaterialsFields({ disabled, onChange }: { disabled: boolean; onChange?: () => void }) {
   const id = useId();
-  return <fieldset className="space-y-3" disabled={disabled} onChange={event => {
-    if (onChange && event.currentTarget.form) onChange(hasSupportingMaterials(materialsFormValues(new FormData(event.currentTarget.form))));
-  }}>
+  return <fieldset className="space-y-3" disabled={disabled} onChange={onChange}>
     <div className="space-y-1">
       <label className="text-sm font-medium" htmlFor={`${id}-repo`}>Code link</label>
       <Input id={`${id}-repo`} name="materials-repository" type="url" maxLength={1000} placeholder="https://github.com/owner/repository"

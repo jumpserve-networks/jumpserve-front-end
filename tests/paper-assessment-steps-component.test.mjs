@@ -14,6 +14,17 @@ const {PaperAssessmentSteps}=await import('../app/components/research-workflow/p
 const {SkillAssessment}=await import('../app/components/research-workflow/skill-assessment.tsx');
 const {SharedLocalPaperAssessment}=await import('../app/components/research-workflow/shared-local-paper-assessment.tsx');hook.deregister();
 afterEach(cleanup);
+
+function checkDisclosure(summary) {
+ const details=summary.parentElement;
+ assert.equal(details.tagName,'DETAILS');
+ const wasOpen=details.open;
+ fireEvent.click(summary);
+ assert.equal(details.open,!wasOpen);
+ fireEvent.click(summary);
+ assert.equal(details.open,wasOpen);
+}
+
 test('upload starts at step one with five stages visible and later stages disabled',()=>{
  const selected=[];render(React.createElement(PaperAssessmentSteps,{}));
  const upload=screen.getByRole('button',{name:'Step 1: Paper Upload'});assert.equal(upload.getAttribute('href'),'/research-verification/new-assessment');assert.equal(upload.getAttribute('aria-current'),'step');
@@ -42,7 +53,8 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  const view=render(React.createElement(SkillAssessment,{bundle,assessmentId,current:'breakdown',query:{}}));
  const chatTrigger = () => screen.getByRole('button',{name:'Chat with AI'});
  assert.equal(chatTrigger().getAttribute('aria-haspopup'),'dialog');
- assert.ok(screen.getByText('One recorded claim.'));
+ checkDisclosure(screen.getByText('Claims and decision rules',{selector:'summary'}));
+ checkDisclosure(screen.getByText('One recorded claim.',{selector:'summary'}));
  const steps = screen.getByRole('navigation',{name:'Assessment steps'});
  assert.equal(steps.nextElementSibling,screen.getByRole('heading',{name:'Legacy assessment'}).closest('header'));
  const stepLinks = within(steps).getAllByRole('button');
@@ -52,10 +64,13 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  view.rerender(React.createElement(SkillAssessment,{bundle,assessmentId,current:'implementation',query:{}}));
  assert.equal(chatTrigger().getAttribute('aria-haspopup'),'dialog');
  assert.ok(screen.getByText('Use a quiet local environment.'));
+ checkDisclosure(screen.getByText('Experiment methods',{selector:'summary'}));
+ checkDisclosure(screen.getByText('Legacy method',{selector:'summary'}));
  assert.equal(screen.getByRole('button',{name:'Step 3: Experiment Steps'}).getAttribute('aria-current'),'step');
  view.rerender(React.createElement(SkillAssessment,{bundle,assessmentId,current:'execution',query:{}}));
  assert.equal(chatTrigger().getAttribute('aria-haspopup'),'dialog');
  assert.ok(screen.getByText('printf 0'));
+ checkDisclosure(screen.getByText('Legacy method',{selector:'summary'}));
  assert.equal(screen.queryByText('Execution was outside scope.'),null);
  assert.equal(screen.queryByText(bundle.summary),null);
  assert.equal(screen.getByRole('button',{name:'Step 5: Experiment Results'}).getAttribute('href'),`${path}/step/5`);
@@ -88,11 +103,14 @@ test('the same experiment branches gain steps, commands and attributable results
    summary:'Recorded observations.',
    wizard:{
      breakdown:[
-       {section:'experiment',title:'Paper testbed',description:'Use the topology in the paper.',pages:[2]},
+       {section:'access',title:'Local shell',description:'Open a local shell.',pages:[1]},
+       {section:'experiment',id:'testbed',title:'Paper testbed',description:'Use the topology in the paper.',pages:[2]},
+       {section:'experiment',parent_id:'testbed',title:'Calibrate the topology',description:'Check the control links.',pages:[2]},
        {section:'data',title:'Reported counters',description:'The paper reports event counts.',pages:[3]},
+       {section:'validate',title:'Match the controls',description:'Check the baseline.',pages:[4]},
      ],
      experiments:[
-       {id:'baseline',title:'Baseline',claim_ids:['shared','baseline'],prerequisites:[],steps:[
+       {id:'baseline',title:'Baseline',claim_ids:['shared','baseline'],prerequisites:['Use a quiet testbed.'],scripts:[{path:'capture.sh',content:'printf 0'}],steps:[
          {title:'Capture counters',instructions:'Record the baseline counters.',commands:'printf 0'},
          {title:'Review logs',instructions:'Check each record.'},
        ]},
@@ -120,26 +138,48 @@ test('the same experiment branches gain steps, commands and attributable results
  const page=step=>React.createElement(SkillAssessment,{bundle,assessmentId,current:step,query:{}});
  const view=render(page('breakdown'));
  const experiment=name=>within(screen.getByRole('region',{name}));
+ function checkOutline(includeExperimentSteps) {
+   for (const [sectionTitle, subsectionTitles] of [
+     ['1. Access',['Local shell']],
+     ['2. Experiment',['Paper testbed','Calibrate the topology','Baseline',...(includeExperimentSteps ? ['Capture counters'] : [])]],
+     ['3. Data',['Reported counters']],
+     ['4. Validate',['Match the controls']],
+   ]) {
+     const summary=screen.getByText(sectionTitle,{exact:true,selector:'summary'});
+     const section=summary.parentElement;
+     checkDisclosure(summary);
+     const wasOpen=section.open;
+     if (!wasOpen) fireEvent.click(summary);
+     for (const title of subsectionTitles) checkDisclosure(within(section).getByText(title,{exact:true,selector:'summary'}));
+     if (!wasOpen) fireEvent.click(summary);
+   }
+ }
  let baseline=experiment('2.2 Baseline');
- assert.ok(screen.getByRole('heading',{name:'Paper testbed'}));
- assert.ok(screen.getByRole('heading',{name:'Reported counters'}));
+ checkOutline(false);
  assert.equal(baseline.queryByText('Record the baseline counters.'),null);
 
  view.rerender(page('implementation'));
+ checkOutline(true);
  baseline=experiment('2.2 Baseline');
- const capture=()=>within(baseline.getByRole('heading',{name:'2.2.1 Capture counters'}).closest('li'));
+ const capture=()=>within(baseline.getByText('Capture counters',{exact:true}).closest('li'));
  assert.ok(capture().getByText('Record the baseline counters.'));
  assert.equal(capture().queryByText('printf 0'),null);
  assert.ok(screen.getByText('3. Data'));
 
  view.rerender(page('execution'));
+ checkOutline(true);
  baseline=experiment('2.2 Baseline');
  assert.ok(capture().getByText('Record the baseline counters.'));
  assert.equal(capture().getByLabelText('Commands for step 2.2.1').textContent,'printf 0');
+ checkDisclosure(baseline.getByText('Prerequisites',{selector:'summary'}));
+ checkDisclosure(baseline.getByText('Experiment scripts',{selector:'summary'}));
  assert.ok(baseline.getByText('No commands were recorded for this step.'));
  assert.equal(screen.queryByRole('table'),null);
 
  view.rerender(page('results'));
+ const experimentsSummary=screen.getByText('2. Experiment',{exact:true,selector:'summary'});
+ assert.equal(experimentsSummary.parentElement.open,true);
+ checkOutline(true);
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('The assessment reproduced some of the recorded claims.'));
  const reason=overview.getByText('Evidence was insufficient for a conclusion · 1 claim');
@@ -152,7 +192,9 @@ test('the same experiment branches gain steps, commands and attributable results
  const discussion=within(experimentReason.parentElement);
  assert.ok(discussion.getByText('The shared claim remains inconclusive.'));
  const evidenceLink=discussion.getByRole('link',{name:'View experiment evidence'});
- assert.equal(document.getElementById(evidenceLink.hash.slice(1)).textContent.trim(),'2.3 Follow-up');
+ const evidenceTarget=document.getElementById(evidenceLink.hash.slice(1));
+ assert.equal(evidenceTarget.parentElement.querySelector('summary').textContent.trim(),'2.3 Follow-up');
+ assert.ok(evidenceTarget.textContent.includes('The shared claim remains inconclusive.'));
  const unlinkedRuns=overview.getByText('Planned experiments without linked measurements · 1');
  fireEvent.click(unlinkedRuns);
  assert.ok(within(unlinkedRuns.parentElement).getByRole('link',{name:'Unrun experiment'}));
@@ -190,6 +232,7 @@ test('reproducibility summary distinguishes no recorded verdicts from reproducti
 });
 
 test('older shared imports render the hierarchy from their saved detail dependencies',()=>{
+ const sharedCommand={redacted_preview:'printf 1',notes:'Redacted fixture.'};
  const value={
   study_id:'11111111-1111-4111-8111-111111111111',
   projection:{note:'Public copy.',redacted:0},
@@ -198,15 +241,29 @@ test('older shared imports render the hierarchy from their saved detail dependen
    {id:'interfaces',label:'Set up interfaces',description:'Use two interfaces.',pages:[2],depends_on:['host']},
   ],experiment:[],data:[],validate:[]},
   implementation_choices:[],limitation:'Limited to the saved source pages.',
+  plan:{experiments:[{title:'Fixture experiment',open_questions:[],stages:[{title:'Prepare',steps:[{title:'Check the interfaces',instructions:'Inspect both interfaces.'}]}]}]},
+  scripts:[{inputs:[],setup:sharedCommand,actions:{'1.1.1':sharedCommand},cleanup:sharedCommand}],
  };
  const header=React.createElement('h1',{},'Shared paper');
- render(React.createElement(SharedLocalPaperAssessment,{value,requested:'breakdown',header}));
+ const page=requested=>React.createElement(SharedLocalPaperAssessment,{value,requested,header});
+ const view=render(page('breakdown'));
  assert.equal(screen.getByRole('navigation',{name:'Shared assessment steps'}).nextElementSibling,screen.getByRole('heading',{name:'Shared paper'}));
  const access=within(screen.getByRole('region',{name:'1. Access'}));
- const parent=access.getByRole('heading',{name:'Prepare the host'}).closest('li');
- const child=access.getByRole('heading',{name:'Set up interfaces'}).closest('li');
+ const parentSummary=access.getByText('Prepare the host',{selector:'summary'});
+ const childSummary=access.getByText('Set up interfaces',{selector:'summary'});
+ const parent=parentSummary.closest('li');
+ const child=childSummary.closest('li');
  assert.equal(child.parentElement.closest('li'),parent);
  assert.ok(within(parent).getByText('1.1',{exact:true}));
  assert.ok(within(child).getByText('1.1.1',{exact:true}));
  assert.ok(within(child).getByText(/^Source PDF page 2\./));
+ checkDisclosure(parentSummary);
+ checkDisclosure(childSummary);
+ for (const step of ['implementation','execution']) {
+   view.rerender(page(step));
+   for (const name of ['1. Fixture experiment','1.1 Prepare','1.1.1 Check the interfaces']) {
+     checkDisclosure(screen.getByRole('heading',{name}).closest('summary'));
+   }
+   assert.equal(Boolean(screen.queryByText('Shared setup script')),step === 'execution');
+ }
 });
