@@ -39,7 +39,7 @@ let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
 
-test('the missing inputs drawer submits the selected claim and visibility for the follow-up', async t => {
+test('the missing inputs drawer submits the selected claim with Public selected by default', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const assessmentId = '49fba703-453c-4fa1-9185-28f0cc8cba7a';
  const OriginalFormData = globalThis.FormData;
@@ -64,8 +64,8 @@ test('the missing inputs drawer submits the selected claim and visibility for th
  ] }));
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Provide missing inputs for Queue discipline comparison' })));
  assert.ok(screen.getByRole('dialog', { name: 'Provide missing inputs' }));
- assert.equal(screen.getByRole('radio', {name:/^Private/}).checked, true);
- fireEvent.click(screen.getByRole('radio', {name:/^Public/}));
+ assert.equal(screen.getByRole('radio', {name:/^Public/}).checked, true);
+ assert.equal(screen.getByRole('radio', {name:/^Private/}).disabled, false);
  await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: 'The control has higher loss.' })));
  fireEvent.change(screen.getByLabelText('Setup clarification'), { target: { value: 'Use the latency distribution from the supplemental trace.' } });
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Resume affected experiments' })));

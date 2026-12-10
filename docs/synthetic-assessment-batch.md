@@ -234,7 +234,7 @@ Signed-in assessment owners can supply a file, a pinned code snapshot, or a
 setup clarification when uploading a paper. New assessments default to Public
 and retain the owner's visibility choice when using supporting materials. On
 Step 5, **Provide missing inputs** starts a follow-up for selected untested or
-inconclusive claims. The follow-up defaults to Private and retains the original
+inconclusive claims. The follow-up defaults to Public and retains the original
 PDF and decision rules. Supporting materials stay in private storage for either
 visibility. JumpServe fetches private GitHub snapshots using the submitted token
 for that request. The coordinator receives verified file identities and private
