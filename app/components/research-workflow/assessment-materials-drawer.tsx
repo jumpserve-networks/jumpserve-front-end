@@ -9,6 +9,7 @@ import { requireAccessToken } from "@/lib/browser-auth";
 import { localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
 import { AssessmentMaterialsFields, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
+import { useUploadedAssessments } from "./paper-uploads-provider";
 
 export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims }: {
   ownerId: string;
@@ -17,6 +18,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
   claims: Array<{ id: string; claim: string }>;
 }) {
   const router = useRouter();
+  const { track } = useUploadedAssessments();
   const attempt = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [visibility, setVisibility] = useState<AssessmentVisibility>("public");
@@ -36,8 +38,9 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
     const assessment = attempt.current ??= crypto.randomUUID();
     try {
       const token = await requireAccessToken("Sign in to resume an experiment.", ownerId);
-      await startWithSupportingMaterials({ values: materialsFormValues(form), sourceId: assessmentId,
+      const status = await startWithSupportingMaterials({ values: materialsFormValues(form), sourceId: assessmentId,
         assessmentId: assessment, claimIds, token, visibility });
+      track({ assessmentId: assessment, ownerId, status, followUp: true });
       router.push(localAssessmentSourcePage(assessment));
     } catch (error) {
       setError(error instanceof Error ? error.message : "JumpServe could not start the follow-up. Try again.");

@@ -4,7 +4,7 @@ import Link from "next/link";
 import Form from "next/form";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { LocalDateTime, useUserPreferences } from "@/app/components/user-preferences";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -12,7 +12,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { NEW_ASSESSMENT_PATH, ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH } from "@/lib/test-modules";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
-import { ASSESSMENT_PAGE_SIZE, CLAIM_OUTCOMES, type ClaimCounts, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
+import { ASSESSMENT_PAGE_SIZE, CLAIM_OUTCOMES, type AssessmentParent, type ClaimCounts, type PaperAssessment, type PaperCatalog } from "@/lib/research-paper-catalog";
 import { assessmentStepLabel, loadAssessmentWizardProgress, type AssessmentStep } from "@/lib/assessment-wizard-progress";
 import { assessmentListPath, loadAssessmentList, type AssessmentListCache, type AssessmentListOptions, type AssessmentSort, type AssessmentView } from "@/lib/research-assessment-list";
 import { cn } from "@/lib/utils";
@@ -76,9 +76,61 @@ function AssessmentClaimCounts({ counts }: { counts?: ClaimCounts | null }) {
 }
 
 function withoutDeleted(data: PaperCatalog, ids: Set<string>): PaperCatalog {
-  const papers = data.papers.filter(paper => !ids.has(paper.id));
+  const papers = data.papers.filter(paper => !ids.has(paper.id)).map(paper =>
+    paper.parent_assessment && ids.has(paper.parent_assessment.id) ? { ...paper, parent_assessment: undefined } : paper);
   return { ...data, papers, coverage: { papers: papers.length } };
 }
+
+function groupFollowUps<T extends PaperAssessment>(papers: T[]) {
+  type Entry = { paper: T; depth: number };
+  const groups: Array<{ id: string; parent?: AssessmentParent; entries: Entry[] }> = [];
+  const present = new Set(papers.map(paper => paper.id));
+  const children = new Map<string, T[]>();
+  for (const paper of papers) {
+    const parent = paper.parent_assessment;
+    if (!parent) continue;
+    const siblings = children.get(parent.id) ?? [];
+    siblings.push(paper);
+    children.set(parent.id, siblings);
+  }
+
+  const rendered = new Set<string>();
+  function append(paper: T, depth: number, entries: Entry[]) {
+    if (rendered.has(paper.id)) return;
+    rendered.add(paper.id);
+    entries.push({ paper, depth });
+    for (const child of children.get(paper.id) ?? []) append(child, depth + 1, entries);
+  }
+  for (const paper of papers) {
+    if (rendered.has(paper.id)) continue;
+    const parent = paper.parent_assessment;
+    if (parent && present.has(parent.id)) continue;
+    const entries: Entry[] = [];
+    if (parent) {
+      for (const child of children.get(parent.id) ?? []) append(child, 1, entries);
+    } else {
+      append(paper, 0, entries);
+    }
+    groups.push({ id: parent?.id ?? paper.id, parent, entries });
+  }
+  // Keep records reachable even if historical links form a cycle.
+  for (const paper of papers) {
+    if (rendered.has(paper.id)) continue;
+    const entries: Entry[] = [];
+    append(paper, 0, entries);
+    groups.push({ id: paper.id, entries });
+  }
+  return groups;
+}
+
+function ParentAssessmentLink({ parent }: { parent: AssessmentParent }) {
+  return <div className="space-y-1 whitespace-normal break-words">
+    <div className="text-xs text-muted-foreground">Parent assessment</div>
+    <Link href={researchAssessmentPath(parent.id)} prefetch={false} className="font-semibold underline">{parent.title}</Link>
+  </div>;
+}
+
+const followUpIndent = (depth: number) => `${Math.min(depth, 3)}rem`;
 
 type AssessmentCursor = string | undefined;
 const newestSort: AssessmentSort = { column: "submitted", direction: "descending" };
@@ -145,6 +197,7 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
     authors: paper.authors ?? bibliography[paper.id]?.authors,
     authorsLoading: !paper.private_preview && !paper.run_status && paper.authors == null && !bibliography[paper.id],
   }));
+  const groups = groupFollowUps(papers ?? []);
   const progressIds = cataloguePapers?.map(paper => paper.id).join(",") ?? "";
   const progressError = progressIds !== "" && failedProgressIds === progressIds;
   useEffect(() => {
@@ -225,25 +278,39 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
               </Button>}
             </TableHead>;
           })}{ownerId ? <TableHead scope="col">Actions</TableHead> : null}</TableRow></TableHeader>
-          <TableBody>{papers?.map(paper => <TableRow key={paper.id} data-paper-id={paper.id} className="relative focus-within:bg-muted/50">
-            <TableCell className="min-w-64 max-w-lg space-y-2 whitespace-normal align-top"><Link className="break-words font-semibold underline after:absolute after:inset-0" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>{paper.displayTitle}</Link><PaperAuthors authors={paper.authors} loading={paper.authorsLoading} /></TableCell>
-            <TableCell className="min-w-44 max-w-56 whitespace-normal align-top"><AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} paper={paper} /></TableCell>
-            <TableCell className="align-top"><AssessmentClaimCounts counts={paper.claim_counts} /></TableCell>
-            <TableCell className="max-w-48 whitespace-normal break-words align-top">{paper.initiated_by ?? "Name unavailable"}</TableCell>
-            <TableCell className="whitespace-normal align-top"><LocalDateTime value={paper.created_at} /></TableCell>
-            {ownerId ? <TableCell className="align-top">{paper.private_preview || paper.run_status ? null : <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} />}</TableCell> : null}
-          </TableRow>)}</TableBody>
-        </Table> : <div aria-busy={paging} className="grid gap-4 md:grid-cols-2">{papers?.map(paper =>
-            <article key={paper.id} data-paper-id={paper.id} className="content-panel relative space-y-3 rounded-lg border p-5 focus-within:ring-2 focus-within:ring-ring">
-              <h2 className="break-words font-semibold"><Link className="underline after:absolute after:inset-0 after:rounded-lg" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>{paper.displayTitle}</Link></h2>
+          <TableBody>{groups.map(({ id, parent, entries }) => <Fragment key={id}>
+            {parent ? <TableRow><TableCell colSpan={assessmentColumns.length + (ownerId ? 1 : 0)}><ParentAssessmentLink parent={parent} /></TableCell></TableRow> : null}
+            {entries.map(({ paper, depth }) => <TableRow key={paper.id} data-paper-id={paper.id} className="relative focus-within:bg-muted/50">
+              <TableCell className="min-w-64 max-w-lg whitespace-normal align-top"><div className="space-y-2" style={depth ? { marginInlineStart: followUpIndent(depth) } : undefined}>
+                <Link className="break-words font-semibold underline after:absolute after:inset-0" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>
+                  {depth ? <span className="sr-only">Follow-up for </span> : null}{paper.displayTitle}
+                </Link>
+                <PaperAuthors authors={paper.authors} loading={paper.authorsLoading} />
+              </div></TableCell>
+              <TableCell className="min-w-44 max-w-56 whitespace-normal align-top"><AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} paper={paper} /></TableCell>
+              <TableCell className="align-top"><AssessmentClaimCounts counts={paper.claim_counts} /></TableCell>
+              <TableCell className="max-w-48 whitespace-normal break-words align-top">{paper.initiated_by ?? "Name unavailable"}</TableCell>
+              <TableCell className="whitespace-normal align-top"><LocalDateTime value={paper.created_at} /></TableCell>
+              {ownerId ? <TableCell className="align-top">{paper.private_preview || paper.run_status ? null : <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} />}</TableCell> : null}
+            </TableRow>)}
+          </Fragment>)}</TableBody>
+        </Table> : <div aria-busy={paging} className="grid items-start gap-4 md:grid-cols-2">{groups.map(({ id, parent, entries }) =>
+          <div key={id} className="grid min-w-0 gap-4">
+            {parent ? <ParentAssessmentLink parent={parent} /> : null}
+            {entries.map(({ paper, depth }) => <article key={paper.id} data-paper-id={paper.id} className="content-panel relative space-y-3 rounded-lg border p-5 focus-within:ring-2 focus-within:ring-ring"
+              style={depth ? { marginInlineStart: followUpIndent(depth) } : undefined}>
+              <h2 className="break-words font-semibold"><Link className="underline after:absolute after:inset-0 after:rounded-lg" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>
+                {depth ? <span className="sr-only">Follow-up for </span> : null}{paper.displayTitle}
+              </Link></h2>
               <PaperAuthors authors={paper.authors} loading={paper.authorsLoading} />
               <AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} paper={paper} />
               <AssessmentClaimCounts counts={paper.claim_counts} />
               <p className="break-words text-xs text-muted-foreground">Initiated by: {paper.initiated_by ?? "Name unavailable"}</p>
               <p className="text-xs text-muted-foreground">Submitted <LocalDateTime value={paper.created_at} /></p>
               {ownerId && !paper.private_preview && !paper.run_status ? <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} /> : null}
-            </article>
-          )}</div>}
+            </article>)}
+          </div>)}
+        </div>}
           {paging ? <div role="status" className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center rounded-lg bg-background/65 px-4 pt-12 text-sm font-medium text-foreground backdrop-blur-xs">
             {sorting ? "Sorting assessments…" : "Loading assessments…"}
           </div> : null}

@@ -26,6 +26,7 @@ type UploadedPaper = {
 };
 type UploadedRun = UploadedPaper & {
   status: UploadedAssessmentStatus;
+  followUp?: boolean;
   unavailable?: boolean;
 };
 type UploadedTransfer = UploadedPaper & {
@@ -80,19 +81,21 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
 }
 
 const uploadedStatus = {
-  queued: ["Assessment queued", "Waiting for a virtual machine worker."],
-  running: ["Assessment running", "A virtual machine has been started to assess this paper."],
-  completed: ["Assessment complete", "Your results are saved in JumpServe."],
-  failed: ["Assessment failed", "Open the assessment details to upload the paper again."],
+  queued: ["queued", "Waiting for a virtual machine worker."],
+  running: ["running", "A virtual machine has been started to assess this paper."],
+  completed: ["complete", "Your results are saved in JumpServe."],
+  failed: ["failed", "Open the assessment details to upload the paper again."],
 } as const;
 
 function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedActivity; onDismiss: () => void }) {
-  const [title, description] = isUploadedTransfer(run)
+  const transfer = isUploadedTransfer(run);
+  const [label, description] = transfer
     ? [run.status === "upload_failed" ? "Assessment could not start" : "Starting assessment", run.message]
     : uploadedStatus[run.status];
+  const title = transfer ? label : `${run.followUp ? "Follow-up assessment" : "Assessment"} ${label}`;
   const pending = run.status === "uploading" || run.status === "queued" || run.status === "running";
   const completed = run.status === "completed";
-  const unavailable = !isUploadedTransfer(run) && run.unavailable;
+  const unavailable = !transfer && run.unavailable;
   const Icon = unavailable ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
   return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
     <div className="flex items-start justify-between gap-3">
