@@ -41,6 +41,15 @@ export function assessmentListFilters({ before, name, view }: Record<string, str
 const normalize = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 const matches = (paper: PaperAssessment, name: string) => normalize([paper.title, ...(paper.authors ?? []), paper.initiated_by].filter(Boolean).join(" ")).includes(name);
 
+function mergeCatalogues(saved: Iterable<PaperAssessment>, canonical: Iterable<PaperAssessment>) {
+  const merged = new Map(Array.from(saved, paper => [paper.id, paper]));
+  for (const paper of canonical) {
+    const parent = merged.get(paper.id)?.parent_assessment;
+    merged.set(paper.id, parent ? { ...paper, parent_assessment: parent } : paper);
+  }
+  return merged;
+}
+
 async function visiblePage(userId: string | undefined, mine: boolean, before: string | undefined, signal: AbortSignal | undefined, fetcher: typeof fetch) {
   const [catalog, savedCatalog] = await Promise.all([
     userId && mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher),
@@ -49,7 +58,7 @@ async function visiblePage(userId: string | undefined, mine: boolean, before: st
   if (!userId && !savedCatalog.papers.length) return catalog;
   // A preview may be shared while the two catalogues are loading. Keep the
   // canonical assessment if both snapshots contain the same identity.
-  const merged = new Map([...savedCatalog.papers, ...catalog.papers].map(paper => [paper.id, paper]));
+  const merged = mergeCatalogues(savedCatalog.papers, catalog.papers);
   const papers = Array.from(merged.values()).sort(newestAssessmentFirst).slice(0, 10);
   const more = merged.size > 10 || catalog.next_cursor !== null || savedCatalog.next_cursor !== null;
   return { ...savedCatalog, papers, coverage: { papers: papers.length }, next_cursor: more ? encodeAssessmentCursor(papers[9]) : null };
@@ -115,7 +124,7 @@ async function readListSnapshot(userId: string | undefined, mine: boolean, searc
     collectCatalogue(before => userId && mine ? loadMyPaperCatalog(userId, before, signal, fetcher) : loadPaperCatalog(before, signal, fetcher), signal, pageLimit),
     collectCatalogue(before => loadSavedPaperCatalog({ userId, before, scope, batch: true }, signal, fetcher), signal, pageLimit),
   ]);
-  const merged = new Map([...saved.papers, ...catalog.papers]);
+  const merged = mergeCatalogues(saved.papers.values(), catalog.papers.values());
   let papers = Array.from(merged.values());
   if (search) {
     const named = await parallelMap(papers, assessmentNameReader(userId, search, false, signal, fetcher), signal, 6);

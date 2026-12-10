@@ -39,7 +39,7 @@ let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
 
-test('the missing inputs drawer submits the selected claim with Public selected by default', async t => {
+test('the missing inputs drawer starts a public follow-up and labels its completion toast', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const assessmentId = '49fba703-453c-4fa1-9185-28f0cc8cba7a';
  const OriginalFormData = globalThis.FormData;
@@ -47,9 +47,22 @@ test('the missing inputs drawer submits the selected claim with Public selected 
  t.after(() => { globalThis.FormData = OriginalFormData; });
  const destinations = [];
  globalThis.__uploadRouter = { push: path => destinations.push(path) };
+ let followUpId;
+ let currentStatus = 'running';
+ let poll;
+ const schedule = window.setTimeout.bind(window);
+ t.mock.method(window, 'setTimeout', (fn, delay, ...args) => {
+   if (delay !== 5000) return schedule(fn, delay, ...args);
+   poll = fn;
+   return -1;
+ });
  const fetcher = t.mock.method(globalThis, 'fetch', async (path, options) => {
-   assert.equal(path, '/research-verification/api/assessment-materials');
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+   if (options.method !== 'POST') {
+     assert.equal(path, `/research-verification/api/assessment-source?action=status&assessment_id=${followUpId}`);
+     return Response.json({ status: currentStatus });
+   }
+   assert.equal(path, '/research-verification/api/assessment-materials');
    const body = JSON.parse(options.body);
    assert.equal(body.action, 'start');
    assert.equal(body.source_id, assessmentId);
@@ -57,11 +70,13 @@ test('the missing inputs drawer submits the selected claim with Public selected 
    assert.deepEqual(body.claim_ids, ['C2']);
    assert.equal(body.visibility, 'public');
    assert.equal(body.clarification, 'Use the latency distribution from the supplemental trace.');
+   followUpId = body.assessment_id;
    return Response.json({ status: 'queued' }, { status: 202 });
  });
- render(React.createElement(AssessmentMaterialsDrawer, { ownerId, assessmentId, title: 'Queue discipline comparison', claims: [
+ const page = content => React.createElement(PaperUploadsProvider, null, content);
+ const view = render(page(React.createElement(AssessmentMaterialsDrawer, { ownerId, assessmentId, title: 'Queue discipline comparison', claims: [
    { id: 'C1', claim: 'The control has higher loss.' }, { id: 'C2', claim: 'The treatment reduces tail latency.' },
- ] }));
+ ] })));
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Provide missing inputs for Queue discipline comparison' })));
  assert.ok(screen.getByRole('dialog', { name: 'Provide missing inputs' }));
  assert.equal(screen.getByRole('radio', {name:/^Public/}).checked, true);
@@ -70,7 +85,15 @@ test('the missing inputs drawer submits the selected claim with Public selected 
  fireEvent.change(screen.getByLabelText('Setup clarification'), { target: { value: 'Use the latency distribution from the supplemental trace.' } });
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Resume affected experiments' })));
  assert.equal(fetcher.mock.callCount(), 1);
- assert.match(destinations[0], /^\/research-verification\/assessment\/[0-9a-f-]+\/step\/1$/);
+ assert.deepEqual(destinations, [`/research-verification/assessment/${followUpId}/step/1`]);
+ view.rerender(page(null));
+ assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment queued' }));
+ await act(async () => poll());
+ assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment running' }));
+ currentStatus = 'completed';
+ await act(async () => poll());
+ assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment complete' }));
+ assert.equal(screen.getByRole('link', { name: 'View assessment' }).getAttribute('href'), `/research-verification/assessment/${followUpId}/step/2`);
 });
 
 for (const visibility of ['public', 'private']) test(`new assessments with optional supporting material can start ${visibility}`, async t => {

@@ -408,6 +408,43 @@ test('private assessments link to the canonical assessment in both views and sta
  }
 });
 
+test('Table and Card group follow-ups beneath their parent and link parents outside the page', async () => {
+  const parent = { id, title: 'Original assessment' };
+  const earlier = { id: '00000000-0000-4000-8000-000000000001', title: 'Earlier assessment' };
+  const ids = Array.from({ length: 4 }, (_, i) => `00000000-0000-4000-8000-${String(i + 2).padStart(12, '0')}`);
+  const child = paper({ id: ids[0], title: 'First follow-up', parent_assessment: parent });
+  const grandchild = paper({ id: ids[1], title: 'Second follow-up', parent_assessment: { id: child.id, title: child.title } });
+  const offPageChild = paper({ id: ids[2], title: 'Follow-up on an earlier page', parent_assessment: earlier });
+  const unrelated = paper({ id: ids[3], title: 'Unrelated assessment' });
+  const rows = catalog([grandchild, offPageChild, child, unrelated, paper(parent)]);
+  const linkName = (title, followUp) => followUp ? `Follow-up for ${title}` : title;
+  for (const view of ['table', 'card']) {
+    const { container, unmount } = show({ view }, rows);
+    await screen.findByRole('link', { name: linkName(grandchild.title, true) });
+    assert.deepEqual(Array.from(container.querySelectorAll('[data-paper-id]'), row => row.dataset.paperId),
+      [offPageChild.id, unrelated.id, parent.id, child.id, grandchild.id]);
+    const findLink = (title, followUp) => screen.getByRole('link', { name: linkName(title, followUp) });
+    const indentation = (title, followUp = true) => {
+      const link = findLink(title, followUp);
+      const indented = view === 'table' ? link.parentElement : link.closest('article');
+      return indented.style.marginInlineStart;
+    };
+    assert.equal(indentation(parent.title, false), '');
+    assert.equal(indentation(child.title), '1rem');
+    assert.equal(indentation(grandchild.title), '2rem');
+    assert.equal(indentation(offPageChild.title), '1rem');
+    const earlierLink = screen.getByRole('link', { name: earlier.title });
+    assert.equal(earlierLink.getAttribute('href'), `/research-verification/assessment/${earlier.id}`);
+    assert.ok(earlierLink.compareDocumentPosition(findLink(offPageChild.title, true)) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (view === 'card') {
+      const cardGroup = (title, followUp) => findLink(title, followUp).closest('article').parentElement;
+      assert.equal(cardGroup(parent.title, false), cardGroup(child.title, true));
+      assert.equal(cardGroup(parent.title, false), cardGroup(grandchild.title, true));
+    }
+    unmount();
+  }
+});
+
 test('All Assessments shows signed-in readers completed assessments and clears the list on sign-out',async()=>{
  const previewId='22222222-2222-4222-8222-222222222222';
  globalThis.__assessmentPreferences={userId:id};

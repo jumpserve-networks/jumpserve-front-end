@@ -8,7 +8,8 @@ const PAPER_WORKFLOW_STATUSES = ["running", "completed", "completed-with-blocker
 export type PaperWorkflowStatus = typeof PAPER_WORKFLOW_STATUSES[number];
 export const CLAIM_OUTCOMES = ["reproduced", "discrepant", "inconclusive", "untested"] as const;
 export type ClaimCounts = Record<typeof CLAIM_OUTCOMES[number], number>;
-export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; claim_counts?: ClaimCounts | null; visibility?: AssessmentVisibility; run_status?: InProgressAssessment["status"]; private_preview?: true };
+export type AssessmentParent = { id: string; title: string };
+export type PaperAssessment = { id: string; title: string | null; authors?: string[] | null; initiated_by?: string | null; created_at: string; workflow_status: PaperWorkflowStatus | null; claim_counts?: ClaimCounts | null; visibility?: AssessmentVisibility; run_status?: InProgressAssessment["status"]; private_preview?: true; parent_assessment?: AssessmentParent };
 export type PaperMetadata = { title: string; authors: string[] | null };
 export type AssessmentCatalogScope = "mine" | "all" | "public";
 export const ASSESSMENT_PAGE_SIZE = 10;
@@ -16,7 +17,7 @@ export const ASSESSMENT_CATALOG_BATCH_SIZE = 150;
 export type PaperCatalog = { version: "research-paper-catalog-v1"; access: "public-read-only" | "owner-read-only" | "authenticated-read-only"; papers: PaperAssessment[]; coverage: { papers: number }; next_cursor: string | null };
 export type PaperDetail = { version: "research-paper-detail-v1"; access: "public-read-only"; paper: PaperAssessment; preparation_status: "preparing" | "ready" | "failed" | "confirmed" | null };
 const fields = (v: unknown, keys: string[]): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
-const title = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 4000;
+export const validPaperTitle = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= 4000;
 export const validPaperAuthors = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length <= 100 && value.every(name => typeof name === "string" && name.trim().length > 0 && [...name].length <= 200 && !/[\p{Cc}<>@]/u.test(name));
 const cursor = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(v);
 const fail = (): never => { throw new Error("The assessment list is invalid or incomplete. Assessment counts are unknown."); };
@@ -32,10 +33,11 @@ export function validatePaperCatalog(value: unknown, access: PaperCatalog["acces
       !Array.isArray(q.papers) || q.papers.length > pageSize || !fields(q.coverage, ["papers"]) || q.coverage.papers !== q.papers.length ||
       (q.next_cursor !== null && (!cursor(q.next_cursor) || q.papers.length !== pageSize))) fail();
   for (const p of q.papers) {
-    if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts", "visibility", "run_status"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
-        (p.title !== null && !title(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
+    if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts", "visibility", "run_status", "parent_assessment"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
+        (p.title !== null && !validPaperTitle(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
         ("visibility" in p && (!isAssessmentVisibility(p.visibility) || (access === "public-read-only" && p.visibility !== "public"))) ||
         ("run_status" in p && (access === "public-read-only" || (p.run_status !== "queued" && p.run_status !== "running"))) ||
+        ("parent_assessment" in p && (!fields(p.parent_assessment, ["id", "title"]) || !isResearchId(p.parent_assessment.id) || p.parent_assessment.id === p.id || !validPaperTitle(p.parent_assessment.title))) ||
         (p.claim_counts != null && !validClaimCounts(p.claim_counts)) ||
         (p.workflow_status !== null && !PAPER_WORKFLOW_STATUSES.includes(p.workflow_status))) fail();
   }
@@ -138,11 +140,12 @@ export async function loadSavedPaperCatalog({ userId, before, scope, batch = fal
   if (before !== undefined && !cursor(before)) throw new Error("The assessment page link is invalid.");
   signal?.throwIfAborted();
   const token = scope !== "public" ? await requireAccessToken("Sign in to view saved assessments.", userId) : null;
-  const query = new URLSearchParams();
+  // Older open tabs validate the original projection and omit this parameter.
+  const query = new URLSearchParams({ lineage: "1" });
   if (before) query.set("before", before);
   if (scope !== "mine") query.set("scope", scope);
   if (batch) query.set("page_size", String(ASSESSMENT_CATALOG_BATCH_SIZE));
-  const path = query.size ? `${PRIVATE_ASSESSMENTS_API_PATH}?${query}` : PRIVATE_ASSESSMENTS_API_PATH;
+  const path = `${PRIVATE_ASSESSMENTS_API_PATH}?${query}`;
   const timeout = AbortSignal.timeout(30000);
   const response = await fetcher(path, {
     cache: "no-store", credentials: "omit", headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -167,7 +170,7 @@ export async function loadPaperDetail(id: string, signal?: AbortSignal, fetcher:
 export async function loadPaperMetadata(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PaperMetadata> {
   if (!isResearchId(id)) throw new Error("The paper identity is invalid.");
   const result = await read(`/papers/${id}/title?bibliography=1`, signal, fetcher);
-  if (!fields(result, ["version", "access", "id", "title", "authors"]) || result.version !== "research-paper-catalog-v1" || result.access !== "public-read-only" || result.id !== id || !title(result.title) || result.authors != null && !validPaperAuthors(result.authors)) return fail();
+  if (!fields(result, ["version", "access", "id", "title", "authors"]) || result.version !== "research-paper-catalog-v1" || result.access !== "public-read-only" || result.id !== id || !validPaperTitle(result.title) || result.authors != null && !validPaperAuthors(result.authors)) return fail();
   return { title: result.title, authors: result.authors == null ? null : result.authors as string[] };
 }
 

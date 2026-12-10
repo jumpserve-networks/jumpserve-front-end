@@ -8,7 +8,7 @@ import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/s
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
 import { SkillAssessmentHeader } from "@/app/components/research-workflow/skill-assessment-header";
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
-import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readSharedSkillAssessment, readUploadedAssessmentStatus, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readSharedSkillAssessment, readUploadedAssessmentRun, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import type { UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-server";
@@ -19,26 +19,26 @@ import { researchAssessmentPath, researchAssessmentStepPath, researchSearchSuffi
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Assessment" };
 
-async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfReady = true, status, chatInitiallyOpen }: {
+async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfReady = true, uploadedRun, chatInitiallyOpen }: {
   assessmentId: string;
   ownerId?: string;
   paper?: AssessmentBundle["paper"];
   shared: boolean;
   pdfReady?: boolean;
-  status: UploadedAssessmentStatus | null | undefined;
+  uploadedRun: { status: UploadedAssessmentStatus; followUp: boolean } | null | undefined;
   chatInitiallyOpen: boolean;
 }) {
   const path = researchAssessmentPath(assessmentId);
   if (!ownerId && !paper) await requireGoogleUser(researchAssessmentStepPath(assessmentId, "upload"));
-  const source = ownerId && !status && !paper ? await readLocalAssessmentSource(ownerId, assessmentId).catch(() => undefined) : null;
-  const unavailable = status === undefined || source === undefined;
+  const source = ownerId && !uploadedRun && !paper ? await readLocalAssessmentSource(ownerId, assessmentId).catch(() => undefined) : null;
+  const unavailable = uploadedRun === undefined || source === undefined;
   const paperHeader = paper && { title: paper.title, authors: paper.authors, domain: paper.domain, url: paper.url };
   const pdfHref = paper?.pdf_copy && pdfReady ? `${path}/paper` : undefined;
 
   return <main className={shared ? "mx-auto max-w-6xl space-y-7 px-4 py-6" : "mx-auto max-w-5xl space-y-7 px-4 py-8"} data-testid="assessment-detail">
     <meta name="robots" content="noindex, nofollow" />
-    {ownerId && (status || !paper) ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={ownerId}
-      source={source ?? null} status={status ?? null} unavailable={unavailable} hosted={uploadedAssessmentStartsEnabled()}
+    {ownerId && (uploadedRun || !paper) ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={ownerId}
+      source={source ?? null} status={uploadedRun?.status ?? null} followUp={uploadedRun?.followUp} unavailable={unavailable} hosted={uploadedAssessmentStartsEnabled()}
       paper={paperHeader} pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} /> : paperHeader ? <>
       <PaperAssessmentSteps path={path} assessment implementation execution results />
       <SkillAssessmentHeader paper={paperHeader} assessmentId={assessmentId} step="upload" pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} />
@@ -70,14 +70,14 @@ export default async function AssessmentStepPage({ params, searchParams }: {
     followUp ? null : readSharedSkillAssessment(assessmentId).catch(() => null),
     followUp ? null : getGoogleUser().catch(() => null),
   ]);
-  const [privateSkill, status] = await Promise.all([
+  const [privateSkill, uploadedRun] = await Promise.all([
     user && !sharedSkill?.paper.pdf_copy
       ? readCompletedSkillAssessment(user.id, assessmentId, Boolean(sharedSkill)).catch(() => null) : null,
-    current === "upload" && user ? readUploadedAssessmentStatus(user.id, assessmentId).catch(() => undefined) : null,
+    current === "upload" && user ? readUploadedAssessmentRun(user.id, assessmentId).catch(() => undefined) : null,
   ]);
   const bundle = privateSkill?.owner ? privateSkill.bundle : sharedSkill ?? privateSkill?.bundle;
   if (current === "upload") return AssessmentUploadStep({
-    assessmentId, ownerId: user?.id, paper: bundle?.paper, shared: Boolean(sharedSkill), pdfReady: privateSkill?.pdfReady, status, chatInitiallyOpen,
+    assessmentId, ownerId: user?.id, paper: bundle?.paper, shared: Boolean(sharedSkill), pdfReady: privateSkill?.pdfReady, uploadedRun, chatInitiallyOpen,
   });
   if (bundle) {
     const materials = current === "results" && user && privateSkill?.owner && uploadedAssessmentStartsEnabled()

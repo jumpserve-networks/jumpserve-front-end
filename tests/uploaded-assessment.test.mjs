@@ -58,7 +58,7 @@ const { GET: source, POST: start } = await import('../app/(modules)/research-ver
 const { GET: inProgress } = await import('../app/(modules)/research-verification/api/assessment-source/in-progress/route.ts');
 const { POST: worker } = await import('../app/(modules)/research-verification/api/assessment-results/route.ts');
 const { GET: savedAssessments } = await import('../app/(modules)/research-verification/api/private-assessments/route.ts');
-const { readCompletedSkillAssessment } = await import(actualStore);
+const { readCompletedSkillAssessment, readUploadedAssessmentRun, readUploadedAssessmentStatus } = await import(actualStore);
 hook.deregister();
 
 const request = (path, input, bearer, coordinatorKey) => new Request(origin + path, {
@@ -111,6 +111,34 @@ test('assessment status requires the uploader and returns only the current phase
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await response.json(), { status: 'running' });
+});
+
+test('the owner’s progress page can identify a saved follow-up from its run', async t => {
+  mockSupabaseEnvironment(t);
+  let resumedFrom = leaseId;
+  let legacy = false;
+  t.mock.method(globalThis, 'fetch', async request => {
+    const { pathname, searchParams } = new URL(request);
+    assert.equal(pathname, '/rest/v1/research_uploaded_assessment_runs');
+    assert.equal(searchParams.get('assessment_id'), `eq.${assessmentId}`);
+    if (searchParams.get('owner_id') !== `eq.${uploader}`) return Response.json([]);
+    if (legacy && searchParams.get('select') === 'status,resumed_from') {
+      return Response.json({ code: '42703', message: 'column resumed_from does not exist' }, { status: 400 });
+    }
+    if (legacy) {
+      assert.equal(searchParams.get('select'), 'status');
+      return Response.json([{ status: 'completed' }]);
+    }
+    assert.equal(searchParams.get('select'), 'status,resumed_from');
+    return Response.json([{ status: 'completed', resumed_from: resumedFrom }]);
+  });
+  assert.deepEqual(await readUploadedAssessmentRun(uploader, assessmentId), { status: 'completed', followUp: true });
+  assert.equal(await readUploadedAssessmentStatus(uploader, assessmentId), 'completed');
+  assert.equal(await readUploadedAssessmentRun(owner, assessmentId), null);
+  resumedFrom = null;
+  assert.deepEqual(await readUploadedAssessmentRun(uploader, assessmentId), { status: 'completed', followUp: false });
+  legacy = true;
+  assert.deepEqual(await readUploadedAssessmentRun(uploader, assessmentId), { status: 'completed', followUp: false });
 });
 
 test('saved assessments project initiator names only for visible assessments', async t => {
@@ -248,6 +276,61 @@ test('catalogue pages include only the viewer’s active runs and prefer a compl
   assert.ok(mine.papers.slice(1).every(row => row.run_status));
   assert.equal(encodeAssessmentCursor(mine.papers.at(-1)), mine.next_cursor);
   assert.doesNotMatch(JSON.stringify(all), /owner_id|assessment_id|requested_at|lease_id/);
+});
+
+test('saved follow-ups expose only the ID and title of an accessible parent', async t => {
+  mockSupabaseEnvironment(t);
+  const privateParentId = '00000000-0000-4000-8000-000000000001';
+  const secondChildId = '00000000-0000-4000-8000-000000000002';
+  const child = { id: assessmentId, owner_id: uploader, title: 'Follow-up', authors: null,
+    created_at: '2026-12-09T12:00:00Z', visibility: 'public' };
+  const links = [
+    { assessment_id: assessmentId, resumed_from: leaseId },
+    { assessment_id: secondChildId, resumed_from: privateParentId },
+  ];
+  const parent = { id: leaseId, title: 'Earlier public assessment' };
+  const privateParent = { id: privateParentId, title: 'Earlier private assessment' };
+  let ownerParentQueries = 0;
+  let publicParentQueries = 0;
+  t.mock.method(globalThis, 'fetch', async request => {
+    const { pathname, searchParams } = new URL(request);
+    const select = searchParams.get('select');
+    if (pathname === '/rest/v1/profiles') return Response.json([{ id: uploader, first_name: 'Test', last_name: 'Uploader' }]);
+    if (pathname === '/rest/v1/research_uploaded_assessment_runs') {
+      if (select !== 'assessment_id,resumed_from') return Response.json([]);
+      assert.equal(searchParams.get('resumed_from'), 'not.is.null');
+      assert.ok(searchParams.get('assessment_id').includes(assessmentId));
+      return Response.json(links);
+    }
+    assert.equal(pathname, '/rest/v1/research_skill_submissions');
+    if (select === 'id,title:bundle->paper->>title') {
+      assert.equal(searchParams.get('study_id'), 'is.null');
+      assert.equal(searchParams.get('completed_at'), 'not.is.null');
+      assert.equal(searchParams.get('id'), `in.(${leaseId},${privateParentId})`);
+      if (searchParams.get('visibility') === 'eq.public') {
+        publicParentQueries++;
+        return Response.json([parent]);
+      }
+      assert.equal(searchParams.get('or'), `(visibility.is.null,visibility.eq.public,owner_id.eq.${uploader})`);
+      ownerParentQueries++;
+      return Response.json([parent, privateParent]);
+    }
+    return Response.json([child, { ...child, id: secondChildId }]);
+  });
+  const catalogPath = origin + '/research-verification/api/private-assessments';
+  const legacyResponse = await savedAssessments(new Request(`${catalogPath}?scope=public`));
+  assert.equal(legacyResponse.status, 200);
+  assert.ok((await legacyResponse.json()).papers.every(paper => !('parent_assessment' in paper)));
+  const publicResponse = await savedAssessments(new Request(`${catalogPath}?scope=public&lineage=1`));
+  assert.equal(publicResponse.status, 200);
+  const publicList = await publicResponse.json();
+  assert.deepEqual(publicList.papers.map(paper => paper.parent_assessment), [parent, undefined]);
+  assert.ok(!JSON.stringify(publicList).includes(privateParentId));
+  const ownerResponse = await savedAssessments(new Request(`${catalogPath}?scope=all&lineage=1`, { headers: { Authorization: 'Bearer uploader-access' } }));
+  assert.equal(ownerResponse.status, 200);
+  assert.deepEqual((await ownerResponse.json()).papers.map(paper => paper.parent_assessment), [parent, privateParent]);
+  assert.equal(publicParentQueries, 1);
+  assert.equal(ownerParentQueries, 1);
 });
 
 test('progress exposes only the uploader’s recorded milestones and timestamps', async t => {

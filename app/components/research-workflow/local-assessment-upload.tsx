@@ -126,11 +126,12 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
   );
 }
 
-export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, unavailable, hosted, paper, pdfHref, chatInitiallyOpen }: {
+export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref, chatInitiallyOpen }: {
   assessmentId: string;
   ownerId: string;
   source: LocalAssessmentSource | null;
   status: UploadedAssessmentStatus | null;
+  followUp?: boolean;
   unavailable: boolean;
   hosted: boolean;
   paper?: SkillAssessmentHeaderPaper;
@@ -174,8 +175,8 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   }, [completed, paper, router]);
 
   useEffect(() => {
-    if (status) track({ assessmentId, ownerId, status });
-  }, [assessmentId, ownerId, status, track]);
+    if (status) track({ assessmentId, ownerId, status, followUp });
+  }, [assessmentId, ownerId, status, followUp, track]);
 
   useEffect(() => {
     if (!monitor) return;

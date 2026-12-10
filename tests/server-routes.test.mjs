@@ -31,7 +31,7 @@ const replacements = {
     export async function assessmentMaterialsContext(){return globalThis.__routeState.materialsContext??null;}
     export function uploadedAssessmentStartsEnabled(){return Boolean(globalThis.__routeState.hostedStarts);}
     export async function assessmentMaterialsAvailable(){return Boolean(globalThis.__routeState.materialsAvailable);}
-    export async function readUploadedAssessmentStatus(){return globalThis.__routeState.uploadStatus??null;}
+    export async function readUploadedAssessmentRun(){return globalThis.__routeState.uploadRun??null;}
     export async function listSkillInstructionRevisions(){const state=globalThis.__routeState;state.skillHistoryReads=(state.skillHistoryReads??0)+1;if(state.skillHistoryError)throw state.skillHistoryError;return state.skillHistory??[];}
     export async function getSkillInstructions(role,versionId){const state=globalThis.__routeState;state.skillRead={role,versionId};if(state.skillHistoryError)throw state.skillHistoryError;return state.skillRevision??null;}
   `,
@@ -552,15 +552,16 @@ test('Step 1 scopes private source and live progress to the signed-in uploader',
  assert.equal(capture('UploadedAssessmentProgress').hosted,false);
  assert.deepEqual(state.sourceReads,[{owner:state.user.id,assessmentId:ID}]);
  state.sourceReads=[];
- state.uploadStatus='running';
+ state.uploadRun={status:'running',followUp:false};
  await renderPage('reviewStep',stepProps(1));
  assert.equal(capture('UploadedAssessmentProgress').status,'running');
  assert.deepEqual(state.sourceReads,[]);
- state.uploadStatus='completed';
+ state.uploadRun={status:'completed',followUp:true};
  state.previewOwner=state.user.id;
  state.preview={bundle:{paper:{title:'Saved paper',authors:['Test Author'],domain:'Networking',pdf_copy:true}},pdfReady:true};
  await renderPage('reviewStep',stepProps(1));
  assert.equal(capture('UploadedAssessmentProgress').status,'completed');
+ assert.equal(capture('UploadedAssessmentProgress').followUp,true);
  assert.equal(capture('UploadedAssessmentProgress').paper.title,'Saved paper');
  assert.equal(capture('UploadedAssessmentProgress').pdfHref,assessmentPath+'/paper');
 });
