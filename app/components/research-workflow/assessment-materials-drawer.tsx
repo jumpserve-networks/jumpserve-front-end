@@ -19,7 +19,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
   const router = useRouter();
   const attempt = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [visibility, setVisibility] = useState<AssessmentVisibility>("private");
+  const [visibility, setVisibility] = useState<AssessmentVisibility>("public");
   const [error, setError] = useState("");
 
   async function resume(event: FormEvent<HTMLFormElement>) {
