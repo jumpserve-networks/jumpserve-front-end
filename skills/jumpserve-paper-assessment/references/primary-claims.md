@@ -12,8 +12,10 @@ manifest, preserving their exact IDs, pages, text, and criteria.
 
 Write `primary-claims.json` in the assessment output directory as a JSON array.
 Write a temporary file in that directory and rename it into place when complete.
-The coordinator records this snapshot while the worker continues. Preserve it
-through handoff. Each object has these five fields.
+Before experiments, wait for the worker to publish
+`/claim-checkpoint/primary-claims.json`. This read-only snapshot is the authoritative
+inventory for the protocol and final report. The coordinator records it while the
+worker continues. Use these five fields in each inventory record.
 
 | Field | Value |
 | --- | --- |
@@ -28,10 +30,11 @@ Design the strongest feasible fresh test for each claim and freeze the
 original testbed and artifact requirements. If the original setup is blocked,
 assess whether an independent implementation, equivalent workload, isolated
 testbed, or separately selected observation window can test the same claim
-within its conditions. A narrower adaptation can add scoped evidence. Retain the
-original claim and its separate outcome. Share an acquisition only when it
-meets the requirements of every linked claim. Continue independent work when a
-different claim is blocked.
+within its conditions. A narrower adaptation can add scoped evidence. Describe
+the narrower conditions in the attempt detail and the remaining limitations in the
+finding and blocker. Keep the original scope and decision rule in the checkpoint.
+Share an acquisition only when it meets the requirements of every linked claim.
+Continue independent work when a different claim is blocked.
 
 ## Record coverage at handoff
 
@@ -60,10 +63,12 @@ An attempt has `mode`, `status`, `detail`, and `run_ids`.
   for replays, infeasible alternatives, and attempts without eligible saved
   observations. Keep raw inputs, receipts and calculations with private evidence.
 
-Every primary claim must appear in the final assessment bundle with the same
-page, claim text, and criterion. A reproduced or discrepant outcome requires
-eligible fresh evidence. An unresolved claim needs a blocker and a documented
-independent or scoped alternative that was attempted or assessed for feasibility.
-Leave outcomes unresolved when acquisition, access, or valid comparison
-requirements remain unmet. Run the bundle checker with `--require-protocol`
-and retain the protocol and receipts at handoff.
+In the hosted `jumpserve-assessment.json` report, write each primary claim as
+`{ "id": "...", "outcome": "...", "finding": "..." }` using its checkpointed ID.
+The worker assembles the final result with the checkpointed page, claim text,
+and decision rule. A reproduced or discrepant outcome requires eligible fresh
+evidence. An unresolved claim needs a blocker and a documented independent or
+scoped alternative that was attempted or assessed for feasibility. Leave outcomes
+unresolved when acquisition, access, or valid comparison requirements remain
+unmet. Run the bundle checker with `--require-protocol` and retain the protocol
+and receipts at handoff.

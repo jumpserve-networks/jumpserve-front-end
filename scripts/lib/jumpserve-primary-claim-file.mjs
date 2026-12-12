@@ -3,9 +3,8 @@ import { open } from 'node:fs/promises';
 
 export const primaryInventoryFile = 'primary-claims.json';
 export const primaryCoverageFile = 'primary-claim-coverage.json';
-const maxBytes = 256_000;
 
-export async function readPrimaryClaimFile(filename) {
+export async function readPrimaryClaimFile(filename, maxBytes = 256_000) {
   const file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();

@@ -1,0 +1,128 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
+import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
+import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
+
+const reportFile = 'jumpserve-assessment.json';
+const readReport = path => readPrimaryClaimFile(join(path, reportFile), 650_000);
+const runFile = promisify(execFile);
+
+async function withFrozenInventory(output, checkpointDirectory, onActivity, generate) {
+  const stop = new AbortController();
+  const freeze = async () => {
+    const path = join(output, primaryInventoryFile);
+    while (!stop.signal.aborted) {
+      const inventory = await readPrimaryClaimFile(path).then(parsePrimaryClaimInventory).catch(() => null);
+      if (inventory) {
+        const staged = join(checkpointDirectory, '.inventory');
+        const frozen = join(checkpointDirectory, primaryInventoryFile);
+        await writeFile(staged, JSON.stringify(inventory), { flag: 'wx', mode: 0o400 });
+        await rename(staged, frozen);
+        onActivity({ kind: 'primary_claim_inventory', inventory });
+        return inventory;
+      }
+      await delay(250, undefined, { signal: stop.signal }).catch(() => {});
+    }
+    throw new Error('The worker did not freeze a valid primary claim inventory during generation.');
+  };
+  const checkpoint = freeze().then(inventory => ({ inventory }), error => ({ error }));
+  try {
+    await generate();
+  } finally {
+    stop.abort();
+    await checkpoint;
+  }
+  const { inventory, error } = await checkpoint;
+  if (error) throw error;
+  return inventory;
+}
+
+export function prepareHostedAssessmentHandoff({ inventory, report, coverage, paperSha256, paperBytes, guidance }) {
+  const { bundle } = prepareAssessmentBundle(assembleHostedPrimaryClaimReport(inventory, report));
+  if (bundle.paper.sha256 !== paperSha256 || bundle.paper.byte_count !== paperBytes) {
+    throw new Error('The report does not identify the assessed PDF.');
+  }
+  const reported = bundle.skill_instructions;
+  if (reported?.source !== guidance.source || reported?.version_id !== guidance.version_id || reported?.sha256 !== guidance.sha256) {
+    throw new Error('The report does not identify the pinned Generator guidance.');
+  }
+  preparePrimaryClaimCoverage(inventory, coverage, bundle);
+  return bundle;
+}
+
+class ReportValidationError extends Error {}
+
+async function finalize({ original, candidate, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline }) {
+  const { output, paperSha256, guidance } = input;
+  let coverage;
+  try {
+    coverage = await readPrimaryClaimFile(join(candidate.directory, primaryCoverageFile));
+  } catch {
+    throw new ReportValidationError('Provide a valid primary-claim-coverage.json file.');
+  }
+  let bundle;
+  try {
+    bundle = prepareHostedAssessmentHandoff({ inventory, report: candidate.report, coverage, paperSha256, paperBytes, guidance });
+    if (candidate.directory !== output && canonicalJson(bundle.runs) !== canonicalJson(original.runs)) {
+      throw new Error('Report repair must preserve all original runs and measurements.');
+    }
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw new ReportValidationError(error.message, { cause: error });
+  }
+  const staged = join(checkpointDirectory, 'checked-report.json');
+  const bundlePath = join(output, reportFile);
+  await writeFile(staged, JSON.stringify(bundle), { flag: 'wx', mode: 0o600 });
+  try {
+    const remaining = deadline - Date.now();
+    if (remaining < 1) throw new Error('The assessment deadline elapsed during validation.');
+    await runFile('python3', ['-B', evidenceChecker, '--require-protocol', '--draft', staged, bundlePath],
+      { timeout: Math.min(60_000, remaining) }).catch(() => {
+      throw new ReportValidationError('The frozen protocol or evidence check failed. Check the report against the retained run receipts.');
+    });
+    if (candidate.directory !== output) {
+      // Publish just the checked coverage. All retained protocol and evidence files stay in place.
+      await rename(join(candidate.directory, primaryCoverageFile), join(output, primaryCoverageFile));
+    }
+    await rename(staged, bundlePath);
+    await rename(join(checkpointDirectory, primaryInventoryFile), join(output, primaryInventoryFile));
+  } finally {
+    await rm(staged, { force: true });
+  }
+}
+
+export async function runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs, onActivity }) {
+  const deadline = Date.now() + timeoutMs;
+  const reserve = Math.min(5 * 60_000, Math.floor(timeoutMs / 5));
+  const workspace = dirname(input.output);
+  const checkpointDirectory = await mkdtemp(join(workspace, '.claim-checkpoint-'));
+  let repairDirectory;
+  try {
+    const inventory = await withFrozenInventory(input.output, checkpointDirectory, onActivity,
+      () => workers.generate({ ...input, checkpointDirectory, deadline: deadline - reserve }));
+    const original = await readReport(input.output).catch(() => {
+      throw new Error('The Generator did not return a readable report with retained experiment runs.');
+    });
+    const { size: paperBytes } = await stat(input.paper);
+    const options = { original, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline };
+    try {
+      await finalize({ ...options, candidate: { directory: input.output, report: original } });
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (!(error instanceof ReportValidationError) || !Array.isArray(original?.runs) || remaining < 15_000) throw error;
+      const validationReserve = Math.min(60_000, Math.max(5_000, Math.floor(remaining / 4)));
+      console.warn(`Repairing the hosted assessment report. ${error.message}`);
+      repairDirectory = await mkdtemp(join(workspace, '.report-repair-'));
+      await workers.repairGeneratorReport({ paper: input.paper, output: repairDirectory, retainedOutput: input.output,
+        checkpointDirectory, deadline: deadline - validationReserve, problem: error.message });
+      await finalize({ ...options, candidate: { directory: repairDirectory, report: await readReport(repairDirectory) } });
+    }
+  } finally {
+    if (repairDirectory) await rm(repairDirectory, { recursive: true, force: true });
+    await rm(checkpointDirectory, { recursive: true, force: true });
+  }
+}

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,26 @@ import { containerCodexSession } from './jumpserve-synthetic-containers.mjs';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const launcher = join(scripts, 'jumpserve-synthetic-ec2.py');
+const require = createRequire(import.meta.url);
+
+async function stageHostedAssessmentValidators(payload) {
+  const workerScripts = join(payload, 'scripts', 'lib');
+  await mkdir(workerScripts, { recursive: true, mode: 0o700 });
+  for (const name of ['register-typescript.mjs', 'jumpserve-primary-claim-file.mjs', 'jumpserve-hosted-assessment-handoff.mjs']) {
+    await copyFile(join(scripts, 'lib', name), join(workerScripts, name));
+  }
+  for (const name of ['assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
+    'paper-detail-dependencies.ts', 'paper-field-limits.ts', 'research-paper-breakdown.ts']) {
+    await copyFile(join(scripts, '..', 'lib', name), join(payload, 'lib', name));
+  }
+  // Use the same installed AJV and its runtime dependencies on the worker as on the coordinator.
+  const manifestPath = require.resolve('ajv/package.json');
+  const ajvRequire = createRequire(manifestPath);
+  for (const name of ['ajv', ...Object.keys(require(manifestPath).dependencies)]) {
+    const directory = dirname(ajvRequire.resolve(`${name}/package.json`));
+    await cp(directory, join(payload, 'node_modules', name), { recursive: true });
+  }
+}
 
 class WorkerReadinessError extends PaperAssessmentError {}
 
@@ -131,6 +152,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         'jumpserve-primary-claim-file.mjs']) {
         await copyFile(join(scripts, 'lib', file), join(payload, 'lib', file));
       }
+      if (input.primaryClaimTracking) await stageHostedAssessmentValidators(payload);
       await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
         ...(offlineExperiments ? { offlineExperiments: true } : {}),
         ...(input.primaryClaimTracking ? { primaryClaimTracking: true } : {}),

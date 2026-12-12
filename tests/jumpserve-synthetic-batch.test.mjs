@@ -696,6 +696,11 @@ test('EC2 workers stage separate leases with only the inputs each role needs', a
     await mkdir(join(snapshot, skill), { recursive: true });
     await writeFile(join(snapshot, skill, 'SKILL.md'), '# Fixture skill\n');
   }
+  const references = join(snapshot, BATCH_SKILLS.generator, 'references');
+  await mkdir(references);
+  for (const name of ['assessment.schema.json', 'shareable-text.json']) {
+    await copyFile(new URL(`../skills/${BATCH_SKILLS.generator}/references/${name}`, import.meta.url), join(references, name));
+  }
   await writeFile(join(bin, 'python3'), `#!${process.execPath}
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
@@ -731,6 +736,13 @@ if (auth === 'worker-chatgpt') {
   assert.equal(arg('--worker-security-group'), 'sg-00000000000000001');
 }
 assert.ok(existsSync(join(payload, 'case/paper.pdf')));
+if (job.primaryClaimTracking) {
+  const { status, stderr } = require('node:child_process').spawnSync(process.execPath, [
+    '--import', './scripts/lib/register-typescript.mjs', '--input-type=module', '-e',
+    "import './scripts/lib/jumpserve-hosted-assessment-handoff.mjs';",
+  ], { cwd: payload, encoding: 'utf8' });
+  assert.equal(status, 0, stderr);
+}
 const hasAuthorArtifacts = role === 'generator' && require('node:path').basename(require('node:path').dirname(stage)) === 'artifact-case';
 assert.equal(job.authorArtifacts, hasAuthorArtifacts ? true : undefined);
 assert.equal(existsSync(join(payload, 'lib/jumpserve-author-artifacts.mjs')), hasAuthorArtifacts);
@@ -841,7 +853,7 @@ if (fixture.startsWith('failed-') || readinessFailed) {
     workerSecurityGroup: 'sg-00000000000000001' }, snapshot, workflowFiles: {},
     timeoutMs: 2880 * 60_000, offlineExperiments: true });
   await uploaded.generate({ assessmentId, paper, output: uploadedOutput, paperSha256: lab.cases[0].paperSha256,
-    guidance: lab.guidance.generator, authorArtifacts });
+    guidance: lab.guidance.generator, authorArtifacts, primaryClaimTracking: true });
   assert.deepEqual(await workers.reviewOnInstance({ assessmentId, caseDirectory: artifactCase, paper, key,
     artifactDirectory: uploadedOutput, output: uploadedVerifier, guidance: lab.guidance.verifier,
     rubric: lab.cases[0].rubric, expected }), expected);
@@ -884,11 +896,14 @@ test('Docker workers separate model authentication from case mounts and fail clo
   await writeFile(join(bin, 'docker'), String.raw`#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
-const prompt = args[0] === 'run' && args.includes('exec') ? readFileSync(0, 'utf8') : undefined;
+const prompt = (args[0] === 'run' && args.includes('exec')) || args[0] === 'start' ? readFileSync(0, 'utf8') : undefined;
 appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ args, prompt, key: process.env.CODEX_API_KEY === ${JSON.stringify(fixtureKey)} }) + '\n');
 if (args.at(-1) === '--version') console.log(readFileSync(${JSON.stringify(versionPath)}, 'utf8'));
 if (args.includes('CODEX_API_KEY')) console.log('{"scorecard":true}');
 if (args[0] === 'port') console.log('127.0.0.1:30123');
+if (args[0] === 'inspect') {
+  console.log(JSON.stringify({ [args.at(-1).replace(/-executor$/, '-internal')]: { IPAddress: '172.18.0.2' } }));
+}
 if (args.includes('--json')) {
   console.log(JSON.stringify({ type: 'turn.started' }));
   const item = { type: 'command_execution', command: "/bin/bash -lc 'python3 private-script.py'", aggregated_output: 'fixture-private-output' };
@@ -996,6 +1011,24 @@ if (args.includes('--json')) {
   const observedRuns = (await calls()).filter(({ args }) => args[0] === 'run').slice(-2);
   assert.ok(observedRuns[0].args.every(arg => !arg.includes('/last-message')));
   assert.ok(observedRuns[1].args.includes('--output-last-message'));
+
+  const checkpointDirectory = join(dirname(volumeOutput), 'checkpoint');
+  const reportOutput = join(dirname(volumeOutput), 'repair');
+  await mkdir(checkpointDirectory);
+  await mkdir(reportOutput);
+  const hosted = createContainerWorkers({ image: `sha256:${'a'.repeat(64)}`, snapshot: join(bin, 'skills'),
+    workflowFiles: { generator: 'workflow.md' }, timeoutMs: 30_000, chatgptAuthDirectory,
+    offlineExperiments: true, onActivity: () => {} });
+  const beforeRepair = (await calls()).length;
+  await hosted.repairGeneratorReport({ paper, output: reportOutput, retainedOutput: volumeOutput, checkpointDirectory,
+    deadline: Date.now() + 30_000, problem: 'Claim c1 changed its checkpointed criterion.' });
+  const repairCalls = (await calls()).slice(beforeRepair);
+  const repairExecutor = repairCalls.find(({ args }) => args.includes('exec-server'));
+  assert.ok(repairExecutor.args.includes(`type=bind,source=${volumeOutput},destination=/retained-assessment,readonly`));
+  assert.ok(repairExecutor.args.includes(`type=bind,source=${checkpointDirectory},destination=/claim-checkpoint,readonly`));
+  assert.ok(repairExecutor.args.includes(`type=bind,source=${reportOutput},destination=/work`));
+  assert.ok(repairExecutor.args.every(arg => !arg.includes(chatgptAuthDirectory)));
+  assert.match(repairCalls.find(({ args }) => args[0] === 'start').prompt, /Claim c1 changed its checkpointed criterion/);
 });
 
 test('case-relative Verifier citations pass validation and save privately from a separate review directory', async t => {

@@ -3,35 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { createContainerWorkers, inspectBatchImage } from './lib/jumpserve-synthetic-containers.mjs';
 import { batchCasePaths, requireReviewPreflight } from './lib/jumpserve-synthetic-worker-inputs.mjs';
-import { primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
-
 const authVolume = '/mnt/jumpserve-codex';
-
-async function withPrimaryClaimInventory(output, onActivity, run) {
-  const controller = new AbortController();
-  const forward = async () => {
-    const inventory = await readPrimaryClaimFile(join(output, primaryInventoryFile)).catch(() => null);
-    if (!Array.isArray(inventory) || !inventory.length) return false;
-    onActivity({ kind: 'primary_claim_inventory', inventory });
-    return true;
-  };
-  const watch = (async () => {
-    while (!controller.signal.aborted) {
-      if (await forward()) return true;
-      await delay(1_000, undefined, { signal: controller.signal }).catch(() => {});
-    }
-    return false;
-  })();
-  try {
-    return await run();
-  } finally {
-    controller.abort();
-    if (!await watch) await forward();
-  }
-}
 
 async function main() {
   const [mode, workdir] = process.argv.slice(2);
@@ -92,8 +66,14 @@ async function main() {
     heartbeat();
     const timer = setInterval(heartbeat, 30_000).unref();
     try {
-      if (job.primaryClaimTracking) await withPrimaryClaimInventory(input.output, onActivity, () => workers.generate(input));
-      else await workers.generate(input);
+      if (job.primaryClaimTracking) {
+        await import('./scripts/lib/register-typescript.mjs');
+        const { runHostedAssessmentHandoff } = await import('./scripts/lib/jumpserve-hosted-assessment-handoff.mjs');
+        const evidenceChecker = join(process.cwd(), 'skills', 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py');
+        await runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs: job.timeoutMs, onActivity });
+      } else {
+        await workers.generate(input);
+      }
     } finally {
       clearInterval(timer);
     }

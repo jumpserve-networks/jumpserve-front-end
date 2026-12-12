@@ -59,6 +59,27 @@ export function parsePrimaryClaimInventory(value: unknown): PrimaryClaim[] {
   return claims;
 }
 
+export function assembleHostedPrimaryClaimReport(inventory: PrimaryClaim[], input: unknown) {
+  if (!input || typeof input !== "object" || !("claims" in input) || !Array.isArray(input.claims)) return input;
+  const checkpoint = new Map(inventory.map(claim => [claim.id, claim]));
+  const claims = input.claims.map(value => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const claim = value as Record<string, unknown>;
+    const frozen = typeof claim.id === "string" ? checkpoint.get(claim.id) : undefined;
+    if (!frozen) return claim;
+    for (const field of ["page", "claim", "criterion"] as const) {
+      if (Object.hasOwn(claim, field) && claim[field] !== frozen[field]) {
+        throw new PrimaryClaimError(`Claim ${frozen.id} changed its checkpointed ${field}.`);
+      }
+    }
+    if (Object.hasOwn(claim, "scope")) {
+      throw new PrimaryClaimError(`Claim ${frozen.id} must keep scope in the checkpoint and describe test conditions in coverage.`);
+    }
+    return { ...claim, page: frozen.page, claim: frozen.claim, criterion: frozen.criterion };
+  });
+  return { ...input, claims };
+}
+
 function choice<T extends string>(value: unknown, options: readonly T[]): T {
   const match = options.find(option => option === value);
   if (!match) throw new PrimaryClaimError("The primary claim record has an invalid attempt classification.");
@@ -91,7 +112,7 @@ export function preparePrimaryClaimCoverage(inventory: PrimaryClaim[], input: un
     const finding = findings.get(claim.id);
     if (!record || !finding || finding.page !== claim.page || finding.claim !== claim.claim ||
         finding.criterion !== claim.criterion) {
-      throw new PrimaryClaimError("The final assessment must preserve the inventoried primary claim and decision rule.");
+      throw new PrimaryClaimError(`The final assessment must preserve the inventoried primary claim and decision rule for ${claim.id}.`);
     }
     const conclusive = finding.outcome === "reproduced" || finding.outcome === "discrepant";
     for (const attempt of record.attempts) {
@@ -100,12 +121,12 @@ export function preparePrimaryClaimCoverage(inventory: PrimaryClaim[], input: un
       if ((!canLink && attempt.run_ids.length) ||
           (attempt.status === "eligible" && (!fresh || !attempt.run_ids.length)) ||
           attempt.run_ids.some(runId => !runs.get(runId)?.measurements.some(m => m.claim_id === claim.id))) {
-        throw new PrimaryClaimError("A primary claim attempt references ineligible or unrelated measurement runs.");
+        throw new PrimaryClaimError(`Claim ${claim.id} coverage references ineligible or unrelated measurement runs.`);
       }
     }
     if (conclusive ? record.blocker !== null || !record.attempts.some(attempt => attempt.status === "eligible")
       : !record.blocker || !record.attempts.some(attempt => attempt.mode === "independent" || attempt.mode === "scoped")) {
-      throw new PrimaryClaimError("A primary claim needs either eligible fresh evidence or a blocker with an alternative considered.");
+      throw new PrimaryClaimError(`Claim ${claim.id} coverage needs either eligible fresh evidence or a blocker with an alternative considered.`);
     }
     return { ...record, outcome: finding.outcome };
   });
