@@ -273,7 +273,11 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const limit = screen.getByRole('slider', { name: 'Maximum experiment time' });
  assert.equal(limit.value, '60');
  assert.equal(limit.getAttribute('aria-valuetext'), '1 hour');
+ assert.equal(limit.min, '30');
  assert.equal(limit.max, '2880');
+ assert.equal(limit.step, '30');
+ fireEvent.change(limit, { target: { value: '90' } });
+ assert.equal(limit.getAttribute('aria-valuetext'), '1 hour 30 minutes');
  fireEvent.change(limit, { target: { value: '2880' } });
  assert.equal(limit.getAttribute('aria-valuetext'), '48 hours');
  const form = screen.getByRole('button',{name:'Upload and start assessment'}).closest('form');
