@@ -45,7 +45,7 @@ function AssessmentOutline({ wizard, stage, evidence }: {
 }
 
 function PaperBreakdown({ claims, wizard }: Pick<AssessmentBundle, "claims" | "wizard">) {
-  return <section className="space-y-6" aria-labelledby="skill-breakdown">
+  return <section className="max-w-5xl space-y-6" aria-labelledby="skill-breakdown">
     <h2 id="skill-breakdown" className="text-lg font-semibold">Paper Breakdown</h2>
     {wizard ? <AssessmentOutline wizard={wizard} stage="breakdown" /> : null}
     <details open className="space-y-3">
@@ -64,7 +64,7 @@ function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "meth
 }) {
   const setup = stage === "execution";
   const savedMethods = setup ? methods.filter(method => method.commands) : methods;
-  return <section className="space-y-5" aria-labelledby="skill-plan">
+  return <section className="max-w-5xl space-y-5" aria-labelledby="skill-plan">
     <h2 id="skill-plan" className="text-lg font-semibold">{setup ? EXPERIMENT_SETUP_TITLE : "Experiment Steps"}</h2>
     {wizard ? <AssessmentOutline wizard={wizard} stage={stage} /> : null}
     {savedMethods.length ? <details open className="space-y-3">
@@ -90,7 +90,7 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard, materia
   const { byExperiment, unassigned } = groupExperimentRuns(experiments, runs);
   const experimentClaims = new Set(wizard?.experiments.flatMap(experiment => experiment.claim_ids));
   const otherClaims = claims.filter(claim => !experimentClaims.has(claim.id));
-  return <section className="space-y-6" aria-labelledby="skill-results">
+  return <section className="max-w-5xl space-y-6" aria-labelledby="skill-results">
     <h2 id="skill-results" className="text-lg font-semibold">Experiment Results</h2>
     {resumedFrom ? <Link className="inline-block text-sm text-primary underline underline-offset-4"
       href={researchAssessmentStepPath(resumedFrom, "results")}>View original assessment results</Link> : null}

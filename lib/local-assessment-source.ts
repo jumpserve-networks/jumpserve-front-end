@@ -25,6 +25,24 @@ export type UploadedAssessmentRunProgress = {
   finished_at: string | null;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
 };
+const uploadedAssessmentMilestoneLabels: Record<UploadedAssessmentStage, string> = {
+  provisioning: "Starting virtual machine",
+  preparing_worker: "Preparing worker environment",
+  generating: "Running the Generator",
+  collecting: "Collecting worker output",
+  validating: "Validating the assessment",
+  saving: "Saving the assessment",
+};
+
+export function uploadedAssessmentWorkerSteps({ started_at, milestones }: UploadedAssessmentRunProgress) {
+  const steps = started_at ? [{ label: "Preparing paper and guidance", at: started_at }] : [];
+  for (const stage of uploadedAssessmentStages) {
+    const at = milestones[stage];
+    if (at) steps.push({ label: uploadedAssessmentMilestoneLabels[stage], at });
+  }
+  return steps;
+}
+
 export type InProgressAssessment = {
   assessment_id: string;
   status: "queued" | "running";
@@ -49,6 +67,21 @@ export function isPaperSha256(value: unknown): value is string {
 
 export function localAssessmentSourcePage(assessmentId: string) {
   return researchAssessmentStepPath(assessmentId, "upload");
+}
+
+export async function fetchUploadedAssessmentProgress(assessmentId: string, token: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ action: "progress", assessment_id: assessmentId });
+  const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  const progress: UploadedAssessmentRunProgress = await response.json();
+  if (!response.ok || !isUploadedAssessmentStatus(progress?.status) || typeof progress.requested_at !== "string" ||
+      !progress.milestones || typeof progress.milestones !== "object" || Array.isArray(progress.milestones)) {
+    throw new Error("Assessment progress is unavailable.");
+  }
+  return progress;
 }
 
 export async function readUploadedPaperTitle(assessmentId: string, token: string | null, signal: AbortSignal, fetcher: typeof fetch = fetch) {

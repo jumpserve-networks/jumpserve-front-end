@@ -107,7 +107,7 @@ function PaperPlanningView({ assessmentId, ownerId, breakdown, header, wizard, t
   return <PaperQualityHistoryProvider step={step === "breakdown" ? null : step === "implementation" ? 3 : 4} quality={view?.quality} entries={step === "execution" ? view?.plan?.experiments.map((experiment, index) => ({ id: `experiment-${index + 1}`, label: `Experiment ${index + 1}: ${experiment.title}`, quality: scriptHistory[index + 1] })) ?? [] : undefined}>
     <PaperAssessmentSteps current={step} assessment implementation={hasConfirmation} execution={view?.stage === "ready"} busy={busy || editingDetail} onStep={wizard.navigate} />
     {header}
-    <section ref={stepPanel} tabIndex={-1} aria-label={`${PAPER_ASSESSMENT_STEPS.find(s => s.id === step)!.title} step`} className="scroll-mt-24 space-y-6 outline-none">
+    <section ref={stepPanel} tabIndex={-1} aria-label={`${PAPER_ASSESSMENT_STEPS.find(s => s.id === step)!.title} step`} className="max-w-5xl scroll-mt-24 space-y-6 outline-none">
       {step === "breakdown" ? <>
         <h2 className="text-lg font-semibold">Paper Breakdown</h2>
         {breakdownPanel}{feedback}

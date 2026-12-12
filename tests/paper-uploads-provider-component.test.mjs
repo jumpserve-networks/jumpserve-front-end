@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {afterEach,beforeEach,test} from 'node:test';
 import {registerHooks} from 'node:module';
 import React from 'react';
-import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 globalThis.__uploadReact=React;
 class Manager{
  constructor(ownerId,request,upload){this.ownerId=ownerId;this.request=request;this.upload=upload;this.state={uploads:[],activity:[],notices:[],error:'',persistenceError:''};this.listeners=new Set();this.storageKey='synthetic-owner-key';this.calls=[];globalThis.__uploadManager=this;}
@@ -39,7 +39,7 @@ let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
 
-test('the missing inputs drawer starts a public follow-up and labels its completion toast', async t => {
+test('the follow-up toast shows the paper title and each worker milestone while the assessment page is closed', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const assessmentId = '49fba703-453c-4fa1-9185-28f0cc8cba7a';
  const OriginalFormData = globalThis.FormData;
@@ -48,7 +48,9 @@ test('the missing inputs drawer starts a public follow-up and labels its complet
  const destinations = [];
  globalThis.__uploadRouter = { push: path => destinations.push(path) };
  let followUpId;
- let currentStatus = 'running';
+ let currentStatus = 'queued';
+ const started = '2026-12-12T12:00:00Z';
+ const milestones = {};
  let poll;
  const schedule = window.setTimeout.bind(window);
  t.mock.method(window, 'setTimeout', (fn, delay, ...args) => {
@@ -59,8 +61,12 @@ test('the missing inputs drawer starts a public follow-up and labels its complet
  const fetcher = t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method !== 'POST') {
-     assert.equal(path, `/research-verification/api/assessment-source?action=status&assessment_id=${followUpId}`);
-     return Response.json({ status: currentStatus });
+     if (path === `/research-verification/api/assessment-source?action=title&assessment_id=${followUpId}`) {
+       return Response.json({ title: 'Queue discipline in shared networks' });
+     }
+     assert.equal(path, `/research-verification/api/assessment-source?action=progress&assessment_id=${followUpId}`);
+     return Response.json({ status: currentStatus, requested_at: started,
+       started_at: currentStatus === 'queued' ? null : started, finished_at: null, milestones });
    }
    assert.equal(path, '/research-verification/api/assessment-materials');
    const body = JSON.parse(options.body);
@@ -84,12 +90,28 @@ test('the missing inputs drawer starts a public follow-up and labels its complet
  await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: 'The control has higher loss.' })));
  fireEvent.change(screen.getByLabelText('Setup clarification'), { target: { value: 'Use the latency distribution from the supplemental trace.' } });
  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Resume affected experiments' })));
- assert.equal(fetcher.mock.callCount(), 1);
+ assert.equal(fetcher.mock.callCount(), 3);
  assert.deepEqual(destinations, [`/research-verification/assessment/${followUpId}/step/1`]);
  view.rerender(page(null));
  assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment queued' }));
+ currentStatus = 'running';
  await act(async () => poll());
  assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment running' }));
+ const toast = within(screen.getByRole('complementary', { name: 'Paper notifications' }));
+ assert.ok(toast.getByText('Queue discipline in shared networks'));
+ assert.ok(toast.getByText('Preparing paper and guidance'));
+ for (const [stage, label] of [
+   ['provisioning', 'Starting virtual machine'],
+   ['preparing_worker', 'Preparing worker environment'],
+   ['generating', 'Running the Generator'],
+   ['collecting', 'Collecting worker output'],
+   ['validating', 'Validating the assessment'],
+   ['saving', 'Saving the assessment'],
+ ]) {
+   milestones[stage] = started;
+   await act(async () => poll());
+   assert.ok(toast.getByText(label));
+ }
  currentStatus = 'completed';
  await act(async () => poll());
  assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment complete' }));
@@ -106,6 +128,9 @@ for (const visibility of ['public', 'private']) test(`new assessments with optio
  const requests = [];
  globalThis.__uploadRouter = { replace: path => destinations.push(path) };
  t.mock.method(globalThis, 'fetch', async (path, options) => {
+   if (options.method !== 'POST') return Response.json({
+     status: 'queued', requested_at: '2026-12-12T12:00:00Z', started_at: null, finished_at: null, milestones: {},
+   });
    requests.push({ path, ...JSON.parse(options.body) });
    const status = requests.at(-1).action === 'reserve' ? 'stored' : requests.at(-1).action === 'verify' ? 'ready' : 'queued';
    return Response.json({ status });
@@ -178,6 +203,8 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const startResponse = new Promise(resolve => { acceptStart = resolve; });
  let currentStatus;
  let detailError = false;
+ let progressReads = 0;
+ let titleReads = 0;
  const started = new Date(Date.now() - 30_000).toISOString();
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
@@ -193,12 +220,15 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    }
    const url = new URL(path, window.location.origin);
    const action = url.searchParams.get('action');
-   assert.ok(action === 'status' || action === 'progress' || action === 'title');
+   assert.ok(action === 'progress' || action === 'title');
    assert.equal(url.searchParams.get('assessment_id'), assessmentId);
    assert.equal(options.cache, 'no-store');
-   if (action === 'title') return Response.json({title:'PDF title'});
-   if (!currentStatus || (action === 'progress' && detailError)) return Response.json({}, {status:503});
-   if (action === 'status') return Response.json({status:currentStatus});
+   if (action === 'title') {
+     titleReads++;
+     return Response.json({title:'PDF title'});
+   }
+   progressReads++;
+   if (!currentStatus || detailError) return Response.json({}, {status:503});
    return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
      milestones:{provisioning:started, generating:started}});
  });
@@ -236,6 +266,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.deepEqual(destinations, [progressPath]);
  const progressLink = screen.getByRole('link', {name:'View progress'});
  assert.equal(progressLink.getAttribute('href'), progressPath);
+ assert.ok(within(screen.getByRole('complementary', { name: 'Paper notifications' })).getByText('sample.pdf'));
  const initialUrl = window.location.href;
  const initialHistory = window.history.state;
  const flashes = [];
@@ -289,20 +320,25 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.ok(notice.classList.contains('fixed') && notice.classList.contains('bottom-4') && notice.classList.contains('right-4'));
  assert.ok(screen.getByRole('heading',{name:'Assessment queued'}));
  assert.ok(screen.getByRole('heading', {name:'PDF title'}));
+ assert.ok(within(notice).getByText('PDF title'));
  assert.equal(screen.getByRole('link', {name:'View progress'}).getAttribute('href'), progressPath);
  await act(async () => poll());
  assert.ok(screen.getByText('Status is temporarily unavailable. Retrying…'));
  currentStatus = 'running';
+ const readsBeforeRunning = progressReads;
  await act(async () => poll());
+ assert.equal(progressReads - readsBeforeRunning, 1);
  assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
  const timeline = screen.getByRole('region',{name:'Assessment timeline'});
  assert.match(timeline.textContent, /\d+ seconds elapsed/);
  assert.equal(timeline.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
  assert.equal(timeline.querySelectorAll('time').length, 4);
+ assert.ok(within(notice).getByText('Running the Generator'));
  detailError = true;
  await act(async () => poll());
  assert.ok(screen.getByText(/Showing the last recorded progress/));
- assert.ok(screen.getByText('Running the Generator'));
+ assert.ok(within(timeline).getByText('Running the Generator'));
+ assert.ok(within(notice).getByText('Running the Generator'));
  detailError = false;
  currentStatus = 'completed';
  await act(async () => poll());
@@ -322,8 +358,10 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(polls.size, 0);
  view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
  assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
+ assert.ok(within(notice).getByText('Saved paper'));
  assert.equal(screen.getByRole('link',{name:'View assessment',exact:true}).getAttribute('href'), result+'/step/2');
- await click('Dismiss assessment status for sample.pdf');
+ assert.equal(titleReads, 1);
+ await click('Dismiss assessment status for Saved paper');
  assert.equal(screen.queryByRole('heading',{name:'Assessment complete'}), null);
 });
 
