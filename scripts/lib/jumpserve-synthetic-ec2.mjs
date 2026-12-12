@@ -146,8 +146,10 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       input.signal?.throwIfAborted();
       const terminal = live ? openTerminal(paperId, role) : undefined;
       try {
+        const leaseMinutes = Math.ceil(stageTimeoutMs / 60_000) + (offlineExperiments ? 40 : 20);
         await executeStage([...awsOptions(settings), '--role', role, '--stage', stageDirectory,
-          '--assessment-id', input.assessmentId, '--ttl-minutes', String(Math.ceil(stageTimeoutMs / 60_000) + 20),
+          '--assessment-id', input.assessmentId, '--ttl-minutes', String(leaseMinutes),
+          ...(offlineExperiments ? ['--detached'] : []),
           '--codex-auth', authMode, ...(workerAuth ? ['--worker-auth-volume', workerAuth, '--worker-zone', settings.workerZone] : []),
           ...(settings.workerSubnet ? ['--worker-subnet', settings.workerSubnet, '--worker-security-group', settings.workerSecurityGroup] : []),
           ...(terminal ? ['--terminal'] : [])], apiKey, terminal,

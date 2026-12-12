@@ -9,7 +9,7 @@ import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepos
 import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, type PrimaryClaim } from "@/lib/assessment-primary-claims";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus, type UploadedAssessmentTelemetry } from "@/lib/local-assessment-source";
+import { DEFAULT_EXPERIMENT_MINUTES, isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus, type UploadedAssessmentTelemetry } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -192,20 +192,25 @@ export async function readUploadedAssessmentProgress(owner: string, assessmentId
   const read = (columns: string) => db.from("research_uploaded_assessment_runs").select(columns)
     .eq("owner_id", owner).eq("assessment_id", assessmentId).maybeSingle()
     .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null }, { merge: false }>();
-  let response = await read(`${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`);
+  const telemetryColumns = `${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`;
+  let response = await read(`${telemetryColumns},max_experiment_minutes`);
+  if (response.error?.code === "42703" && /\bmax_experiment_minutes\b/.test(response.error.message)) {
+    response = await read(telemetryColumns);
+  }
   if (response.error?.code === "42703" && /\bworker_(heartbeat_at|activity_kind|activity_at)\b/.test(response.error.message)) {
     response = await read(baseColumns);
   }
   const { data, error } = response;
   if (error) throw new Error("JumpServe could not load assessment progress.");
   if (!data) return null;
-  const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at } = data;
+  const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at, max_experiment_minutes } = data;
   const milestones: UploadedAssessmentRunProgress["milestones"] = {};
   for (const stage of uploadedAssessmentStages) {
     const at = data.milestones?.[stage];
     if (typeof at === "string" && Number.isFinite(Date.parse(at))) milestones[stage] = at;
   }
   return { status, requested_at, started_at, finished_at, milestones,
+    ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
     worker_heartbeat_at: isWorkerTelemetryTimestamp(worker_heartbeat_at) ? worker_heartbeat_at : null,
     latest_activity: isUploadedAssessmentActivityKind(worker_activity_kind) && isWorkerTelemetryTimestamp(worker_activity_at)
       ? { kind: worker_activity_kind, at: worker_activity_at } : null,
@@ -264,15 +269,16 @@ export async function readPublicInProgressPaperTitle(assessmentId: string) {
 }
 
 export function queueUploadedAssessment(owner: string, assessmentId: string): Promise<UploadedAssessmentStatus | null>;
-export function queueUploadedAssessment(owner: string, assessmentId: string, visibility: AssessmentVisibility | undefined):
-  Promise<UploadedAssessmentStatus | "visibility_conflict" | null>;
-export async function queueUploadedAssessment(owner: string, assessmentId: string, visibility?: AssessmentVisibility) {
+export function queueUploadedAssessment(owner: string, assessmentId: string, visibility: AssessmentVisibility | undefined, maxExperimentMinutes: number):
+  Promise<UploadedAssessmentStatus | "visibility_conflict" | "experiment_time_conflict" | null>;
+export async function queueUploadedAssessment(owner: string, assessmentId: string, visibility?: AssessmentVisibility, maxExperimentMinutes?: number) {
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("research_queue_uploaded_assessment", {
-    p_owner: owner, p_assessment: assessmentId, ...(visibility ? { p_visibility: visibility } : {}),
+    p_owner: owner, p_assessment: assessmentId, p_visibility: visibility ?? "private",
+    p_max_experiment_minutes: maxExperimentMinutes ?? DEFAULT_EXPERIMENT_MINUTES,
   });
   if (error) throw new Error("JumpServe could not queue the assessment.");
-  if (visibility && data === "visibility_conflict") return data;
+  if (maxExperimentMinutes !== undefined && (data === "visibility_conflict" || data === "experiment_time_conflict")) return data;
   return data === "queued" || data === "running" || data === "completed" || data === "failed" ? data : null;
 }
 
@@ -310,10 +316,11 @@ export async function reserveAssessmentMaterialFile(owner: string, sourceId: str
   return { status: "pending", path, token: data.token } as const;
 }
 
-async function storedMaterials(db: ServiceDatabase, assessmentId: string, owner: string, allowMissingSchema = true) {
-  const { data, error } = await db.from("research_uploaded_assessment_runs").select("supporting_materials,resumed_from,status,visibility")
+async function storedMaterials(db: ServiceDatabase, assessmentId: string, owner: string, allowMissingSchema = true, includeExperimentTime = false) {
+  const fields = "supporting_materials,resumed_from,status,visibility" + (includeExperimentTime ? ",max_experiment_minutes" : "");
+  const { data, error } = await db.from("research_uploaded_assessment_runs").select(fields)
     .eq("assessment_id", assessmentId).eq("owner_id", owner).maybeSingle()
-    .overrideTypes<{ supporting_materials: MaterialsSnapshot | null; resumed_from: string | null; status: UploadedAssessmentStatus; visibility: AssessmentVisibility | null }, { merge: false }>();
+    .overrideTypes<{ supporting_materials: MaterialsSnapshot | null; resumed_from: string | null; status: UploadedAssessmentStatus; visibility: AssessmentVisibility | null; max_experiment_minutes?: number | null }, { merge: false }>();
   if (error && (!allowMissingSchema || error.code !== "42703")) throw new Error("JumpServe could not read the assessment inputs.");
   return data;
 }
@@ -326,7 +333,7 @@ async function storedMaterialMatches(storage: PaperStorage, path: string, file: 
 }
 
 export async function queueAssessmentWithMaterials(owner: string, sourceId: string, assessmentId: string,
-  materials: Materials, claimIds: string[], visibility: AssessmentVisibility, repositoryToken?: string) {
+  materials: Materials, claimIds: string[], visibility: AssessmentVisibility, repositoryToken: string | undefined, maxExperimentMinutes: number) {
   const db = await serviceDatabase();
   const followUp = sourceId !== assessmentId;
   if (!await readLocalAssessmentSource(owner, sourceId)) return null;
@@ -346,10 +353,11 @@ export async function queueAssessmentWithMaterials(owner: string, sourceId: stri
       }) ?? [],
     };
   }
-  const existing = await storedMaterials(db, assessmentId, owner);
+  const existing = await storedMaterials(db, assessmentId, owner, false, true);
   if (existing) {
     if (!existing.supporting_materials || existing.resumed_from !== (followUp ? sourceId : null)) return "conflict";
     if (existing.visibility !== visibility) return "visibility_conflict";
+    if ((existing.max_experiment_minutes ?? DEFAULT_EXPERIMENT_MINUTES) !== maxExperimentMinutes) return "experiment_time_conflict";
     const { archive, ...saved } = existing.supporting_materials;
     const retry = canonicalJson(saved) === canonicalJson(snapshot);
     // The produced archive is saved with its byte identity solely for worker transfer.
@@ -370,10 +378,10 @@ export async function queueAssessmentWithMaterials(owner: string, sourceId: stri
   }
   const { data, error } = await db.rpc("research_queue_assessment_with_materials", {
     p_owner: owner, p_source: sourceId, p_assessment: assessmentId, p_materials: snapshot,
-    ...(visibility === "public" && { p_visibility: visibility }),
+    p_visibility: visibility, p_max_experiment_minutes: maxExperimentMinutes,
   });
   if (error) throw new Error("JumpServe could not queue the supported assessment.");
-  return data as UploadedAssessmentStatus | "conflict" | "visibility_conflict" | null;
+  return data as UploadedAssessmentStatus | "conflict" | "visibility_conflict" | "experiment_time_conflict" | null;
 }
 
 export async function failUploadedAssessment(assessmentId: string, lease: string) {
@@ -411,14 +419,16 @@ export async function recordUploadedPrimaryClaims(assessmentId: string, lease: s
   return data === true;
 }
 
-export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false) {
+export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false, supportsExperimentTime = false) {
   const active = await getSkillInstructions("generator");
   if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
   const db = await serviceDatabase();
-  const { data, error } = await db.rpc(supportsPrimaryClaims ? "research_claim_uploaded_assessment_with_claims" : "research_claim_uploaded_assessment", {
+  const procedure = supportsExperimentTime ? "research_claim_uploaded_assessment_with_time_limit"
+    : supportsPrimaryClaims ? "research_claim_uploaded_assessment_with_claims" : "research_claim_uploaded_assessment";
+  const { data, error } = await db.rpc(procedure, {
     p_lease: lease, p_guidance: active.version_id,
     ...(supportsMaterials && !supportsPrimaryClaims && { p_supports_materials: true }),
-  }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string }, { merge: false }>();
+  }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string; max_experiment_minutes?: number }, { merge: false }>();
   if (error) throw new Error("JumpServe could not claim the next assessment.");
   if (!data) return null;
   const [source, guidance] = await Promise.all([
@@ -429,11 +439,16 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
     await failUploadedAssessment(data.assessment_id, lease);
     return null;
   }
-  if (!supportsMaterials) return { source, guidance };
+  if (supportsExperimentTime && !isExperimentMinutes(data.max_experiment_minutes)) {
+    await failUploadedAssessment(data.assessment_id, lease);
+    throw new Error("The claimed assessment is missing a valid experiment time limit.");
+  }
+  const job = { source, guidance, ...(supportsExperimentTime && { max_experiment_minutes: data.max_experiment_minutes }) };
+  if (!supportsMaterials) return job;
   try {
     const run = await storedMaterials(db, data.assessment_id, data.owner_id);
     const snapshot = run?.supporting_materials;
-    if (!snapshot) return { source, guidance };
+    if (!snapshot) return job;
     const { file, archive, ...context } = snapshot;
     const storage = db.storage.from(ASSESSMENT_MATERIALS_BUCKET);
     const files = (await Promise.all(Object.entries({ file, archive }).map(async ([slot, item]) => {
@@ -442,7 +457,7 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
       if (signed.error || !signed.data) throw new Error("JumpServe could not prepare the supporting file download.");
       return { ...item, slot, download_url: signed.data.signedUrl };
     }))).filter(item => item !== null);
-    return { source, guidance, materials: { ...context, files } };
+    return { ...job, materials: { ...context, files } };
   } catch (error) {
     await failUploadedAssessment(data.assessment_id, lease);
     throw error;

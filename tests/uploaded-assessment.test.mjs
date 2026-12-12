@@ -35,10 +35,12 @@ const hook = registerHooks({ resolve(specifier, context, next) {
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
     export const readUploadedAssessmentStatus = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? 'running' : null;
-    export const queueUploadedAssessment = async (owner, id, visibility) => {
+    export const queueUploadedAssessment = async (owner, id, visibility, maxExperimentMinutes) => {
       if (owner !== '${uploader}' || id !== '${assessmentId}') throw new Error('Unexpected assessment owner.');
       if (visibility === 'public') return 'visibility_conflict';
       if (visibility !== undefined && visibility !== 'private') throw new Error('Unexpected assessment visibility.');
+      if (maxExperimentMinutes === 120) return 'experiment_time_conflict';
+      if (maxExperimentMinutes !== 60 && maxExperimentMinutes !== 2880) throw new Error('Unexpected experiment time.');
       return 'queued';
     };
     export const claimUploadedAssessment = async () => null;
@@ -93,6 +95,12 @@ test('every signed-in uploader can queue the verified PDF in their own account w
   assert.equal((await post({ ...body, visibility: 'private' }, 'uploader-access')).status, 202);
   assert.equal((await post({ ...body, visibility: 'public' }, 'uploader-access')).status, 409);
   assert.equal((await post({ ...body, visibility: 'unlisted' }, 'uploader-access')).status, 400);
+  assert.equal((await post({ ...body, max_experiment_minutes: 2880 }, 'uploader-access')).status, 202);
+  for (const value of [0, -1, 1.5, 2881, '60', null]) {
+    assert.equal((await post({ ...body, max_experiment_minutes: value }, 'uploader-access')).status, 400);
+  }
+  assert.equal((await post({ ...body, max_experiment_minutes: 120 }, 'uploader-access')).status, 409);
+  assert.equal((await post({ ...body, action: 'verify', max_experiment_minutes: 60 }, 'uploader-access')).status, 400);
   assert.equal((await post({ ...body, action: 'verify', visibility: 'public' }, 'uploader-access')).status, 400);
   const previous = process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED;
   t.after(() => { process.env.JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED = previous; });
@@ -347,10 +355,10 @@ test('progress exposes only the uploader’s recorded milestones and safe worker
     const url = new URL(input);
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
-    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at');
+    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes');
     return Response.json(url.searchParams.get('owner_id') === 'eq.' + uploader ? [{
       status: 'running', requested_at, started_at, finished_at: null, milestones: { ...milestones, private_log: 'discarded' },
-      worker_heartbeat_at, worker_activity_kind: latest_activity.kind, worker_activity_at: latest_activity.at, raw: 'discarded',
+      worker_heartbeat_at, worker_activity_kind: latest_activity.kind, worker_activity_at: latest_activity.at, max_experiment_minutes: 2880, raw: 'discarded',
     }] : []);
   });
   assert.equal((await get('wrong-session')).status, 401);
@@ -358,7 +366,7 @@ test('progress exposes only the uploader’s recorded milestones and safe worker
   assert.equal((await get('other-access')).status, 404);
   const response = await get('uploader-access');
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await response.json(), { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity });
+  assert.deepEqual(await response.json(), { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity, max_experiment_minutes: 2880 });
 });
 
 test('assessment progress preserves old records when the telemetry columns have yet to be installed', async t => {
@@ -507,6 +515,8 @@ test('worker operations require the coordinator key and its scoped CLI session',
   assert.equal((await post(claim, '2'.repeat(43), key)).status, 403);
   assert.equal((await post(claim, '1'.repeat(43))).status, 403);
   assert.deepEqual(await (await post(claim, '1'.repeat(43), key)).json(), { job: null });
+  assert.deepEqual(await (await post({ ...claim, supports_materials: true, supports_primary_claims: true,
+    supports_experiment_time: true }, '1'.repeat(43), key)).json(), { job: null });
   const finish = { action: 'finish_uploaded_assessment', assessment_id: assessmentId, lease_id: leaseId, bundle: {} };
   const response = await post(finish, '1'.repeat(43), key);
   assert.deepEqual(await response.json(), { status: 'saved_private', assessment_id: assessmentId, generator_result_id: assessmentId });

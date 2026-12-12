@@ -39,6 +39,27 @@ def archive_stream(name, data=b"sample", kind=tarfile.REGTYPE):
 
 
 class Ec2BatchTest(unittest.TestCase):
+    def test_worker_progress_probe_reads_new_bytes_only_and_keeps_the_exit_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            (stage / "worker.activity").write_bytes(b"old\nnew\n")
+            (stage / "worker.status").write_text("0\n")
+            with patch.object(batch, "REMOTE", directory):
+                self.assertEqual(batch.capture_worker_activity(["/bin/sh", "-c"], 4, 5), (0, False, b"new\n"))
+
+    def test_detached_worker_keeps_its_offset_across_short_ssh_failures(self):
+        activity = BytesIO()
+        with patch.object(batch, "ssh_command", return_value=0) as start, \
+                patch.object(batch, "capture_worker_activity", side_effect=[
+                    (None, False, b"first\n"), subprocess.TimeoutExpired("ssh", 25),
+                    (0, True, b"second\n"), (0, False, b"last\n"),
+                ]) as read, patch.object(batch.time, "sleep"):
+            self.assertEqual(batch.run_detached_worker(["ssh", "worker"], "fixture-command", activity, lambda: 172800), 0)
+        start.assert_called_once()
+        self.assertIn("RuntimeMaxSec=172800", start.call_args.args[1])
+        self.assertEqual([call.args[1:] for call in read.call_args_list], [(0, 25), (6, 25), (6, 25), (13, 25)])
+        self.assertEqual(activity.getvalue(), b"first\nsecond\nlast\n")
+
     def test_ssh_terminal_frames_bypass_the_activity_log(self):
         activity = BytesIO()
         coordinator = BytesIO()

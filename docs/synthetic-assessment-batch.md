@@ -208,6 +208,13 @@ same worker teardown as a training batch. The Generator records unavailable
 external prerequisites as limitations. This flow needs only the paper and the
 Generator.
 
+**Maximum experiment time** is set in minutes under **Advanced options** when
+starting a new upload or a follow-up. It defaults to 60 minutes and accepts
+up to 2,880 minutes (48 hours). The worker uses the saved limit for Generator
+execution. The leases include extra time for provisioning, collecting results
+and cleanup. Hosted uploads run in a worker-side service, so the coordinator can
+reconnect over short SSH sessions while keeping the worker and its activity log.
+
 The Generator checkpoints a page-cited primary claim inventory before
 measurements. The coordinator saves the inventory while the worker runs and
 checks the frozen protocol and evidence at handoff. Each primary claim needs an
@@ -264,9 +271,10 @@ that claims materials-aware jobs. Older coordinators can still claim ordinary
 uploads. Apply `202612090002_jumpserve_materials_assessment_visibility.sql` and
 release the updated worker instructions before enabling public assessments with
 materials on the site. Apply `202612120001_jumpserve_uploaded_primary_claims.sql`
-and `202612120002_jumpserve_uploaded_assessment_telemetry.sql`. Release the updated
-assessment-results API before installing a coordinator that records primary claims
-and worker telemetry. Install the matching coordinator
+and `202612120002_jumpserve_uploaded_assessment_telemetry.sql`. Apply
+`202612120003_jumpserve_assessment_experiment_time.sql` before releasing the site and
+coordinator that support per-assessment limits. During rollout, the previous
+coordinator claims only jobs without a recorded limit. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the

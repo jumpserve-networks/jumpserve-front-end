@@ -26,6 +26,8 @@ INSTANCE_TYPES = ("t3.small", "t3.medium", "t3.large")
 REMOTE = "/home/ec2-user/jumpserve-batch"
 ARCHIVE_LIMIT = 512 * 1024 * 1024
 MAX_FILES = 10_000
+UPLOADED_WORKER_SERVICE = "jumpserve-uploaded-worker"
+ACTIVITY_CHUNK = 512 * 1024
 BOOTSTRAP = """#!/bin/bash
 set -eu
 install -d -m 700 -o ec2-user -g ec2-user /home/ec2-user/.ssh
@@ -171,6 +173,75 @@ def ssh_command(argv, command, timeout, *, data=None, source=None, stdout=subpro
         return process.returncode
 
 
+def capture_worker_activity(argv, offset, timeout):
+    probe = """import json, sys
+from pathlib import Path
+status_file = Path('worker.status')
+status = int(status_file.read_text()) if status_file.exists() else None
+log = Path('worker.activity')
+chunk = b''
+limit = int(sys.argv[2])
+if log.exists():
+    with log.open('rb') as source:
+        source.seek(int(sys.argv[1]))
+        chunk = source.read(limit + 1)
+sys.stdout.buffer.write(json.dumps({'status': status, 'more': len(chunk) > limit}).encode() + b'\\n' + chunk[:limit])
+"""
+    command = f"cd {REMOTE} && " + shlex.join(["python3", "-c", probe, str(offset), str(ACTIVITY_CHUNK)])
+    with process_group([*argv, command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        output, _ = process.communicate(timeout=timeout)
+        if process.returncode:
+            return None
+    header, _, chunk = output.partition(b"\n")
+    state = json.loads(header)
+    status, more = state["status"], state["more"]
+    if (status is not None and (type(status) is not int or not 0 <= status <= 255)) or type(more) is not bool or len(chunk) > ACTIVITY_CHUNK:
+        raise ValueError("Invalid detached worker progress frame.")
+    return status, more, chunk
+
+
+def run_detached_worker(argv, command, activity, remaining):
+    """Run on the worker independently of SSH and resume the activity read after disconnects."""
+    worker = ("umask 077; touch worker.started || exit 1; "
+              f"( {command} ) > worker.activity 2>> worker.log; result=$?; "
+              "printf '%s\\n' \"$result\" > worker.status.tmp && mv worker.status.tmp worker.status")
+    launch = shlex.join([
+        "sudo", "systemd-run", "--quiet", f"--unit={UPLOADED_WORKER_SERVICE}", "--uid=ec2-user",
+        f"--property=WorkingDirectory={REMOTE}", f"--property=RuntimeMaxSec={int(remaining())}",
+        "--property=TimeoutStopSec=15", "--property=Type=exec", "/bin/bash", "-c", worker,
+    ])
+    launch = f"test -f {REMOTE}/worker.started || {launch} || systemctl is-active --quiet {UPLOADED_WORKER_SERVICE}"
+    for _ in range(3):
+        try:
+            if ssh_command(argv, launch, min(remaining(), 25)) == 0:
+                break
+        except subprocess.TimeoutExpired:
+            pass
+        if remaining() <= 1:
+            raise RuntimeError("The leased worker expired before the assessment could start.")
+        time.sleep(min(remaining(), 5))
+    else:
+        raise RuntimeError("Could not start the detached assessment worker.")
+
+    offset = 0
+    while remaining() > 1:
+        try:
+            result = capture_worker_activity(argv, offset, min(remaining(), 25))
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is not None:
+            status, more, chunk = result
+            activity.write(chunk)
+            activity.flush()
+            offset += len(chunk)
+            if more:
+                continue
+            if status is not None:
+                return status
+        time.sleep(min(remaining(), 15))
+    raise RuntimeError("The leased worker expired before the assessment could be collected.")
+
+
 def ssh_stream_terminal(argv, command, timeout, activity):
     """Forward terminal frames to the coordinator without writing them to the activity file."""
     deadline = time.monotonic() + timeout
@@ -279,7 +350,7 @@ def run_chatgpt_stage(argv, build, stage, role, remaining):
                 raise RuntimeError("Could not stop the EC2 executor before retrieving its artifacts.")
 
 
-def worker_driver(stage, role, auth, volume, terminal=False):
+def worker_driver(stage, role, auth, volume, terminal=False, detached=False):
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, interrupt)
     if auth == "api-key":
@@ -336,17 +407,25 @@ def worker_driver(stage, role, auth, volume, terminal=False):
         try:
             report_activity(stage, "environment_building")
             command = f"cd {REMOTE} && {build} > build.log 2>&1 && node-24 worker.mjs --chatgpt-volume 2> worker.log"
-            try:
-                activity = (stage / "activity.jsonl").open("ab")
-            except OSError:
-                activity = None
-            if terminal:
-                with (activity if activity is not None else nullcontext()) as stdout:
-                    status = ssh_stream_terminal(argv, command, remaining(), stdout)
+            if detached:
+                with (stage / "activity.jsonl").open("ab") as activity:
+                    status = run_detached_worker(argv, command, activity, remaining)
             else:
-                with (activity if activity is not None else nullcontext(subprocess.DEVNULL)) as stdout:
-                    status = ssh_command(argv, command, remaining(), stdout=stdout)
+                try:
+                    activity = (stage / "activity.jsonl").open("ab")
+                except OSError:
+                    activity = None
+                if terminal:
+                    with (activity if activity is not None else nullcontext()) as stdout:
+                        status = ssh_stream_terminal(argv, command, remaining(), stdout)
+                else:
+                    with (activity if activity is not None else nullcontext(subprocess.DEVNULL)) as stdout:
+                        status = ssh_command(argv, command, remaining(), stdout=stdout)
         finally:
+            if detached:
+                stop = f"if systemctl is-active --quiet {UPLOADED_WORKER_SERVICE}; then sudo systemctl stop {UPLOADED_WORKER_SERVICE}; fi"
+                with suppress(subprocess.TimeoutExpired):
+                    ssh_command(argv, stop, min(25, remaining()))
             if ssh_command(argv, "sudo umount /mnt/jumpserve-codex", min(30, remaining())):
                 raise RuntimeError("Could not unmount the Codex credential volume before worker teardown.")
     else:
@@ -384,6 +463,7 @@ def main():
     driver.add_argument("auth", choices=auth_modes)
     driver.add_argument("volume", nargs="?")
     driver.add_argument("--terminal", action="store_true")
+    driver.add_argument("--detached", action="store_true")
     for action in ("check", "run"):
         command = subcommands.add_parser(action)
         command.add_argument("--profile", required=True)
@@ -401,12 +481,16 @@ def main():
             command.add_argument("--worker-subnet")
             command.add_argument("--worker-security-group")
             command.add_argument("--terminal", action="store_true")
+            command.add_argument("--detached", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
+    if getattr(args, "detached", False) and (args.role != "generator" or args.terminal or
+            (args.auth if args.action == "driver" else args.codex_auth) != "worker-chatgpt"):
+        raise ValueError("Detached stages require a worker-hosted Generator without a terminal stream.")
     if args.action == "driver":
         if args.auth == "worker-chatgpt" and not re.fullmatch(r"vol-[0-9a-f]{17}", args.volume or ""):
             raise ValueError("The EC2 worker requires a valid Codex volume ID.")
-        worker_driver(args.stage.resolve(), args.role, args.auth, args.volume, args.terminal)
+        worker_driver(args.stage.resolve(), args.role, args.auth, args.volume, args.terminal, args.detached)
         return
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.profile) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", args.region):
         raise ValueError("Use a named AWS CLI profile and AWS Region for the EC2 batch.")
@@ -460,7 +544,7 @@ def main():
                              "--ttl-minutes", str(args.ttl_minutes), "--stack", f"{args.region}={stage / 'testbed.json'}",
                              "--", sys.executable, "-B", str(Path(__file__).resolve()), "driver", str(stage), args.role, args.codex_auth,
                              *([args.worker_auth_volume] if args.worker_auth_volume else []),
-                             *(["--terminal"] if args.terminal else [])])
+                             *(["--terminal"] if args.terminal else []), *(["--detached"] if args.detached else [])])
 
 
 if __name__ == "__main__":

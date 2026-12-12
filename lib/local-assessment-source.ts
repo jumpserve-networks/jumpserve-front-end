@@ -9,6 +9,22 @@ export const PAPER_UPLOAD_BUCKET = "research-paper-uploads";
 
 export type LocalAssessmentSource = { sha256: string; byte_count: number };
 export type AssessmentVisibility = "public" | "private";
+export const DEFAULT_EXPERIMENT_MINUTES = 60;
+export const MAX_EXPERIMENT_MINUTES = 48 * 60;
+export const EXPERIMENT_TIME_ERROR = "Enter a maximum experiment time from 1 to 2,880 minutes.";
+
+export function isExperimentMinutes(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_EXPERIMENT_MINUTES;
+}
+
+export function formatExperimentMinutes(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  const parts = [];
+  if (hours) parts.push(`${hours} hour${hours === 1 ? "" : "s"}`);
+  if (remainder) parts.push(`${remainder} minute${remainder === 1 ? "" : "s"}`);
+  return parts.join(" ");
+}
 
 export function isAssessmentVisibility(value: unknown): value is AssessmentVisibility {
   return value === "public" || value === "private";
@@ -37,6 +53,7 @@ export type UploadedAssessmentRunProgress = {
   requested_at: string;
   started_at: string | null;
   finished_at: string | null;
+  max_experiment_minutes?: number | null;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
 } & Partial<UploadedAssessmentTelemetry>;
 

@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
-import { isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
+import { isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
@@ -20,7 +20,6 @@ import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
-const timeoutMs = 65 * 60_000;
 const workerMilestones = {
   environment_building: 'preparing_worker',
   codex_started: 'generating',
@@ -217,6 +216,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   const flush = () => Promise.race([milestoneWrites, delay(4_000, undefined, { ref: false })]);
   try {
     signal.throwIfAborted();
+    if (!isExperimentMinutes(job.max_experiment_minutes)) throw new Error('Invalid hosted experiment time limit.');
     if (!isPaperSha256(source.sha256) || !Number.isSafeInteger(source.byte_count) ||
         source.byte_count < 1 || source.byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
       throw new Error('The claimed PDF identity is invalid.');
@@ -239,7 +239,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const { version_number: versionNumber, ...pinned } = guidance.generator;
     await checkRuntime();
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}.`);
-    const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true });
+    const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs: job.max_experiment_minutes * 60_000,
+      model: null, offlineExperiments: true });
     report('provisioning');
     const target = job.materials?.target;
     const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), {

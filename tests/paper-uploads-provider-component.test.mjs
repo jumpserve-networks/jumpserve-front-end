@@ -150,6 +150,7 @@ for (const visibility of ['public', 'private']) test(`new assessments with optio
  assert.equal(requests.at(-1).path, '/research-verification/api/assessment-materials');
  assert.equal(requests.at(-1).clarification, 'Use a warmed-up baseline before collecting latency.');
  assert.equal(requests.at(-1).visibility, visibility);
+ assert.equal(requests.at(-1).max_experiment_minutes, 60);
  assert.equal(requests.at(-1).source_id, requests[0].assessment_id);
  assert.equal(requests.at(-1).assessment_id, requests[0].assessment_id);
  assert.deepEqual(destinations, [`/research-verification/assessment/${requests[0].assessment_id}/step/1`]);
@@ -193,7 +194,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const ownerId = globalThis.__uploadPreferences.userId;
  const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', {type:'application/pdf'});
  const OriginalFormData = globalThis.FormData;
- globalThis.FormData = class { get(name) { return name === 'paper' ? file : null; } };
+ globalThis.FormData = class extends window.FormData { get(name) { return name === 'paper' ? file : super.get(name); } };
  t.after(() => { globalThis.FormData = OriginalFormData; });
  const destinations = [];
  let refreshes = 0;
@@ -211,8 +212,9 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method === 'POST') {
-     const {action, assessment_id, visibility} = JSON.parse(options.body);
+     const {action, assessment_id, visibility, max_experiment_minutes} = JSON.parse(options.body);
      assert.equal(visibility, action === 'start' ? 'private' : undefined);
+     assert.equal(max_experiment_minutes, action === 'start' ? 2880 : undefined);
      if (action === 'reserve') {
        assessmentId = assessment_id;
        return Response.json({status:'stored'});
@@ -232,7 +234,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    progressReads++;
    if (!currentStatus || detailError) return Response.json({}, {status:503});
    return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
-     milestones:{provisioning:started, generating:started}, worker_heartbeat_at, latest_activity});
+     milestones:{provisioning:started, generating:started}, worker_heartbeat_at, latest_activity, max_experiment_minutes:2880});
  });
  const polls = new Map();
  let nextTimer = -1;
@@ -260,6 +262,10 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(publicOption.checked, true);
  fireEvent.click(privateOption);
  assert.equal(privateOption.checked, true);
+ const limit = screen.getByLabelText('Maximum experiment time');
+ assert.equal(limit.value, '60');
+ assert.equal(limit.max, '2880');
+ fireEvent.change(limit, { target: { value: '2880' } });
  const form = screen.getByRole('button',{name:'Upload and start assessment'}).closest('form');
  await act(async () => fireEvent.submit(form));
  await screen.findByText('Queuing assessment…');
@@ -333,6 +339,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
  const timeline = screen.getByRole('region',{name:'Assessment timeline'});
  assert.match(timeline.textContent, /\d+ seconds elapsed/);
+ assert.ok(within(timeline).getByText('48 hours'));
  assert.equal(timeline.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
  assert.equal(timeline.querySelectorAll('time').length, 4);
  assert.ok(within(notice).getByText('Running the Generator'));
@@ -386,6 +393,9 @@ test('a verified PDF has a disabled start and no device handoff when hosted star
 });
 
 test('an already verified PDF can start on the hosted queue from Step 1', async t => {
+ const OriginalFormData = globalThis.FormData;
+ globalThis.FormData = window.FormData;
+ t.after(() => { globalThis.FormData = OriginalFormData; });
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const ownerId = globalThis.__uploadPreferences.userId;
  const source = { sha256: 'c'.repeat(64), byte_count: 9276 };
@@ -404,7 +414,7 @@ test('an already verified PDF can start on the hosted queue from Step 1', async 
  })));
  fireEvent.click(screen.getByRole('radio', { name: /^Private/ }));
  await click('Start assessment');
- assert.deepEqual(starts, [{ action: 'start', assessment_id: assessmentId, ...source, visibility: 'private' }]);
+ assert.deepEqual(starts, [{ action: 'start', assessment_id: assessmentId, ...source, visibility: 'private', max_experiment_minutes: 60 }]);
  assert.ok(await screen.findByRole('heading', { name: 'Assessment queued' }));
  assert.equal(screen.queryByLabelText('assessment prompt'), null);
 });
