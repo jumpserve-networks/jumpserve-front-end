@@ -15,19 +15,21 @@ import { PaperWorkManager } from "@/lib/paper-work-manager";
 import { paperWorkStatus, advancePaperReviews } from "@/lib/paper-work-client";
 import { PaperWorkScope, PaperWorkNotices } from "./paper-work-provider";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { fetchUploadedAssessmentProgress, localAssessmentSourcePage, readUploadedPaperTitle, uploadedAssessmentStages, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 
 const Context = createContext<PaperUploadManager | null>(null);
 type UploadedPaper = {
   assessmentId: string;
   ownerId: string;
   fileName?: string;
+  paperTitle?: string;
   dismissed?: boolean;
 };
 type UploadedRun = UploadedPaper & {
   status: UploadedAssessmentStatus;
   followUp?: boolean;
   unavailable?: boolean;
+  progress?: UploadedAssessmentRunProgress;
 };
 type UploadedTransfer = UploadedPaper & {
   status: "uploading" | "upload_failed";
@@ -49,12 +51,16 @@ const UploadedRuns = createContext<{
   clearProgressRequest: (request: ProgressRequest) => void;
 } | null>(null);
 
-function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
+function MonitorUploadedAssessment({ assessmentId, ownerId, pollProgress, loadTitle, onProgress, onTitle }: {
   assessmentId: string;
   ownerId: string;
-  onStatus: (assessmentId: string, ownerId: string, status: UploadedAssessmentStatus | null) => void;
+  pollProgress: boolean;
+  loadTitle: boolean;
+  onProgress: (assessmentId: string, ownerId: string, progress: UploadedAssessmentRunProgress | null) => void;
+  onTitle: (assessmentId: string, ownerId: string, title: string) => void;
 }) {
   useEffect(() => {
+    if (!pollProgress) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
@@ -63,26 +69,33 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
         try {
           const token = await requireAccessToken("Sign in to check your assessment.", ownerId);
           signal.throwIfAborted();
-          const query = new URLSearchParams({ action: "status", assessment_id: assessmentId });
-          const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          });
-          const { status } = await response.json();
-          if (!response.ok || !isUploadedAssessmentStatus(status)) throw new Error("Assessment status is unavailable.");
+          const progress = await fetchUploadedAssessmentProgress(assessmentId, token, signal);
           if (signal.aborted) return;
-          onStatus(assessmentId, ownerId, status);
-          if (status === "completed" || status === "failed") return;
+          onProgress(assessmentId, ownerId, progress);
+          if (progress.status === "completed" || progress.status === "failed") return;
         } catch {
-          if (!signal.aborted) onStatus(assessmentId, ownerId, null);
+          if (!signal.aborted) onProgress(assessmentId, ownerId, null);
         }
       }
       if (!signal.aborted) timer = window.setTimeout(refresh, 5000);
     }
-    timer = window.setTimeout(refresh, 5000);
+    void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [assessmentId, ownerId, onStatus]);
+  }, [assessmentId, ownerId, pollProgress, onProgress]);
+
+  useEffect(() => {
+    if (!loadTitle) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void requireAccessToken("Sign in to view the paper title.", ownerId)
+      .then(token => {
+        signal.throwIfAborted();
+        return readUploadedPaperTitle(assessmentId, token, signal);
+      })
+      .then(title => { if (title && !signal.aborted) onTitle(assessmentId, ownerId, title); })
+      .catch(() => { /* Keep the current toast label when the paper title is unavailable. */ });
+    return () => controller.abort();
+  }, [assessmentId, ownerId, loadTitle, onTitle]);
   return null;
 }
 
@@ -103,9 +116,12 @@ function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
     ? [run.status === "upload_failed" ? "Assessment could not start" : "Starting assessment", run.message]
     : uploadedStatus[run.status];
   const title = transfer ? label : `${run.followUp ? "Follow-up assessment" : "Assessment"} ${label}`;
+  const paperTitle = run.paperTitle ?? run.fileName;
   const pending = run.status === "uploading" || run.status === "queued" || run.status === "running";
   const completed = run.status === "completed";
-  const unavailable = !transfer && run.unavailable;
+  const unavailable = pending && !transfer && run.unavailable;
+  const stage = run.status === "running" && run.progress
+    ? uploadedAssessmentWorkerSteps(run.progress).at(-1)?.label : undefined;
   const Icon = unavailable ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
   return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
     <div className="flex items-start justify-between gap-3">
@@ -113,12 +129,13 @@ function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
         <Icon aria-hidden="true" className={cn("size-4 shrink-0 text-primary", pending && !unavailable && "animate-spin")} />
         {title}
       </h2>
-      <Button variant="ghost" size="icon-sm" className="-mt-1 shrink-0" aria-label={`Dismiss assessment status${run.fileName ? ` for ${run.fileName}` : ""}`} onClick={onDismiss}>
+      <Button variant="ghost" size="icon-sm" className="-mt-1 shrink-0" aria-label={`Dismiss assessment status${paperTitle ? ` for ${paperTitle}` : ""}`} onClick={onDismiss}>
         <X aria-hidden="true" />
       </Button>
     </div>
-    {run.fileName ? <p className="break-all text-sm font-medium">{run.fileName}</p> : null}
-    <p className="text-sm text-muted-foreground">{unavailable ? "Status is temporarily unavailable. Retrying…" : description}</p>
+    {paperTitle ? <p className="break-words text-sm font-medium">{paperTitle}</p> : null}
+    {stage || !unavailable ? <p className="text-sm text-muted-foreground">{stage ?? description}</p> : null}
+    {unavailable ? <p className="text-sm text-muted-foreground">Status is temporarily unavailable. Retrying…</p> : null}
     <Link prefetch={false} href={completed ? researchAssessmentStepPath(run.assessmentId, "breakdown") : localAssessmentSourcePage(run.assessmentId)}
       scroll={pending ? false : undefined} onClick={completed ? onDismiss : pending ? event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -141,7 +158,7 @@ function AssessmentNotice({ activity, stale, onDismiss }: { activity: Assessment
     {activity.status === "unavailable" ? <p className="text-sm text-muted-foreground">Current assessment progress is unknown.</p> : activity.phase === "preparing" ? <p className="text-sm text-muted-foreground">Extracting the paper information for your review.</p> : activity.counts ? <div className="space-y-1 text-sm text-muted-foreground"><p>{activity.counts.finished} of {activity.counts.total} recorded claim checks finished.</p><p>{activity.counts.reproduced} reproduced · {activity.counts.discrepant} discrepant{activity.counts.blocked ? ` · ${activity.counts.blocked} need attention` : ""}</p>{activity.phase === "assessing" ? <p>{activity.counts.running} running · {activity.counts.queued} queued{activity.counts.waiting ? ` · ${activity.counts.waiting} waiting` : ""}</p> : null}</div> : <p className="text-sm text-muted-foreground">Waiting for recorded claim status.</p>}
     {pending ? <div role="progressbar" aria-label={activity.phase === "preparing" ? "Paper preparation in progress" : "Paper assessment in progress"} className="h-1 overflow-hidden rounded-full bg-primary/20"><div className="h-full w-full animate-pulse rounded-full bg-primary/60" /></div> : null}
     <Link prefetch={false} href={researchAssessmentPath(activity.id)} onClick={onDismiss} className={buttonVariants({ size: "sm" })}>View Assessment</Link>
-    {activity.phase !== "finished" ? <p className="text-xs text-muted-foreground">{activity.phase === "preparing" ? "Preparation continues in the background." : "The assessment continues in the background."}</p> : null}
+    {activity.phase !== "finished" ? <p className="text-xs text-muted-foreground">{activity.phase === "preparing" ? "Preparation continues in the background." : "You can navigate away from this page.  The assessment will continue in the background."}</p> : null}
   </article>;
 }
 
@@ -162,17 +179,31 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
     setTracked(previous => {
       const existing = previous.find(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId);
       if (!existing) return [run, ...previous];
-      if (!isUploadedTransfer(existing)) return previous;
+      const paperTitle = run.paperTitle ?? existing.paperTitle;
+      if (!isUploadedTransfer(existing)) return paperTitle === existing.paperTitle ? previous
+        : previous.map(item => item === existing ? { ...existing, paperTitle } : item);
       return previous.map(item => item === existing
-        ? { ...run, fileName: run.fileName ?? existing.fileName, dismissed: existing.dismissed } : item);
+        ? { ...run, paperTitle, fileName: run.fileName ?? existing.fileName, dismissed: existing.dismissed } : item);
     });
   }, []);
-  const setRunStatus = useCallback((assessmentId: string, ownerId: string, status: UploadedAssessmentStatus | null) => {
+  const setRunProgress = useCallback((assessmentId: string, ownerId: string, progress: UploadedAssessmentRunProgress | null) => {
     setTracked(previous => {
       const run = previous.find(item => item.assessmentId === assessmentId && item.ownerId === ownerId);
-      const unavailable = status === null;
-      if (!run || isUploadedTransfer(run) || (run.status === (status ?? run.status) && Boolean(run.unavailable) === unavailable)) return previous;
-      return previous.map(item => item === run ? { ...run, status: status ?? run.status, unavailable } : item);
+      if (!run || isUploadedTransfer(run)) return previous;
+      const last = run.progress;
+      if (!progress && run.unavailable) return previous;
+      if (progress && !run.unavailable && last?.status === progress.status && last.requested_at === progress.requested_at &&
+          last.started_at === progress.started_at && last.finished_at === progress.finished_at &&
+          uploadedAssessmentStages.every(stage => last.milestones[stage] === progress.milestones[stage])) return previous;
+      return previous.map(item => item === run
+        ? { ...run, status: progress?.status ?? run.status, progress: progress ?? last, unavailable: progress === null } : item);
+    });
+  }, []);
+  const setRunTitle = useCallback((assessmentId: string, ownerId: string, title: string) => {
+    setTracked(previous => {
+      const run = previous.find(item => item.assessmentId === assessmentId && item.ownerId === ownerId);
+      if (!run || run.paperTitle) return previous;
+      return previous.map(item => item === run ? { ...item, paperTitle: title } : item);
     });
   }, []);
   const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track,
@@ -211,8 +242,10 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
   const statusError = state.error && (state.uploads.some(u => u.phase === "preparing") || state.activity.length > 0);
   return <PaperWorkScope manager={work}><Context.Provider value={manager}><UploadedRuns.Provider value={uploaded}>
     {children}
-    {uploaded.runs.filter(run => run.status === "queued" || run.status === "running").map(run =>
-      <MonitorUploadedAssessment key={run.assessmentId} assessmentId={run.assessmentId} ownerId={run.ownerId} onStatus={setRunStatus} />)}
+    {uploaded.runs.filter(run => !isUploadedTransfer(run)).map(run =>
+      <MonitorUploadedAssessment key={run.assessmentId} assessmentId={run.assessmentId} ownerId={run.ownerId}
+        pollProgress={run.status === "queued" || run.status === "running" || !run.progress} loadTitle={!run.paperTitle}
+        onProgress={setRunProgress} onTitle={setRunTitle} />)}
     {visibleRuns.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
       {visibleRuns.map(run => <UploadedAssessmentNotice key={run.assessmentId} run={run}
         onViewProgress={() => setProgressRequest({ assessmentId: run.assessmentId, ownerId: run.ownerId })} onDismiss={() => {

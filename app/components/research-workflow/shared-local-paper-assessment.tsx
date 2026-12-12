@@ -27,12 +27,12 @@ export function SharedLocalPaperAssessment({ value, requested, header }: { value
       {steps.map(step => <Link key={step.id} href={researchAssessmentStepPath(value.study_id, step.id)} scroll={false} aria-current={current === step.id ? "step" : undefined} className="rounded-md border px-3 py-2 text-sm aria-[current=step]:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2">{step.label}</Link>)}
     </nav>
     {header}
-    <div className="space-y-2 border-y py-4 text-sm">
+    <div className="max-w-5xl space-y-2 border-y py-4 text-sm">
       <p className="font-medium">Prepared with local Codex · Read-only assessment</p>
       <p>Paper breakdown, experiment plans and commands are available for review. No networking experiments were run, and these outputs have not passed the API workflow’s independent review or Linux sandbox checks.</p>
       <p className="text-muted-foreground">{value.projection.note}{value.projection.redacted ? ` ${value.projection.redacted} additional text redactions.` : ""}</p>
     </div>
-    {current === "breakdown" ? <div className="space-y-6">
+    {current === "breakdown" ? <div className="max-w-5xl space-y-6">
       <h2 className="text-lg font-semibold">Paper Breakdown</h2>
       {value.provenance ? <p className="text-sm">{value.provenance.statement}</p> : null}
       {PAPER_BREAKDOWN_SECTIONS.map((section, index) => <section key={section.id} aria-labelledby={`shared-${section.id}`}><details open className="space-y-3">
@@ -53,7 +53,7 @@ export function SharedLocalPaperAssessment({ value, requested, header }: { value
         </li>)}</ul>
       </details> : null}
       <p className="text-sm text-muted-foreground">{value.limitation}</p>
-    </div> : <div className="space-y-8">
+    </div> : <div className="max-w-5xl space-y-8">
       <h2 className="text-lg font-semibold">{current === "execution" ? EXPERIMENT_SETUP_TITLE : "Experiment Steps"}</h2>
       {value.plan.experiments.map((experiment, i) => {
         const index = i + 1, scripts = value.scripts[i];

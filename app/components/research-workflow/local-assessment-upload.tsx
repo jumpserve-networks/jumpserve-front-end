@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useTransition, type FormEvent } from "reac
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentStages, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
@@ -146,21 +146,20 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const [starting, setStarting] = useState(false);
   const [visibility, setVisibility] = useState<AssessmentVisibility | undefined>();
   const [error, setError] = useState("");
-  const [detail, setDetail] = useState<UploadedAssessmentRunProgress | null>(null);
-  const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [sourceTitle, setSourceTitle] = useState<string | null>(null);
   const notice = runs.find(run => run.assessmentId === assessmentId && run.ownerId === ownerId);
   const upload = notice?.status === "uploading" || notice?.status === "upload_failed" ? notice : null;
-  const trackedStatus = isUploadedAssessmentStatus(notice?.status) ? notice.status : status;
-  const currentStatus = trackedStatus === "completed" || trackedStatus === "failed" ? trackedStatus : detail?.status ?? trackedStatus;
+  const currentStatus = isUploadedAssessmentStatus(notice?.status) ? notice.status : status;
+  const detail = notice && "progress" in notice ? notice.progress : undefined;
+  const detailUnavailable = notice && "unavailable" in notice && notice.unavailable;
   const verifiedSource = source ?? upload?.source;
   const selectedVisibility = visibility ?? upload?.visibility ?? "public";
   const missingStatus = unavailable && !upload && (hosted || !verifiedSource);
-  const monitor = Boolean(trackedStatus) || missingStatus;
   const refresh = missingStatus && !currentStatus;
   const completed = currentStatus === "completed";
   const active = currentStatus === "queued" || currentStatus === "running";
-  const readSourceTitle = !paper && Boolean(currentStatus || verifiedSource);
+  const paperTitle = paper?.title;
+  const readSourceTitle = !paperTitle && !currentStatus && Boolean(verifiedSource);
 
   useEffect(() => {
     if (progressRequest?.assessmentId !== assessmentId || progressRequest.ownerId !== ownerId) return;
@@ -195,43 +194,8 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   }, [completed, paper, router]);
 
   useEffect(() => {
-    if (status) track({ assessmentId, ownerId, status, followUp });
-  }, [assessmentId, ownerId, status, followUp, track]);
-
-  useEffect(() => {
-    if (!monitor) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: number;
-    async function poll() {
-      if (!document.hidden) {
-        try {
-          const token = await requireAccessToken("Sign in to check your assessment.", ownerId);
-          signal.throwIfAborted();
-          const query = new URLSearchParams({ action: "progress", assessment_id: assessmentId });
-          const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          });
-          const update: UploadedAssessmentRunProgress = await response.json();
-          if (!response.ok || !isUploadedAssessmentStatus(update?.status) ||
-              typeof update.requested_at !== "string" || !update.milestones) {
-            throw new Error("Assessment progress is unavailable.");
-          }
-          if (signal.aborted) return;
-          setDetail(update);
-          setDetailUnavailable(false);
-          if (update.status === "completed" || update.status === "failed") return;
-        } catch {
-          if (!signal.aborted) setDetailUnavailable(true);
-        }
-      }
-      if (!signal.aborted) timer = window.setTimeout(poll, 5000);
-    }
-    void poll();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [assessmentId, monitor, ownerId]);
+    if (status) track({ assessmentId, ownerId, status, followUp, paperTitle });
+  }, [assessmentId, ownerId, status, followUp, paperTitle, track]);
 
   useEffect(() => {
     if (!refresh) return;
@@ -248,7 +212,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     try {
       const token = await requireAccessToken("Sign in with Google to start the assessment.", ownerId);
       const result = await requestSource("start", assessmentId, verifiedSource, token, selectedVisibility);
-      if (isUploadedAssessmentStatus(result.status)) track({ assessmentId, ownerId, status: result.status });
+      if (isUploadedAssessmentStatus(result.status)) track({ assessmentId, ownerId, status: result.status, paperTitle: sourceTitle ?? undefined });
       else router.refresh();
     } catch (error) {
       setError(error instanceof Error ? error.message : "JumpServe could not start the assessment. Try again.");
@@ -261,9 +225,9 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const sourceDownload = currentStatus || verifiedSource ? `${LOCAL_ASSESSMENT_SOURCE_API}?assessment_id=${assessmentId}` : undefined;
   return <>
     <PaperAssessmentSteps path={path} assessment={completed} implementation={completed} execution={completed} results={completed} />
-    <SkillAssessmentHeader paper={paper ?? { title: sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
+    <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
       step="upload" chatReady={Boolean(paper)} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref ?? sourceDownload} />
-    <section ref={progressPanel} className="content-panel relative grid scroll-mt-20 gap-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
+    <section ref={progressPanel} className="content-panel relative grid max-w-3xl scroll-mt-20 gap-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
       <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible text-primary">
         <rect ref={progressBorder} width="100%" height="100%" rx={6} pathLength={100} fill="none"
           stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeDasharray={100} strokeDashoffset={100} opacity={0} />
@@ -281,7 +245,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
         {detailUnavailable ? <p role="status" className="text-sm text-muted-foreground">
           {detail ? "Updates are temporarily unavailable. Showing the last recorded progress." : "Detailed progress is temporarily unavailable."}
         </p> : null}
-        {active ? <p className="text-sm text-muted-foreground">The assessment continues in the background.</p> : null}
+        {active ? <p className="text-sm text-muted-foreground">You can navigate away from this page.  The assessment will continue in the background.</p> : null}
       </div> : <>
         {upload ? <p role={upload.status === "upload_failed" ? "alert" : "status"}
           className={upload.status === "upload_failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{upload.message}</p> : null}
@@ -297,15 +261,6 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   </>;
 }
 
-const milestoneLabels: Record<UploadedAssessmentStage, string> = {
-  provisioning: "Starting virtual machine",
-  preparing_worker: "Preparing worker environment",
-  generating: "Running the Generator",
-  collecting: "Collecting worker output",
-  validating: "Validating the assessment",
-  saving: "Saving the assessment",
-};
-
 function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAssessmentRunProgress; status: UploadedAssessmentStatus }) {
   const active = status === "queued" || status === "running";
   const [now, setNow] = useState(Date.now);
@@ -315,12 +270,7 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
     return () => window.clearInterval(timer);
   }, [active]);
 
-  const steps = [{ label: "Queued for a worker", at: progress.requested_at }];
-  if (progress.started_at) steps.push({ label: "Preparing paper and guidance", at: progress.started_at });
-  for (const stage of uploadedAssessmentStages) {
-    const at = progress.milestones[stage];
-    if (at) steps.push({ label: milestoneLabels[stage], at });
-  }
+  const steps = [{ label: "Queued for a worker", at: progress.requested_at }, ...uploadedAssessmentWorkerSteps(progress)];
   const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now : NaN;
   const elapsed = end - Date.parse(progress.requested_at);
 

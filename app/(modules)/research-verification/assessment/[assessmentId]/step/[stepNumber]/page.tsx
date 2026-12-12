@@ -19,6 +19,8 @@ import { researchAssessmentPath, researchAssessmentStepPath, researchSearchSuffi
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Assessment" };
 
+const assessmentPageWidth = "mx-auto max-w-6xl px-4";
+
 async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfReady = true, uploadedRun, chatInitiallyOpen }: {
   assessmentId: string;
   ownerId?: string;
@@ -35,14 +37,14 @@ async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfR
   const paperHeader = paper && { title: paper.title, authors: paper.authors, domain: paper.domain, url: paper.url };
   const pdfHref = paper?.pdf_copy && pdfReady ? `${path}/paper` : undefined;
 
-  return <main className={shared ? "mx-auto max-w-6xl space-y-7 px-4 py-6" : "mx-auto max-w-5xl space-y-7 px-4 py-8"} data-testid="assessment-detail">
+  return <main className={`${assessmentPageWidth} space-y-7 ${shared ? "py-6" : "py-8"}`} data-testid="assessment-detail">
     <meta name="robots" content="noindex, nofollow" />
     {ownerId && (uploadedRun || !paper) ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={ownerId}
       source={source ?? null} status={uploadedRun?.status ?? null} followUp={uploadedRun?.followUp} unavailable={unavailable} hosted={uploadedAssessmentStartsEnabled()}
       paper={paperHeader} pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} /> : paperHeader ? <>
       <PaperAssessmentSteps path={path} assessment implementation execution results />
       <SkillAssessmentHeader paper={paperHeader} assessmentId={assessmentId} step="upload" pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} />
-      <section aria-label="Assessment progress" className="content-panel rounded-xl border p-6">
+      <section aria-label="Assessment progress" className="content-panel max-w-3xl rounded-xl border p-6">
         <p className="text-sm font-medium">Assessment complete.</p>
       </section>
     </> : null}
@@ -82,7 +84,7 @@ export default async function AssessmentStepPage({ params, searchParams }: {
   if (bundle) {
     const materials = current === "results" && user && privateSkill?.owner && uploadedAssessmentStartsEnabled()
       ? await assessmentMaterialsContext(user.id, assessmentId).catch(() => null) : null;
-    return <main className={sharedSkill ? "mx-auto max-w-6xl px-4 py-6" : "mx-auto max-w-5xl px-4 py-8"} data-testid="assessment-detail">
+    return <main className={`${assessmentPageWidth} ${sharedSkill ? "py-6" : "py-8"}`} data-testid="assessment-detail">
       {!sharedSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
       <SkillAssessment bundle={bundle} assessmentId={assessmentId} current={current} query={query} pdfReady={privateSkill?.pdfReady}
         chatInitiallyOpen={chatInitiallyOpen} {...(materials && user ? {
@@ -92,10 +94,10 @@ export default async function AssessmentStepPage({ params, searchParams }: {
     </main>;
   }
   const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);
-  if (local.status === "available" && user?.id !== local.owner) return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessment-detail">
+  if (local.status === "available" && user?.id !== local.owner) return <main className={`${assessmentPageWidth} space-y-6 py-6`} data-testid="assessment-detail">
     <SharedLocalPaperAssessment value={local.value} requested={current} header={<AssessmentDetail assessmentId={assessmentId} embedded />} />
   </main>;
-  return <main className="mx-auto max-w-6xl space-y-6 px-4 py-6" data-testid="assessment-detail">
+  return <main className={`${assessmentPageWidth} space-y-6 py-6`} data-testid="assessment-detail">
     {local.status === "unavailable" ? <p role="alert" className="text-sm text-destructive">Shared local assessment details are temporarily unavailable.</p> : null}
     <PaperAssessment key={assessmentId} assessmentId={assessmentId} allowResume wizard embedded ownerOnly header={<AssessmentDetail assessmentId={assessmentId} gapId={gap as string | undefined} launchId={run as string | undefined} embedded />}><PaperReviewPanel assessmentId={assessmentId} /></PaperAssessment>
   </main>;

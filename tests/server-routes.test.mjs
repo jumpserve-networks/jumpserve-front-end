@@ -538,6 +538,31 @@ test('new assessment shows the upload form and redirects saved upload links to S
  assert.equal(state.sourceReads,undefined);
 });
 
+test('hosted and completed assessment steps match the New Assessment width and horizontal padding', async () => {
+  const horizontalLayout = document => [...document.querySelector('main').classList]
+    .filter(className => /^(mx|max-w|px)-/.test(className)).sort();
+  const inset = horizontalLayout(await renderPage('newPaper'));
+  const owner = google();
+  state.user = owner;
+  state.uploadRun = { status: 'running', followUp: false };
+  const active = await renderPage('reviewStep', stepProps(1));
+  assert.equal(capture('UploadedAssessmentProgress').status, 'running');
+  assert.deepEqual(horizontalLayout(active), inset);
+
+  const bundle = { paper: { title: 'Saved paper', authors: ['Test Author'], domain: 'Networking' } };
+  state.previewOwner = owner.id;
+  state.preview = { bundle, visibility: 'private' };
+  for (const step of [2, 3, 4, 5]) {
+    assert.deepEqual(horizontalLayout(await renderPage('reviewStep', stepProps(step))), inset);
+  }
+
+  state.user = null;
+  state.skillAssessment = bundle;
+  for (const step of [1, 2, 3, 4, 5]) {
+    assert.deepEqual(horizontalLayout(await renderPage('reviewStep', stepProps(step))), inset);
+  }
+});
+
 test('Step 1 scopes private source and live progress to the signed-in uploader',async()=>{
  state.authError = Object.assign(new Error('Synthetic required login'), {code:'AUTH_REQUIRED'});
  await assert.rejects(pages.reviewStep.default(stepProps(1)), {code:'AUTH_REQUIRED'});
