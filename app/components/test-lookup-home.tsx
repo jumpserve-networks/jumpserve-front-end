@@ -41,7 +41,7 @@ export async function TestLookupHome({
                 </svg>
               </Link>
               <p className="text-xs font-semibold tracking-normal text-primary">
-                Jumpserve
+                JumpServe
               </p>
               <h1 className="mt-3 text-3xl font-semibold text-foreground">
                 No parent run data found

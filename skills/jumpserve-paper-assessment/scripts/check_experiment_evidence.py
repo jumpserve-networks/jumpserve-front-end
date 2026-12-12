@@ -186,9 +186,9 @@ def check_shareable_text(bundle):
     visit(bundle, "")
 
 
-def check_bundle(bundle_path, *, shareable=False, require_protocol=False):
+def check_bundle(bundle_path, *, shareable=False, require_protocol=False, draft_path=None):
     bundle_path = bundle_path.resolve(strict=True)
-    bundle = json.loads(bundle_path.read_bytes())
+    bundle = json.loads((draft_path or bundle_path).read_bytes())
     if shareable:
         check_shareable_text(bundle)
     protocol_path = bundle_path.parent / PROTOCOL_FILE
@@ -233,15 +233,18 @@ def main():
     mode.add_argument("--protocol-only", action="store_true", help="Validate a planned experiment protocol and print its SHA-256.")
     mode.add_argument("--require-protocol", action="store_true", help="Require a frozen protocol beside the assessment bundle.")
     parser.add_argument("--expected-sha256", help="Check the exact frozen bytes in protocol-only mode.")
+    parser.add_argument("--draft", type=Path, help="Validate draft report bytes against evidence beside the assessment path.")
     args = parser.parse_args()
     if args.expected_sha256 is not None and not args.protocol_only:
         parser.error("--expected-sha256 requires --protocol-only.")
+    if args.draft is not None and not args.require_protocol:
+        parser.error("--draft requires --require-protocol.")
     try:
         if args.protocol_only:
             _, digest = check_protocol(args.artifact, args.expected_sha256)
             print(digest)
             return
-        count = check_bundle(args.artifact, shareable=True, require_protocol=args.require_protocol)
+        count = check_bundle(args.artifact, shareable=True, require_protocol=args.require_protocol, draft_path=args.draft)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Checked shareable bundle text and verified evidence for {count} experiment runs.")

@@ -23,8 +23,8 @@ export async function generateMetadata({
   return {
     title: {
       absolute: Number.isInteger(parentRunId)
-        ? `Jumpserve | ${parentRunId}`
-        : "Jumpserve",
+        ? `JumpServe | ${parentRunId}`
+        : "JumpServe",
     },
   };
 }
@@ -77,7 +77,7 @@ export default async function ParentRunPage({
         <div className="relative z-10 mx-auto flex w-full items-start justify-center py-3 sm:py-8">
           <section className="content-panel w-full max-w-4xl rounded-lg border border-border bg-card p-10 text-center">
             <p className="text-xs font-semibold tracking-normal text-primary">
-              Jumpserve
+              JumpServe
             </p>
             <h1 className="mt-3 text-3xl font-semibold text-foreground">
               No parent run data found
@@ -97,7 +97,7 @@ export default async function ParentRunPage({
         <section className="content-panel w-full max-w-6xl rounded-lg border border-border bg-card p-4 sm:rounded-lg sm:p-8">
           <div className="mb-6 border-b border-border pb-2.5 sm:mb-8 sm:pb-3">
             <p className="mb-3 text-xs font-semibold tracking-normal text-primary">
-              Jumpserve
+              JumpServe
             </p>
             <div className="mb-5 flex items-center justify-between gap-3">
               <Link

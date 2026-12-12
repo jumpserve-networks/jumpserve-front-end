@@ -63,6 +63,8 @@ def main():
     roots = ["build.log", "worker.log", f"case/{args.role}", f"case/{args.role}.log"]
     if args.role == "verifier":
         roots.extend(("case/preflight.log", "case/preflight.json"))
+    else:
+        roots.append("case/generator-repair.log")
     write_archive(sys.stdout.buffer, roots, args.max_bytes, args.max_entries)
 
 

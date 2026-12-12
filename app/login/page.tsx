@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader } from "@/app/components/ui/card";
 
 export const metadata: Metadata = {
   title: "Sign In",
-  description: "Sign in to access Jumpserve.",
+  description: "Sign in to access JumpServe.",
 };
 
 type LoginPageProps = {

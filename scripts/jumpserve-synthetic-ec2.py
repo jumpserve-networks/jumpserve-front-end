@@ -128,6 +128,8 @@ def extract_outputs(stream, destination, role):
     files = {f"case/{role}.log", "build.log", "worker.log"}
     if role == "verifier":
         files.update(("case/preflight.log", "case/preflight.json"))
+    else:
+        files.add("case/generator-repair.log")
     seen = set()
     size = 0
     with tarfile.open(fileobj=stream, mode="r|gz") as archive:

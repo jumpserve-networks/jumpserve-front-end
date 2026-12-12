@@ -35,8 +35,8 @@ const doc = async options => new JSDOM(renderToStaticMarkup(await Page(options))
 const card = (document, label) => [...document.querySelectorAll('article')].find(node => node.querySelector('p')?.textContent === label)?.lastElementChild.textContent;
 
 test('parent-run metadata uses the recorded integer identity and does not query data', async () => {
-  assert.deepEqual(await generateMetadata(props()), {title: {absolute: 'Jumpserve | 42'}});
-  assert.deepEqual(await generateMetadata(props('invalid')), {title: {absolute: 'Jumpserve'}}); assert.deepEqual(reads, []);
+  assert.deepEqual(await generateMetadata(props()), {title: {absolute: 'JumpServe | 42'}});
+  assert.deepEqual(await generateMetadata(props('invalid')), {title: {absolute: 'JumpServe'}}); assert.deepEqual(reads, []);
 });
 
 test('invalid run identities stop at notFound before any data request', async () => {
