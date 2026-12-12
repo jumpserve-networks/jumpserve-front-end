@@ -139,7 +139,10 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   chatInitiallyOpen?: boolean;
 }) {
   const router = useRouter();
-  const { runs, track } = useUploadedAssessments();
+  const { runs, track, progressRequest, clearProgressRequest } = useUploadedAssessments();
+  const progressPanel = useRef<HTMLElement>(null);
+  const progressBorder = useRef<SVGRectElement>(null);
+  const highlight = useRef<Animation | undefined>(undefined);
   const [starting, setStarting] = useState(false);
   const [visibility, setVisibility] = useState<AssessmentVisibility | undefined>();
   const [error, setError] = useState("");
@@ -158,6 +161,23 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const completed = currentStatus === "completed";
   const active = currentStatus === "queued" || currentStatus === "running";
   const readSourceTitle = !paper && Boolean(currentStatus || verifiedSource);
+
+  useEffect(() => {
+    if (progressRequest?.assessmentId !== assessmentId || progressRequest.ownerId !== ownerId) return;
+    const panel = progressPanel.current;
+    if (!panel) return;
+    panel.scrollIntoView?.({ block: "nearest" });
+    highlight.current?.cancel();
+    highlight.current = progressBorder.current?.animate?.([
+      { strokeDashoffset: "100", opacity: 1 },
+      { strokeDashoffset: "0", opacity: 1, offset: 0.4 },
+      { strokeDashoffset: "0", opacity: 1, offset: 0.75 },
+      { strokeDashoffset: "0", opacity: 0 },
+    ], { duration: 2400, fill: "none" });
+    clearProgressRequest(progressRequest);
+  }, [assessmentId, ownerId, progressRequest, clearProgressRequest]);
+
+  useEffect(() => () => highlight.current?.cancel(), []);
 
   useEffect(() => {
     if (!readSourceTitle) return;
@@ -243,7 +263,11 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     <PaperAssessmentSteps path={path} assessment={completed} implementation={completed} execution={completed} results={completed} />
     <SkillAssessmentHeader paper={paper ?? { title: sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
       step="upload" chatReady={Boolean(paper)} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref ?? sourceDownload} />
-    <section className="content-panel space-y-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
+    <section ref={progressPanel} className="content-panel relative grid scroll-mt-20 gap-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
+      <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible text-primary">
+        <rect ref={progressBorder} width="100%" height="100%" rx={6} pathLength={100} fill="none"
+          stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeDasharray={100} strokeDashoffset={100} opacity={0} />
+      </svg>
       <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
       {currentStatus ? <div className="space-y-3">
         {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}

@@ -1,4 +1,6 @@
 export type Timestamp = string | number | Date | null | undefined;
+const dateFields = { year: "numeric", month: "short", day: "numeric" } as const;
+const timeFields = { hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short" } as const;
 
 export function validTimeZone(value: unknown): string | null {
   if (typeof value !== "string" || !value || value.length > 100 || /^[+-]/.test(value)) return null;
@@ -27,9 +29,17 @@ export function formatDateTime(value: Timestamp, timeZone: string, dateOnly = fa
   if (!date) return "Time unavailable";
   return new Intl.DateTimeFormat("en-US", {
     timeZone: validTimeZone(timeZone) ?? "UTC",
-    year: "numeric", month: "short", day: "numeric",
-    ...(!dateOnly ? { hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short" } as const : {}),
+    ...dateFields,
+    ...(dateOnly ? {} : timeFields),
   }).format(date);
+}
+
+export function formatDateTimeLines(date: Date, timeZone: string) {
+  const zone = validTimeZone(timeZone) ?? "UTC";
+  return {
+    date: new Intl.DateTimeFormat("en-US", { timeZone: zone, ...dateFields }).format(date),
+    time: new Intl.DateTimeFormat("en-US", { timeZone: zone, ...timeFields }).format(date),
+  };
 }
 
 /** Calendar-day filtering follows the display zone, including 23/25-hour DST days. */
