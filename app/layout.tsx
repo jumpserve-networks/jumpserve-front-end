@@ -29,8 +29,8 @@ const geistMono = localFont({
 
 export const metadata: Metadata = {
   title: {
-    default: "Jumpserve",
-    template: "%s | Jumpserve",
+    default: "JumpServe",
+    template: "%s | JumpServe",
   },
   description: "Assess academic research paper claims and test unpublished hypotheses with experiments, measurements and reproducible evidence.",
 };

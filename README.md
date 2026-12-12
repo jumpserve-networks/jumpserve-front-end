@@ -1,4 +1,4 @@
-# Jumpserve Front End
+# JumpServe Front End
 
 ## Project purpose
 

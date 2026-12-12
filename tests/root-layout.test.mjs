@@ -32,7 +32,7 @@ test('root layout preserves document language local font configuration provider 
   assert.ok(document.body.classList.contains('--font-geist-mono'));
   assert.equal(document.querySelector('[data-provider="UserPreferencesProvider"] > [data-provider="PaperUploadsProvider"] > [data-provider="AppShell"] > main').textContent, 'Page content');
   assert.deepEqual(globalThis.__layoutFonts.map(font => [font.variable,font.display,font.weight]), [['--font-geist-sans','swap','100 900'],['--font-geist-mono','swap','100 900']]);
-  assert.equal(metadata.title.template, '%s | Jumpserve');
+  assert.equal(metadata.title.template, '%s | JumpServe');
   assert.match(metadata.description, /experiments, measurements and reproducible evidence/);
 });
 
