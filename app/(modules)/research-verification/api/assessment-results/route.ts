@@ -1,7 +1,8 @@
 import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
+import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256, isUploadedAssessmentStage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -41,7 +42,8 @@ export async function POST(request: Request) {
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
 
   if (action === "claim_uploaded_assessment" || action === "finish_uploaded_assessment" ||
-      action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone") {
+      action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||
+      action === "record_uploaded_primary_claims") {
     const { lease_id } = input;
     try {
       if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
@@ -54,14 +56,23 @@ export async function POST(request: Request) {
       if (action === "claim_uploaded_assessment" && fields === "action,lease_id,supports_materials" && input.supports_materials === true) {
         return reply({ job: await claimUploadedAssessment(lease_id, true) });
       }
+      if (action === "claim_uploaded_assessment" && fields === "action,lease_id,supports_materials,supports_primary_claims" &&
+          input.supports_materials === true && input.supports_primary_claims === true) {
+        return reply({ job: await claimUploadedAssessment(lease_id, true, true) });
+      }
       if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
       if (action === "record_uploaded_assessment_milestone" && fields === "action,assessment_id,lease_id,stage" &&
           isUploadedAssessmentStage(input.stage)) {
         const recorded = await recordUploadedAssessmentMilestone(assessment_id, lease_id, input.stage);
         return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease is unavailable." }, 409);
       }
-      if (action === "finish_uploaded_assessment" && fields === "action,assessment_id,bundle,lease_id") {
-        const id = await finishUploadedAssessment(assessment_id, lease_id, input.bundle);
+      if (action === "record_uploaded_primary_claims" && fields === "action,assessment_id,inventory,lease_id") {
+        const recorded = await recordUploadedPrimaryClaims(assessment_id, lease_id, input.inventory);
+        return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease or claim inventory is unavailable." }, 409);
+      }
+      if (action === "finish_uploaded_assessment" &&
+          (fields === "action,assessment_id,bundle,lease_id" || fields === "action,assessment_id,bundle,coverage,lease_id")) {
+        const id = await finishUploadedAssessment(assessment_id, lease_id, input.bundle, input.coverage);
         return id ? saved({ assessment_id, generator_result_id: id }) : reply({ error: "The assessment lease is unavailable." }, 409);
       }
       if (action === "fail_uploaded_assessment" && fields === "action,assessment_id,lease_id") {
@@ -69,7 +80,8 @@ export async function POST(request: Request) {
         return reply({ status: "recorded" });
       }
       return reply({ error: "Invalid assessment run operation." }, 400);
-    } catch {
+    } catch (error) {
+      if (error instanceof PrimaryClaimError) return reply({ error: error.message }, 422);
       return reply({ error: "JumpServe could not record the assessment run update." }, 503);
     }
   }

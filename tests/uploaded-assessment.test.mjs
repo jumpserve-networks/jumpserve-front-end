@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedPrimaryClaims } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -517,5 +517,24 @@ test('only a scoped coordinator with the active lease can record an allowed stag
   assert.equal((await post({ ...body, command: 'extra field' }, bearer)).status, 400);
   assert.equal(writes.mock.callCount(), 0);
   assert.equal((await post({ ...body, lease_id: assessmentId }, bearer)).status, 409);
+  assert.deepEqual(await (await post(body, bearer)).json(), { status: 'recorded' });
+});
+
+test('primary claim checkpoints require coordinator access and pass only validated inventory to Supabase', async t => {
+  mockSupabaseEnvironment(t);
+  const claim = { id: 'delay', page: 4, claim: 'Delay increases RTT.',
+    criterion: 'Measure the effect of configured delay on RTT.', scope: 'An unloaded link.' };
+  const body = { action: 'record_uploaded_primary_claims', assessment_id: assessmentId, lease_id: leaseId, inventory: [claim] };
+  const post = (value, bearer) => worker(request('/research-verification/api/assessment-results', value, bearer, key));
+  const writes = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).pathname, '/rest/v1/rpc/research_record_uploaded_primary_claims');
+    const input = JSON.parse(options.body);
+    assert.deepEqual(input, { p_assessment: assessmentId, p_lease: leaseId, p_inventory: [claim] });
+    return Response.json(true);
+  });
+  const bearer = '1'.repeat(43);
+  assert.equal((await post(body, '2'.repeat(43))).status, 403);
+  assert.equal((await post({ ...body, inventory: [{ ...claim, page: 0 }] }, bearer)).status, 422);
+  assert.equal(writes.mock.callCount(), 0);
   assert.deepEqual(await (await post(body, bearer)).json(), { status: 'recorded' });
 });

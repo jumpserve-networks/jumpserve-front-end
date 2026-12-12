@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { readWorkerMilestones, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+import { readWorkerMilestones, readWorkerPrimaryClaims, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
 
 const volumes = Array.from({ length: 20 }, (_, index) => `vol-${index.toString(16).padStart(17, '0')}`);
 const network = {
@@ -29,6 +29,20 @@ test('the uploaded assessment publishes only fixed worker stages from complete l
   assert.deepEqual(await readWorkerMilestones(file), ['preparing_worker', 'generating']);
   await writeFile(file, '\n', { flag: 'a' });
   assert.deepEqual(await readWorkerMilestones(file), ['preparing_worker', 'generating', 'collecting']);
+});
+
+test('the coordinator reads the private checkpoint only after receiving its full worker frame', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'jumpserve-claim-checkpoint-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'activity.jsonl');
+  const inventory = [{ id: 'delay', page: 7, claim: 'Delay increases RTT.',
+    criterion: 'Measure the effect of a configured delay on round trip time.', scope: 'An isolated link.' }];
+  const event = JSON.stringify({ kind: 'primary_claim_inventory', inventory });
+  await writeFile(file, '{"kind":"codex_started"}\n' + event);
+  assert.equal(await readWorkerPrimaryClaims(file), null);
+  await writeFile(file, '\n', { flag: 'a' });
+  assert.deepEqual(await readWorkerPrimaryClaims(file), inventory);
+  assert.deepEqual(await readWorkerMilestones(file), ['generating']);
 });
 
 test('upload workers use the full configured pool and retain single-session compatibility', () => {

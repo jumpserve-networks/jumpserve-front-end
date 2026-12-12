@@ -260,13 +260,19 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       return receipt({ action: 'generator', assessment_id: id, bundle }, 'generator_result_id');
     },
     async claimUploadedAssessment(leaseId, key) {
-      const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId, supports_materials: true }, key);
+      const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId,
+        supports_materials: true, supports_primary_claims: true }, key);
       return response.job;
     },
     recordUploadedAssessmentMilestone: (id, leaseId, stage, key) => post({ action: 'record_uploaded_assessment_milestone',
       assessment_id: id, lease_id: leaseId, stage }, key, 3_000),
-    finishUploadedAssessment: (id, leaseId, bundle, key) => receipt({ action: 'finish_uploaded_assessment',
-      assessment_id: id, lease_id: leaseId, bundle }, 'generator_result_id', key),
+    async recordUploadedPrimaryClaims(id, leaseId, inventory, key) {
+      const response = await post({ action: 'record_uploaded_primary_claims',
+        assessment_id: id, lease_id: leaseId, inventory }, key, 5_000);
+      if (response.status !== 'recorded') throw new Error('JumpServe did not confirm the primary claim checkpoint.');
+    },
+    finishUploadedAssessment: (id, leaseId, bundle, key, coverage) => receipt({ action: 'finish_uploaded_assessment',
+      assessment_id: id, lease_id: leaseId, bundle, coverage }, 'generator_result_id', key),
     failUploadedAssessment: (id, leaseId, key) => post({ action: 'fail_uploaded_assessment',
       assessment_id: id, lease_id: leaseId }, key),
     verifier: (id, assessmentJson, scorecard, version) => receipt({ action: 'verifier', assessment_id: id,

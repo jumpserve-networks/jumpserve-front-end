@@ -127,11 +127,13 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       await copyFile(join(scripts, 'jumpserve-synthetic-ec2-worker.mjs'), join(payload, 'worker.mjs'));
       await copyFile(join(scripts, 'jumpserve-collect-worker-output.py'), join(payload, 'collect-worker-output.py'));
       for (const file of ['jumpserve-synthetic-containers.mjs', 'jumpserve-synthetic-worker-inputs.mjs',
-        'jumpserve-synthetic-activity.mjs', 'jumpserve-synthetic-activity-schema.json', 'jumpserve-synthetic-terminal-proxy.mjs']) {
+        'jumpserve-synthetic-activity.mjs', 'jumpserve-synthetic-activity-schema.json', 'jumpserve-synthetic-terminal-proxy.mjs',
+        'jumpserve-primary-claim-file.mjs']) {
         await copyFile(join(scripts, 'lib', file), join(payload, 'lib', file));
       }
       await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
         ...(offlineExperiments ? { offlineExperiments: true } : {}),
+        ...(input.primaryClaimTracking ? { primaryClaimTracking: true } : {}),
         ...(input.authorArtifacts ? { authorArtifacts: true } : {}),
         ...(input.assessmentMaterials ? { assessmentMaterials: true, followUp: input.followUp === true } : {}),
         ...(isVerifier ? { expected: input.expected, rubric: input.rubric } : { paperSha256: input.paperSha256 }) }),

@@ -7,6 +7,7 @@ import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepository, type MaterialFile, type Materials, type MaterialsReceipt, type MaterialsSnapshot } from "@/lib/assessment-materials";
 import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
+import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, type PrimaryClaim } from "@/lib/assessment-primary-claims";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
 import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -381,12 +382,23 @@ export async function recordUploadedAssessmentMilestone(assessmentId: string, le
   return data === true;
 }
 
-export async function claimUploadedAssessment(lease: string, supportsMaterials = false) {
+export async function recordUploadedPrimaryClaims(assessmentId: string, lease: string, input: unknown) {
+  const inventory = parsePrimaryClaimInventory(input);
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_record_uploaded_primary_claims", {
+    p_assessment: assessmentId, p_lease: lease, p_inventory: inventory,
+  });
+  if (error) throw new Error("JumpServe could not record the primary claim inventory.");
+  return data === true;
+}
+
+export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false) {
   const active = await getSkillInstructions("generator");
   if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
   const db = await serviceDatabase();
-  const { data, error } = await db.rpc("research_claim_uploaded_assessment", {
-    p_lease: lease, p_guidance: active.version_id, ...(supportsMaterials && { p_supports_materials: true }),
+  const { data, error } = await db.rpc(supportsPrimaryClaims ? "research_claim_uploaded_assessment_with_claims" : "research_claim_uploaded_assessment", {
+    p_lease: lease, p_guidance: active.version_id,
+    ...(supportsMaterials && !supportsPrimaryClaims && { p_supports_materials: true }),
   }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string }, { merge: false }>();
   if (error) throw new Error("JumpServe could not claim the next assessment.");
   if (!data) return null;
@@ -418,7 +430,7 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
   }
 }
 
-export async function finishUploadedAssessment(assessmentId: string, lease: string, input: unknown) {
+export async function finishUploadedAssessment(assessmentId: string, lease: string, input: unknown, coverageInput?: unknown) {
   const db = await serviceDatabase();
   const { data, error } = await db.from("research_uploaded_assessment_runs")
     .select("owner_id,status,guidance_version_id,lease_expires_at")
@@ -429,6 +441,14 @@ export async function finishUploadedAssessment(assessmentId: string, lease: stri
   const { bundle: artifact } = prepareAssessmentBundle(input);
   const bundle = { ...artifact, paper: { ...artifact.paper, pdf_copy: true as const } };
   const prepared = prepareAssessmentBundle(bundle);
+  let coverage;
+  if (coverageInput !== undefined) {
+    const { data: inventory, error: inventoryError } = await db.from("research_uploaded_assessment_claims")
+      .select("id:claim_id,page,claim,scope,criterion").eq("assessment_id", assessmentId)
+      .overrideTypes<PrimaryClaim[], { merge: false }>();
+    if (inventoryError) throw new Error("JumpServe could not read the primary claim inventory.");
+    coverage = preparePrimaryClaimCoverage(parsePrimaryClaimInventory(inventory), coverageInput, bundle);
+  }
   if (data.status === "running") {
     const [source, guidance, run] = await Promise.all([
       sourceIdentity(db, data.owner_id, assessmentId),
@@ -442,8 +462,9 @@ export async function finishUploadedAssessment(assessmentId: string, lease: stri
     if (run?.supporting_materials?.target) assertMaterialsTarget(run.supporting_materials.target, bundle.claims);
     await attachStepOnePdf(db, data.owner_id, assessmentId, source);
   }
-  const { data: id, error: saveError } = await db.rpc("research_finish_uploaded_assessment", {
+  const { data: id, error: saveError } = await db.rpc(coverage ? "research_finish_uploaded_assessment_with_claims" : "research_finish_uploaded_assessment", {
     p_assessment: assessmentId, p_lease: lease, p_hash: prepared.hash, p_bundle: prepared.bundle,
+    ...(coverage && { p_coverage: coverage }),
   });
   if (saveError) throw new Error("JumpServe could not save the uploaded assessment.");
   return typeof id === "string" ? id : null;

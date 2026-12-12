@@ -1,10 +1,14 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
+import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
+import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
 import { isPaperSha256 } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
@@ -13,6 +17,7 @@ import { readCheckedGeneratorArtifact, sha256, stageBatchGuidance } from './lib/
 import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2.mjs';
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
+import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const timeoutMs = 65 * 60_000;
@@ -22,34 +27,53 @@ const workerMilestones = {
   results_collecting: 'collecting',
 };
 
-export async function readWorkerMilestones(filename) {
+async function workerActivityLines(filename, limit) {
   const file = await open(filename, 'r');
   try {
     const { size } = await file.stat();
-    const offset = Math.max(0, size - 32_768);
+    const offset = Math.max(0, size - limit);
     const buffer = Buffer.alloc(size - offset);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
     const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
     // Ignore incomplete lines at the edges of the bounded read.
     lines.pop();
     if (offset) lines.shift();
-    const stages = new Set();
-    for (const line of lines) {
-      try {
-        const { kind } = JSON.parse(line);
-        if (typeof kind === 'string' && Object.hasOwn(workerMilestones, kind)) stages.add(workerMilestones[kind]);
-      } catch { /* An invalid log line carries no milestone. */ }
-    }
-    return [...stages];
+    return lines;
   } finally {
     await file.close();
   }
 }
 
-async function withWorkerMilestones(filename, report, run) {
+export async function readWorkerMilestones(filename) {
+  const stages = new Set();
+  for (const line of await workerActivityLines(filename, 32_768)) {
+    try {
+      const { kind } = JSON.parse(line);
+      if (typeof kind === 'string' && Object.hasOwn(workerMilestones, kind)) stages.add(workerMilestones[kind]);
+    } catch { /* An invalid log line carries no milestone. */ }
+  }
+  return [...stages];
+}
+
+export async function readWorkerPrimaryClaims(filename) {
+  for (const line of await workerActivityLines(filename, 512_000)) {
+    // Only the worker host emits this frame. Model stdout is reduced to fixed activity events.
+    if (line.startsWith('{"kind":"primary_claim_inventory",')) return parsePrimaryClaimInventory(JSON.parse(line).inventory);
+  }
+  return null;
+}
+
+async function withWorkerProgress(filename, report, saveInventory, run) {
   const monitor = new AbortController();
+  let inventory;
+  let recorded = false;
   const read = async () => {
     for (const stage of await readWorkerMilestones(filename).catch(() => [])) report(stage);
+    if (recorded) return;
+    inventory ??= await readWorkerPrimaryClaims(filename).catch(() => null);
+    if (inventory) {
+      recorded = await saveInventory(inventory).then(() => true, () => false);
+    }
   };
   const watch = (async () => {
     while (!monitor.signal.aborted) {
@@ -58,12 +82,14 @@ async function withWorkerMilestones(filename, report, run) {
     }
   })();
   try {
-    return await run();
+    await run();
   } finally {
     monitor.abort();
     await watch;
     await read();
   }
+  if (!recorded) throw new Error('The Generator did not save a valid primary claim checkpoint.');
+  return inventory;
 }
 
 export function workerSettings(env) {
@@ -194,16 +220,31 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}.`);
     const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true });
     report('provisioning');
-    await withWorkerMilestones(join(directory, 'ec2-generator', 'activity.jsonl'), report, () =>
-      workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
-        guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(job.materials?.target) }));
+    const target = job.materials?.target;
+    const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), report,
+      async claims => {
+        if (target) assertMaterialsTarget(target, claims);
+        await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
+      }, () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
+        guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
+        primaryClaimTracking: true }));
     report('validating');
     const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, paths, pinned);
+    const bundle = JSON.parse(artifact);
+    if (target) assertMaterialsTarget(target, bundle.claims);
+    const returnedInventory = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(paths.artifactDirectory, primaryInventoryFile)));
+    if (canonicalJson(inventory) !== canonicalJson(returnedInventory)) {
+      throw new Error('The Generator changed its primary claim inventory after checkpointing.');
+    }
+    const coverage = await readPrimaryClaimFile(join(paths.artifactDirectory, primaryCoverageFile));
+    preparePrimaryClaimCoverage(inventory, coverage, bundle);
+    await promisify(execFile)('python3', ['-B',
+      join(snapshot, 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py'),
+      '--require-protocol', join(paths.artifactDirectory, 'jumpserve-assessment.json')], { timeout: 60_000, signal })
+      .catch(() => { throw new Error('The hosted Generator evidence did not pass protocol validation.'); });
     report('saving');
     await flush();
-    const bundle = JSON.parse(artifact);
-    if (job.materials?.target) assertMaterialsTarget(job.materials.target, bundle.claims);
-    await results.finishUploadedAssessment(assessmentId, lease, bundle, key);
+    await results.finishUploadedAssessment(assessmentId, lease, bundle, key, coverage);
     console.log(`Saved uploaded assessment ${assessmentId}.`);
   } catch (error) {
     await flush();

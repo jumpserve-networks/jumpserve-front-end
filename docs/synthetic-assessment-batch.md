@@ -208,6 +208,14 @@ same worker teardown as a training batch. The Generator records unavailable
 external prerequisites as limitations. This flow needs only the paper and the
 Generator.
 
+The Generator checkpoints a page-cited primary claim inventory before
+measurements. The coordinator saves the inventory while the worker runs and
+checks the frozen protocol and evidence at handoff. Each primary claim needs an
+eligible fresh test or a documented blocker with an alternative considered.
+Supabase saves the per-claim evaluations and the completed assessment in one
+transaction. A follow-up retains the selected claim IDs and decision rules, with
+the originating assessment recorded on the follow-up run.
+
 The status page is visible to the uploader. Completion commits the validated
 assessment and Generator result together in Supabase under the original
 assessment ID. Public is selected when the uploader starts an assessment.
@@ -251,7 +259,9 @@ form and coordinator. Release the updated site before the coordinator version
 that claims materials-aware jobs. Older coordinators can still claim ordinary
 uploads. Apply `202612090002_jumpserve_materials_assessment_visibility.sql` and
 release the updated worker instructions before enabling public assessments with
-materials on the site. Install the matching coordinator
+materials on the site. Apply `202612120001_jumpserve_uploaded_primary_claims.sql`
+and release the updated assessment-results API before installing a coordinator
+that records primary claims. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the
