@@ -486,7 +486,12 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
         if (!runs.has(run)) runs.set(run, 'queued');
         return runs.get(run);
       }
-      export function readUploadedAssessmentStatus(owner, assessment) { return runs.get(key(owner, assessment)) ?? null; }`
+      export function readUploadedAssessmentProgress(owner, assessment) {
+        if (!runs.has(key(owner, assessment))) return null;
+        const at = new Date().toISOString();
+        return { status: 'running', requested_at: at, started_at: at, finished_at: null, milestones: { generating: at },
+          worker_heartbeat_at: at, latest_activity: { kind: 'command_started', at } };
+      }`
     ) };
     if (name === '@/lib/synthetic-batch-server') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
       'export class TrainingSetSelectionConflict extends Error {} export const getSyntheticBatchConfiguration = () => ({ ownerId: "fixture-owner" }); export const getTrainingBatchHistorySource = () => ({ kind: "s3" }); export async function readTrainingBatch(source,id,actor){return {id,trainingSet:"training-set-2",status:actor === "other-viewer" ? "running" : "completed"}}; export async function requestSyntheticBatchStart(config,requestId){if(config.ownerId !== "fixture-owner" || !requestId) throw Error("wrong request"); return config.trainingSet === "training-set-2" ? 13 : config.trainingSet === "training-set-1" ? 12 : 14;}'
@@ -536,7 +541,12 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
     assert.equal(queued.status, 'queued');
     assert.deepEqual(await queue(), queued);
     const progress = await batchCall('a', 'get_uploaded_assessment', { assessment_id: id });
-    assert.deepEqual((await progress.json()).result.structuredContent, queued);
+    const progressRecord = (await progress.json()).result.structuredContent;
+    assert.equal(progressRecord.assessment_id, queued.assessment_id);
+    assert.equal(progressRecord.progress_url, queued.progress_url);
+    assert.equal(progressRecord.status, 'running');
+    assert.equal(progressRecord.progress.worker_health.state, 'fresh');
+    assert.equal(progressRecord.progress.latest_activity.label, 'Started a command');
     const foreignProgress = await batchCall('n', 'get_uploaded_assessment', { assessment_id: id });
     assert.equal((await foreignProgress.json()).result.isError, true);
     const viewer = await batchCall('n', 'get_training_batch', { batch_id: 12 });

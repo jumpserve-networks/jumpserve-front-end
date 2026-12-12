@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedPrimaryClaims } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -333,11 +333,13 @@ test('saved follow-ups expose only the ID and title of an accessible parent', as
   assert.equal(ownerParentQueries, 1);
 });
 
-test('progress exposes only the uploader’s recorded milestones and timestamps', async t => {
+test('progress exposes only the uploader’s recorded milestones and safe worker telemetry', async t => {
   mockSupabaseEnvironment(t);
   const requested_at = '2026-11-30T10:00:00Z';
   const started_at = '2026-11-30T10:01:00Z';
   const milestones = { provisioning: '2026-11-30T10:02:00Z', generating: '2026-11-30T10:03:00Z' };
+  const worker_heartbeat_at = '2026-11-30T10:04:00Z';
+  const latest_activity = { kind: 'command_started', at: '2026-11-30T10:03:50Z' };
   const get = bearer => source(new Request(origin + '/research-verification/api/assessment-source?action=progress&assessment_id=' + assessmentId, {
     headers: { Authorization: `Bearer ${bearer}` },
   }));
@@ -345,9 +347,10 @@ test('progress exposes only the uploader’s recorded milestones and timestamps'
     const url = new URL(input);
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
-    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones');
+    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at');
     return Response.json(url.searchParams.get('owner_id') === 'eq.' + uploader ? [{
       status: 'running', requested_at, started_at, finished_at: null, milestones: { ...milestones, private_log: 'discarded' },
+      worker_heartbeat_at, worker_activity_kind: latest_activity.kind, worker_activity_at: latest_activity.at, raw: 'discarded',
     }] : []);
   });
   assert.equal((await get('wrong-session')).status, 401);
@@ -355,7 +358,18 @@ test('progress exposes only the uploader’s recorded milestones and timestamps'
   assert.equal((await get('other-access')).status, 404);
   const response = await get('uploader-access');
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await response.json(), { status: 'running', requested_at, started_at, finished_at: null, milestones });
+  assert.deepEqual(await response.json(), { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity });
+});
+
+test('assessment progress preserves old records when the telemetry columns have yet to be installed', async t => {
+  mockSupabaseEnvironment(t);
+  const existing = { status: 'running', requested_at: '2026-12-12T12:00:00Z', started_at: null, finished_at: null, milestones: {} };
+  t.mock.method(globalThis, 'fetch', async input => new URL(input).searchParams.get('select').includes('worker_heartbeat_at')
+    ? Response.json({ code: '42703', message: 'column worker_heartbeat_at does not exist' }, { status: 400 })
+    : Response.json([existing]));
+  assert.deepEqual(await source(new Request(`${origin}/research-verification/api/assessment-source?action=progress&assessment_id=${assessmentId}`, {
+    headers: { Authorization: 'Bearer uploader-access' },
+  })).then(response => response.json()), { ...existing, worker_heartbeat_at: null, latest_activity: null });
 });
 
 test('the in-progress endpoint queries only active rows for the verified user and follows the ID cursor', async t => {
@@ -518,6 +532,30 @@ test('only a scoped coordinator with the active lease can record an allowed stag
   assert.equal(writes.mock.callCount(), 0);
   assert.equal((await post({ ...body, lease_id: assessmentId }, bearer)).status, 409);
   assert.deepEqual(await (await post(body, bearer)).json(), { status: 'recorded' });
+});
+
+test('worker telemetry accepts only fixed activity codes and timestamps from the leased coordinator', async t => {
+  mockSupabaseEnvironment(t);
+  const worker_heartbeat_at = '2026-12-12T12:00:30Z';
+  const latest_activity = { kind: 'command_completed', at: '2026-12-12T12:00:15Z' };
+  const body = { action: 'record_uploaded_assessment_telemetry', assessment_id: assessmentId, lease_id: leaseId,
+    worker_heartbeat_at, latest_activity };
+  const post = (value, bearer = '1'.repeat(43)) => worker(request('/research-verification/api/assessment-results', value, bearer, key));
+  const writes = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).pathname, '/rest/v1/rpc/research_record_uploaded_assessment_telemetry');
+    const input = JSON.parse(options.body);
+    assert.deepEqual(input, { p_assessment: assessmentId, p_lease: input.p_lease, p_heartbeat_at: worker_heartbeat_at,
+      p_activity_kind: latest_activity.kind, p_activity_at: latest_activity.at });
+    return Response.json(input.p_lease === leaseId);
+  });
+  assert.equal((await post(body, '2'.repeat(43))).status, 403);
+  assert.equal((await post({ ...body, latest_activity: { ...latest_activity, command: 'raw terminal data' } })).status, 400);
+  assert.equal((await post({ ...body, latest_activity: { ...latest_activity, kind: 'constructor' } })).status, 400);
+  assert.equal((await post({ ...body, worker_heartbeat_at: '2026-02-31T12:00:00Z' })).status, 400);
+  assert.equal((await post({ ...body, worker_heartbeat_at: null, latest_activity: null })).status, 400);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal((await post({ ...body, lease_id: assessmentId })).status, 409);
+  assert.deepEqual(await (await post(body)).json(), { status: 'recorded' });
 });
 
 test('primary claim checkpoints require coordinator access and pass only validated inventory to Supabase', async t => {

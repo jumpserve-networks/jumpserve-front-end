@@ -2,9 +2,9 @@ import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
-import { isPaperSha256, isUploadedAssessmentStage } from "@/lib/local-assessment-source";
+import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
 
   if (action === "claim_uploaded_assessment" || action === "finish_uploaded_assessment" ||
       action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||
-      action === "record_uploaded_primary_claims") {
+      action === "record_uploaded_assessment_telemetry" || action === "record_uploaded_primary_claims") {
     const { lease_id } = input;
     try {
       if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
@@ -65,6 +65,18 @@ export async function POST(request: Request) {
           isUploadedAssessmentStage(input.stage)) {
         const recorded = await recordUploadedAssessmentMilestone(assessment_id, lease_id, input.stage);
         return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease is unavailable." }, 409);
+      }
+      if (action === "record_uploaded_assessment_telemetry" && fields === "action,assessment_id,latest_activity,lease_id,worker_heartbeat_at") {
+        const { worker_heartbeat_at, latest_activity } = input;
+        const validHeartbeat = worker_heartbeat_at === null || isWorkerTelemetryTimestamp(worker_heartbeat_at);
+        const validActivity = latest_activity === null || (latest_activity &&
+          Object.keys(latest_activity).sort().join(",") === "at,kind" &&
+          isUploadedAssessmentActivityKind(latest_activity.kind) && isWorkerTelemetryTimestamp(latest_activity.at));
+        if (!validHeartbeat || !validActivity || (worker_heartbeat_at === null && latest_activity === null)) {
+          return reply({ error: "Invalid assessment telemetry." }, 400);
+        }
+        const recorded = await recordUploadedAssessmentTelemetry(assessment_id, lease_id, { worker_heartbeat_at, latest_activity });
+        return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease or telemetry is unavailable." }, 409);
       }
       if (action === "record_uploaded_primary_claims" && fields === "action,assessment_id,inventory,lease_id") {
         const recorded = await recordUploadedPrimaryClaims(assessment_id, lease_id, input.inventory);

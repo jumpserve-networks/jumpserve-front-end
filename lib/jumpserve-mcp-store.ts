@@ -9,7 +9,7 @@ import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepos
 import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, type PrimaryClaim } from "@/lib/assessment-primary-claims";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { isPaperSha256, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus, type UploadedAssessmentTelemetry } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -188,19 +188,28 @@ export async function readUploadedAssessmentStatus(owner: string, assessmentId: 
 
 export async function readUploadedAssessmentProgress(owner: string, assessmentId: string) {
   const db = await serviceDatabase();
-  const { data, error } = await db.from("research_uploaded_assessment_runs")
-    .select("status,requested_at,started_at,finished_at,milestones")
+  const baseColumns = "status,requested_at,started_at,finished_at,milestones";
+  const read = (columns: string) => db.from("research_uploaded_assessment_runs").select(columns)
     .eq("owner_id", owner).eq("assessment_id", assessmentId).maybeSingle()
-    .overrideTypes<UploadedAssessmentRunProgress, { merge: false }>();
+    .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null }, { merge: false }>();
+  let response = await read(`${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`);
+  if (response.error?.code === "42703" && /\bworker_(heartbeat_at|activity_kind|activity_at)\b/.test(response.error.message)) {
+    response = await read(baseColumns);
+  }
+  const { data, error } = response;
   if (error) throw new Error("JumpServe could not load assessment progress.");
   if (!data) return null;
-  const { status, requested_at, started_at, finished_at } = data;
+  const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at } = data;
   const milestones: UploadedAssessmentRunProgress["milestones"] = {};
   for (const stage of uploadedAssessmentStages) {
     const at = data.milestones?.[stage];
     if (typeof at === "string" && Number.isFinite(Date.parse(at))) milestones[stage] = at;
   }
-  return { status, requested_at, started_at, finished_at, milestones };
+  return { status, requested_at, started_at, finished_at, milestones,
+    worker_heartbeat_at: isWorkerTelemetryTimestamp(worker_heartbeat_at) ? worker_heartbeat_at : null,
+    latest_activity: isUploadedAssessmentActivityKind(worker_activity_kind) && isWorkerTelemetryTimestamp(worker_activity_at)
+      ? { kind: worker_activity_kind, at: worker_activity_at } : null,
+  };
 }
 
 function inProgressAssessmentQuery(db: ServiceDatabase, owner: string) {
@@ -379,6 +388,16 @@ export async function recordUploadedAssessmentMilestone(assessmentId: string, le
     p_assessment: assessmentId, p_lease: lease, p_stage: stage,
   });
   if (error) throw new Error("JumpServe could not record assessment progress.");
+  return data === true;
+}
+
+export async function recordUploadedAssessmentTelemetry(assessmentId: string, lease: string, telemetry: UploadedAssessmentTelemetry) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_record_uploaded_assessment_telemetry", {
+    p_assessment: assessmentId, p_lease: lease, p_heartbeat_at: telemetry.worker_heartbeat_at,
+    p_activity_kind: telemetry.latest_activity?.kind ?? null, p_activity_at: telemetry.latest_activity?.at ?? null,
+  });
+  if (error) throw new Error("JumpServe could not record assessment telemetry.");
   return data === true;
 }
 

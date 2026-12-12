@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { readWorkerMilestones, readWorkerPrimaryClaims, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+import { readWorkerProgress, readWorkerPrimaryClaims, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
 
 const volumes = Array.from({ length: 20 }, (_, index) => `vol-${index.toString(16).padStart(17, '0')}`);
 const network = {
@@ -13,22 +13,29 @@ const network = {
   JUMPSERVE_WORKER_SECURITY_GROUP_ID: 'sg-0123456789abcdef0',
 };
 
-test('the uploaded assessment publishes only fixed worker stages from complete log lines', async t => {
+test('the uploaded assessment reads only fixed stages and the newest safe telemetry from complete worker frames', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'jumpserve-upload-progress-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'activity.jsonl');
+  const earlier = '2026-12-12T18:00:00.000Z';
+  const later = '2026-12-12T18:00:30.000Z';
   await writeFile(file, [
     'x'.repeat(33_000),
     '{"kind":"environment_building","secret":"discarded"}',
-    '{"kind":"command_started","program":"python"}',
+    JSON.stringify({ kind: 'command_started', at: later, program: 'python', raw: 'discarded' }),
+    JSON.stringify({ kind: 'command_completed', at: earlier }),
+    JSON.stringify({ kind: 'worker_heartbeat', at: later }),
+    JSON.stringify({ kind: 'worker_heartbeat', at: earlier }),
+    '{"kind":"worker_heartbeat","at":"invalid"}',
     '{"kind":"codex_started"}',
     '{"kind":"codex_started"}',
     '{"kind":"constructor"}',
     '{"kind":"results_collecting"}',
   ].join('\n'));
-  assert.deepEqual(await readWorkerMilestones(file), ['preparing_worker', 'generating']);
+  assert.deepEqual(await readWorkerProgress(file), { stages: ['preparing_worker', 'generating'],
+    worker_heartbeat_at: later, latest_activity: { kind: 'command_started', at: later } });
   await writeFile(file, '\n', { flag: 'a' });
-  assert.deepEqual(await readWorkerMilestones(file), ['preparing_worker', 'generating', 'collecting']);
+  assert.deepEqual((await readWorkerProgress(file)).stages, ['preparing_worker', 'generating', 'collecting']);
 });
 
 test('the coordinator reads the private checkpoint only after receiving its full worker frame', async t => {
@@ -42,7 +49,7 @@ test('the coordinator reads the private checkpoint only after receiving its full
   assert.equal(await readWorkerPrimaryClaims(file), null);
   await writeFile(file, '\n', { flag: 'a' });
   assert.deepEqual(await readWorkerPrimaryClaims(file), inventory);
-  assert.deepEqual(await readWorkerMilestones(file), ['generating']);
+  assert.deepEqual((await readWorkerProgress(file)).stages, ['generating']);
 });
 
 test('upload workers use the full configured pool and retain single-session compatibility', () => {

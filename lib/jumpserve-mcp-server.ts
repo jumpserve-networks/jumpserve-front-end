@@ -9,7 +9,8 @@ import { COACH_REPORT_SCHEMA, prepareCoachReport } from "@/lib/jumpserve-coach";
 import { isSkillRole, SKILL_ROLES, type PublishedSkillInstructions, type SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { TRAINING_BATCH_PATH } from "@/lib/test-modules";
 import { DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingSetId, trainingSetLabels, type TrainingBatch, type TrainingSetId } from "@/lib/training-batch";
-import { isPaperSha256, localAssessmentSourcePage, type LocalAssessmentSource, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, isPaperSha256, localAssessmentSourcePage, uploadedAssessmentActivityLabels, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
 export const DOWNLOAD_ASSESSMENT_PDF_TOOL = "download_assessment_pdf";
@@ -66,7 +67,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   uploadedAssessments?: {
     prepare: (id: string, source: LocalAssessmentSource) => Promise<{ status: "stored" } | { status: "pending"; upload_url: string }>;
     start: (id: string) => Promise<UploadedAssessmentStatus>;
-    get: (id: string) => Promise<UploadedAssessmentStatus | null>;
+    get: (id: string) => Promise<UploadedAssessmentRunProgress | null>;
   };
 }) {
   const server = new Server({ name: "JumpServe", version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -156,7 +157,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
         },
         {
           name: GET_UPLOADED_ASSESSMENT_TOOL,
-          description: "Read the current status of an EC2 assessment of a paper uploaded to your account. A completed status confirms the Generator result was saved in JumpServe.",
+          description: "Read progress for a paper uploaded to your account, including recorded stages, worker heartbeat and latest activity when available. The heartbeat reports worker reachability. The activity reports recorded progress. Completed means the Generator result was saved in JumpServe.",
           inputSchema: { type: "object" as const, additionalProperties: false, required: ["assessment_id"], properties: { assessment_id: assessmentIdSchema } },
           annotations: { title: "Read uploaded assessment progress", readOnlyHint: true },
         },
@@ -165,9 +166,15 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   }));
   const assessmentUrl = (id: string) => new URL(researchAssessmentPath(id), origin).href;
   const trainingBatchUrl = (id: number) => new URL(`${TRAINING_BATCH_PATH}/${id}`, origin).href;
-  const uploadedAssessmentResult = (id: string, status: UploadedAssessmentStatus) =>
+  const uploadedAssessmentResult = (id: string, status: UploadedAssessmentStatus, progress?: UploadedAssessmentRunProgress) =>
     result({ assessment_id: id, status, ...(status === "completed" ? { assessment_url: assessmentUrl(id) }
-      : { progress_url: new URL(localAssessmentSourcePage(id), origin).href }) });
+      : { progress_url: new URL(localAssessmentSourcePage(id), origin).href }),
+      ...(progress && { progress: { ...progress,
+        worker_health: assessmentExpectsWorkerHeartbeat(progress) ? workerHeartbeat(progress.worker_heartbeat_at, Date.now()) : null,
+        latest_activity: progress.latest_activity ? { ...progress.latest_activity,
+          label: uploadedAssessmentActivityLabels[progress.latest_activity.kind] } : null,
+      } }),
+    });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments;
     try {
@@ -183,9 +190,9 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
           return uploadedAssessmentResult(id, await tools.uploadedAssessments.start(id));
         }
         if (params.name === GET_UPLOADED_ASSESSMENT_TOOL && Object.keys(args).length === 1) {
-          const status = await tools.uploadedAssessments.get(id);
-          if (!status) throw new Error("This uploaded assessment was not found in your account.");
-          return uploadedAssessmentResult(id, status);
+          const progress = await tools.uploadedAssessments.get(id);
+          if (!progress) throw new Error("This uploaded assessment was not found in your account.");
+          return uploadedAssessmentResult(id, progress.status, progress);
         }
       }
       if (params.name === GET_TRAINING_BATCH_TOOL && args && Object.keys(args).length === 1 && isTrainingBatchId(args.batch_id)) {

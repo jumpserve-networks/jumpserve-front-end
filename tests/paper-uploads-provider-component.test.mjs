@@ -206,6 +206,8 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  let progressReads = 0;
  let titleReads = 0;
  const started = new Date(Date.now() - 30_000).toISOString();
+ let worker_heartbeat_at;
+ let latest_activity;
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method === 'POST') {
@@ -230,7 +232,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    progressReads++;
    if (!currentStatus || detailError) return Response.json({}, {status:503});
    return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
-     milestones:{provisioning:started, generating:started}});
+     milestones:{provisioning:started, generating:started}, worker_heartbeat_at, latest_activity});
  });
  const polls = new Map();
  let nextTimer = -1;
@@ -334,6 +336,12 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(timeline.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
  assert.equal(timeline.querySelectorAll('time').length, 4);
  assert.ok(within(notice).getByText('Running the Generator'));
+ worker_heartbeat_at = new Date(Date.parse(started) + 1000).toISOString();
+ latest_activity = { kind:'command_started', at:worker_heartbeat_at };
+ await act(async () => poll());
+ assert.ok(within(timeline).getByText('Fresh'));
+ assert.ok(within(timeline).getByText('Started a command'));
+ assert.equal(within(timeline).getByText('Started a command').nextElementSibling.dateTime, latest_activity.at);
  detailError = true;
  await act(async () => poll());
  assert.ok(screen.getByText(/Showing the last recorded progress/));
@@ -355,6 +363,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(screen.queryByText(/^View results$/i), null);
  assert.deepEqual(destinations, [progressPath]);
  assert.ok(screen.getByRole('region',{name:'Assessment timeline'}));
+ assert.equal(within(timeline).queryByText('Worker heartbeat'), null);
  assert.equal(polls.size, 0);
  view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
  assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
