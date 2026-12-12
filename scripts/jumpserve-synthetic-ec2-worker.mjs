@@ -3,10 +3,35 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createContainerWorkers, inspectBatchImage } from './lib/jumpserve-synthetic-containers.mjs';
 import { batchCasePaths, requireReviewPreflight } from './lib/jumpserve-synthetic-worker-inputs.mjs';
+import { primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
 
 const authVolume = '/mnt/jumpserve-codex';
+
+async function withPrimaryClaimInventory(output, onActivity, run) {
+  const controller = new AbortController();
+  const forward = async () => {
+    const inventory = await readPrimaryClaimFile(join(output, primaryInventoryFile)).catch(() => null);
+    if (!Array.isArray(inventory) || !inventory.length) return false;
+    onActivity({ kind: 'primary_claim_inventory', inventory });
+    return true;
+  };
+  const watch = (async () => {
+    while (!controller.signal.aborted) {
+      if (await forward()) return true;
+      await delay(1_000, undefined, { signal: controller.signal }).catch(() => {});
+    }
+    return false;
+  })();
+  try {
+    return await run();
+  } finally {
+    controller.abort();
+    if (!await watch) await forward();
+  }
+}
 
 async function main() {
   const [mode, workdir] = process.argv.slice(2);
@@ -24,6 +49,9 @@ async function main() {
   if (job.offlineExperiments === true && (!chatgpt || job.role !== 'generator' || job.terminal)) {
     throw new Error('Uploaded papers require an isolated Generator and a separate signed-in Codex client.');
   }
+  if (job.primaryClaimTracking && !job.offlineExperiments) {
+    throw new Error('Primary claim tracking requires an isolated uploaded assessment.');
+  }
   const review = batchCasePaths(join(process.cwd(), 'case'));
   const onActivity = chatgpt ? event => console.log(JSON.stringify({ ...event, at: new Date().toISOString() })) : undefined;
   const onTerminal = chatgpt && job.terminal === true ? line => process.stdout.write(line + '\n') : undefined;
@@ -37,6 +65,7 @@ async function main() {
     const paperSha256 = createHash('sha256').update(await readFile(review.paper)).digest('hex');
     if (paperSha256 !== job.paperSha256) throw new Error('The EC2 Generator PDF does not match the staged paper.');
     input = { paper: review.paper, output: review.artifactDirectory, paperSha256, guidance: job.guidance };
+    input.primaryClaimTracking = job.primaryClaimTracking === true;
     if (job.authorArtifacts === true) {
       if (!job.offlineExperiments) throw new Error('Author artifacts require an isolated Generator worker.');
       const { verifyAuthorArtifacts } = await import('./lib/jumpserve-author-artifacts.mjs');
@@ -58,6 +87,8 @@ async function main() {
   }
   if (serve) {
     console.log(JSON.stringify(await workers.serve({ ...input, role: job.role }, workdir)));
+  } else if (job.primaryClaimTracking) {
+    await withPrimaryClaimInventory(input.output, onActivity, () => workers.generate(input));
   } else if (job.role === 'generator') {
     await workers.generate(input);
   } else {
