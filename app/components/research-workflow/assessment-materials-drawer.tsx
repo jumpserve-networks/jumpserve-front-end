@@ -6,7 +6,8 @@ import { Button } from "@/app/components/ui/button";
 import { Checkbox } from "@/app/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
+import { EXPERIMENT_TIME_ERROR, isExperimentMinutes, localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
+import { AssessmentExperimentTime, experimentMinutesFromForm } from "./assessment-experiment-time";
 import { AssessmentMaterialsFields, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { useUploadedAssessments } from "./paper-uploads-provider";
@@ -28,6 +29,11 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
     event.preventDefault();
     if (busy) return;
     const form = new FormData(event.currentTarget);
+    const maxExperimentMinutes = experimentMinutesFromForm(form);
+    if (!isExperimentMinutes(maxExperimentMinutes)) {
+      setError(EXPERIMENT_TIME_ERROR);
+      return;
+    }
     const claimIds = form.getAll("claim").map(String);
     if (!claimIds.length) {
       setError("Choose at least one claim to resume.");
@@ -39,7 +45,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
     try {
       const token = await requireAccessToken("Sign in to resume an experiment.", ownerId);
       const status = await startWithSupportingMaterials({ values: materialsFormValues(form), sourceId: assessmentId,
-        assessmentId: assessment, claimIds, token, visibility });
+        assessmentId: assessment, claimIds, token, visibility, maxExperimentMinutes });
       track({ assessmentId: assessment, ownerId, status, followUp: true });
       router.push(localAssessmentSourcePage(assessment));
     } catch (error) {
@@ -67,6 +73,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
         </fieldset>
         <AssessmentMaterialsFields disabled={busy} />
         <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
+        <AssessmentExperimentTime disabled={busy} />
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         <Button type="submit" disabled={busy}>{busy ? "Preparing follow-up…" : "Resume affected experiments"}</Button>
       </form>

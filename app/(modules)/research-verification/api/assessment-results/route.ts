@@ -60,6 +60,10 @@ export async function POST(request: Request) {
           input.supports_materials === true && input.supports_primary_claims === true) {
         return reply({ job: await claimUploadedAssessment(lease_id, true, true) });
       }
+      if (action === "claim_uploaded_assessment" && fields === "action,lease_id,supports_experiment_time,supports_materials,supports_primary_claims" &&
+          input.supports_materials === true && input.supports_primary_claims === true && input.supports_experiment_time === true) {
+        return reply({ job: await claimUploadedAssessment(lease_id, true, true, true) });
+      }
       if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
       if (action === "record_uploaded_assessment_milestone" && fields === "action,assessment_id,lease_id,stage" &&
           isUploadedAssessmentStage(input.stage)) {

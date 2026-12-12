@@ -21,13 +21,14 @@ export function hasSupportingMaterials(values: ReturnType<typeof materialsFormVa
   return Boolean(values.file || values.url || values.revision || values.clarification || values.repositoryToken);
 }
 
-export async function startWithSupportingMaterials({ values, sourceId, assessmentId, claimIds, token, visibility }: {
+export async function startWithSupportingMaterials({ values, sourceId, assessmentId, claimIds, token, visibility, maxExperimentMinutes }: {
   values: ReturnType<typeof materialsFormValues>;
   sourceId: string;
   assessmentId: string;
   claimIds?: string[];
   token: string;
   visibility: AssessmentVisibility;
+  maxExperimentMinutes: number;
 }) {
   const { file, url, revision, clarification, repositoryToken } = values;
   const repository = url ? parseMaterialRepository({ url, revision }) : null;
@@ -55,7 +56,8 @@ export async function startWithSupportingMaterials({ values, sourceId, assessmen
         file.slice(0, file.size, "application/octet-stream"), { contentType: "application/octet-stream", upsert: false }).catch(() => null);
     }
   }
-  const { status } = await request({ action: "start", visibility, claim_ids: claimIds, file: metadata, repository: repository ?? undefined,
+  const { status } = await request({ action: "start", visibility, max_experiment_minutes: maxExperimentMinutes,
+    claim_ids: claimIds, file: metadata, repository: repository ?? undefined,
     clarification: clarification || undefined, repository_token: repositoryToken || undefined });
   if (!isUploadedAssessmentStatus(status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
   return status;

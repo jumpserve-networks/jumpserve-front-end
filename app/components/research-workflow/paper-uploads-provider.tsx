@@ -35,6 +35,7 @@ type UploadedTransfer = UploadedPaper & {
   status: "uploading" | "upload_failed";
   message: string;
   visibility: AssessmentVisibility;
+  maxExperimentMinutes?: number;
   source?: LocalAssessmentSource;
 };
 type UploadedActivity = UploadedRun | UploadedTransfer;
@@ -194,6 +195,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       if (!progress && run.unavailable) return previous;
       if (progress && !run.unavailable && last?.status === progress.status && last.requested_at === progress.requested_at &&
           last.started_at === progress.started_at && last.finished_at === progress.finished_at &&
+          last.max_experiment_minutes === progress.max_experiment_minutes &&
           last.worker_heartbeat_at === progress.worker_heartbeat_at &&
           last.latest_activity?.kind === progress.latest_activity?.kind && last.latest_activity?.at === progress.latest_activity?.at &&
           uploadedAssessmentStages.every(stage => last.milestones[stage] === progress.milestones[stage])) return previous;

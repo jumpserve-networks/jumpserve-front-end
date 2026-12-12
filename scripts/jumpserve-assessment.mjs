@@ -261,7 +261,7 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
     },
     async claimUploadedAssessment(leaseId, key) {
       const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId,
-        supports_materials: true, supports_primary_claims: true }, key);
+        supports_materials: true, supports_primary_claims: true, supports_experiment_time: true }, key);
       return response.job;
     },
     recordUploadedAssessmentMilestone: (id, leaseId, stage, key) => post({ action: 'record_uploaded_assessment_milestone',

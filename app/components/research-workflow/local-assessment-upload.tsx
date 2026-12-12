@@ -6,22 +6,23 @@ import { WorkerHeartbeatStatus } from "@/app/components/platform-worker-heartbea
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { assessmentExpectsWorkerHeartbeat, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
+import { AssessmentExperimentTime, experimentMinutesFromForm } from "./assessment-experiment-time";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 import { SkillAssessmentHeader, type SkillAssessmentHeaderPaper } from "./skill-assessment-header";
 
-async function requestSource(action: "reserve" | "verify" | "start", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string, visibility?: AssessmentVisibility) {
+async function requestSource(action: "reserve" | "verify" | "start", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string, visibility?: AssessmentVisibility, maxExperimentMinutes?: number) {
   const response = await fetch(LOCAL_ASSESSMENT_SOURCE_API, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ action, assessment_id: assessmentId, sha256, byte_count, visibility }),
+    body: JSON.stringify({ action, assessment_id: assessmentId, sha256, byte_count, visibility, max_experiment_minutes: maxExperimentMinutes }),
   });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) throw new Error(result?.error ?? "JumpServe could not upload the PDF. Try again.");
@@ -48,6 +49,12 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
     setError("");
     setProgress("Checking PDF…");
     const form = new FormData(event.currentTarget);
+    const maxExperimentMinutes = experimentMinutesFromForm(form);
+    if (!isExperimentMinutes(maxExperimentMinutes)) {
+      setError(EXPERIMENT_TIME_ERROR);
+      setProgress("");
+      return;
+    }
     const file = form.get("paper");
     if (!(file instanceof File)) {
       setError("Choose a PDF to upload.");
@@ -59,7 +66,7 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
     const withMaterials = materialsAvailable && hasSupportingMaterials(materials);
     const hostedId = withMaterials ? undefined : crypto.randomUUID();
     function report(message: string) {
-      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "uploading", fileName, message, visibility });
+      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "uploading", fileName, message, visibility, maxExperimentMinutes });
       else setProgress(message);
     }
     if (hostedId) {
@@ -94,14 +101,14 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       }
       verifiedSource = metadata;
       report(withMaterials ? "Preparing supporting materials…" : "Queuing assessment…");
-      const status = withMaterials ? await startWithSupportingMaterials({ values: materials, sourceId: assessmentId, assessmentId, token, visibility })
-        : (await requestSource("start", assessmentId, metadata, token, visibility)).status;
+      const status = withMaterials ? await startWithSupportingMaterials({ values: materials, sourceId: assessmentId, assessmentId, token, visibility, maxExperimentMinutes })
+        : (await requestSource("start", assessmentId, metadata, token, visibility, maxExperimentMinutes)).status;
       if (!isUploadedAssessmentStatus(status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
       track({ assessmentId, ownerId, status, fileName });
       if (withMaterials) startNavigation(() => router.replace(localAssessmentSourcePage(assessmentId)));
     } catch (error) {
       const message = error instanceof Error ? error.message : "JumpServe could not upload the PDF. Try again.";
-      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "upload_failed", fileName, message, visibility, source: verifiedSource });
+      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "upload_failed", fileName, message, visibility, maxExperimentMinutes, source: verifiedSource });
       else setError(message);
     } finally {
       setProgress("");
@@ -118,6 +125,7 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
           <AssessmentMaterialsFields disabled={busy} onChange={() => { reservation.current = null; }} />
         </details> : null}
       <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
+      <AssessmentExperimentTime disabled={busy} />
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={busy}>Upload and start assessment</Button>
         <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening assessment…" : "")}</span>
@@ -206,13 +214,19 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     return () => window.clearInterval(interval);
   }, [refresh, router]);
 
-  async function start() {
+  async function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     if (!hosted || !verifiedSource || starting) return;
+    const maxExperimentMinutes = experimentMinutesFromForm(new FormData(event.currentTarget));
+    if (!isExperimentMinutes(maxExperimentMinutes)) {
+      setError(EXPERIMENT_TIME_ERROR);
+      return;
+    }
     setStarting(true);
     setError("");
     try {
       const token = await requireAccessToken("Sign in with Google to start the assessment.", ownerId);
-      const result = await requestSource("start", assessmentId, verifiedSource, token, selectedVisibility);
+      const result = await requestSource("start", assessmentId, verifiedSource, token, selectedVisibility, maxExperimentMinutes);
       if (isUploadedAssessmentStatus(result.status)) track({ assessmentId, ownerId, status: result.status, paperTitle: sourceTitle ?? undefined });
       else router.refresh();
     } catch (error) {
@@ -252,11 +266,12 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
           className={upload.status === "upload_failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{upload.message}</p> : null}
         {refresh ? <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p> : null}
         {!refresh && !upload && !verifiedSource ? <p className="text-sm text-muted-foreground">No upload progress is available for this assessment.</p> : null}
-        {!refresh && verifiedSource && upload?.status !== "uploading" ? hosted ? <div className="space-y-2">
+        {!refresh && verifiedSource && upload?.status !== "uploading" ? hosted ? <form className="space-y-2" onSubmit={start}>
           <AssessmentVisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
-          <Button onClick={start} disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
+          <AssessmentExperimentTime defaultMinutes={upload?.maxExperimentMinutes} disabled={starting} />
+          <Button type="submit" disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-        </div> : <AssessmentStartUnavailable /> : null}
+        </form> : <AssessmentStartUnavailable /> : null}
       </>}
     </section>
   </>;
@@ -284,6 +299,9 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
         {formatTrainingBatchDuration(Math.max(0, elapsed))} elapsed
       </p> : null}
     </div>
+    {isExperimentMinutes(progress.max_experiment_minutes) ? <p className="text-sm text-muted-foreground">
+      Maximum experiment time <span className="font-medium text-foreground">{formatExperimentMinutes(progress.max_experiment_minutes)}</span>
+    </p> : null}
     <ol className="space-y-2 border-l pl-4">
       {steps.map(({ label, at }, index) => {
         const last = index === steps.length - 1;

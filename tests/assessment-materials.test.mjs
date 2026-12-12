@@ -45,7 +45,7 @@ test('materials route binds uploads and follow-ups to the verified actor and cla
     return args[0] === owner ? { status: 'pending', token: 'signed-upload', path: 'reserved' } : null;
   };
   globalThis.__queueMaterials = async (...args) => {
-    assert.deepEqual(args.slice(1), [original, attempt, { file, repository }, ['C1'], 'private', repositoryToken]);
+    assert.deepEqual(args.slice(1), [original, attempt, { file, repository }, ['C1'], 'private', repositoryToken, 60]);
     return args[0] === owner ? 'queued' : null;
   };
   const start = { action: 'start', file, repository, claim_ids: ['C1'], repository_token: repositoryToken };
@@ -63,12 +63,14 @@ test('materials route binds uploads and follow-ups to the verified actor and cla
 
 test('materials starts validate and preserve the requested assessment visibility', async () => {
   const start = { action: 'start', assessment_id: original, clarification: 'Use the saved baseline.' };
-  globalThis.__queueMaterials = async (_owner, _source, _assessment, _materials, _claims, visibility) => {
+  globalThis.__queueMaterials = async (_owner, _source, _assessment, _materials, _claims, visibility, _token, maxExperimentMinutes) => {
     assert.equal(visibility, 'public');
+    assert.equal(maxExperimentMinutes, 2880);
     return 'queued';
   };
   assert.equal((await post({ ...start, visibility: 'unlisted' }, 'owner')).status, 400);
-  assert.equal((await post({ ...start, visibility: 'public' }, 'owner')).status, 202);
+  assert.equal((await post({ ...start, visibility: 'public', max_experiment_minutes: 2881 }, 'owner')).status, 400);
+  assert.equal((await post({ ...start, visibility: 'public', max_experiment_minutes: 2880 }, 'owner')).status, 202);
   globalThis.__queueMaterials = async () => 'visibility_conflict';
   const conflict = await post({ ...start, visibility: 'private' }, 'owner');
   assert.equal(conflict.status, 409);
