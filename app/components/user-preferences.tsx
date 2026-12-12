@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, us
 import { createClient } from "@/lib/supabase/client";
 import { isGoogleAuthenticatedUser } from "@/lib/auth-provider";
 import { hasResolvedAuthState, readBrowserSession } from "@/lib/browser-auth";
-import { browserTimeZone, formatDateTime, timestampDate, type Timestamp } from "@/lib/date-time";
+import { browserTimeZone, formatDateTime, formatDateTimeLines, timestampDate, type Timestamp } from "@/lib/date-time";
 import { parseProfile, type Profile } from "@/lib/profile";
 
 type Preferences = { userId: string | null; profile: Profile | null; loading: boolean; error: string; refresh: () => void; update: (profile: Profile) => void };
@@ -81,8 +81,15 @@ export function useDateTime() {
   return (value: Timestamp, dateOnly = false) => !timestampDate(value) ? "Time unavailable" : timeZone ? formatDateTime(value, timeZone, dateOnly) : "…";
 }
 
-export function LocalDateTime({ value, fallback = "Time unavailable", dateOnly = false }: { value: Timestamp; fallback?: string; dateOnly?: boolean }) {
+export function LocalDateTime({ value, fallback = "Time unavailable", dateOnly = false, stacked = false }: {
+  value: Timestamp; fallback?: string; dateOnly?: boolean; stacked?: boolean;
+}) {
   const timeZone = useTimeZone();
   const date = timestampDate(value);
-  return date ? <time dateTime={date.toISOString()} title={timeZone ?? undefined}>{timeZone ? formatDateTime(date, timeZone, dateOnly) : "…"}</time> : <span>{fallback}</span>;
+  if (!date) return <span>{fallback}</span>;
+  const lines = stacked && !dateOnly && timeZone ? formatDateTimeLines(date, timeZone) : null;
+  return <time dateTime={date.toISOString()} title={timeZone ?? undefined}>
+    {lines ? <>{lines.date}<br /><span className="text-sm text-muted-foreground">{lines.time}</span></>
+      : timeZone ? formatDateTime(date, timeZone, dateOnly) : "…"}
+  </time>;
 }

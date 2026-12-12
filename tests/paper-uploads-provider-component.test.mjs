@@ -234,10 +234,52 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(screen.queryByText('Assessment queued'), null);
  const progressPath = '/research-verification/assessment/'+assessmentId+'/step/1';
  assert.deepEqual(destinations, [progressPath]);
- assert.equal(screen.getByRole('link', {name:'View progress'}).getAttribute('href'), progressPath);
+ const progressLink = screen.getByRole('link', {name:'View progress'});
+ assert.equal(progressLink.getAttribute('href'), progressPath);
+ const initialUrl = window.location.href;
+ const initialHistory = window.history.state;
+ const flashes = [];
+ const scrolls = [];
+ const prototype = window.Element.prototype;
+ const animationMethods = {
+   scrollIntoView(options) { scrolls.push({ panel: this, options }); },
+   animate(keyframes, options) {
+     const cancel = t.mock.fn();
+     flashes.push({ panel: this, keyframes, options, cancel });
+     return { cancel };
+   },
+ };
+ for (const [name, value] of Object.entries(animationMethods)) {
+   const previous = Object.getOwnPropertyDescriptor(prototype, name);
+   Object.defineProperty(prototype, name, { configurable: true, value });
+   t.after(() => { if (previous) Object.defineProperty(prototype, name, previous); else delete prototype[name]; });
+ }
+ t.after(() => window.history.replaceState(initialHistory, '', initialUrl));
+ let navigationAllowed;
+ document.addEventListener('click', event => {
+   navigationAllowed = !event.defaultPrevented;
+   event.preventDefault();
+ }, { once: true });
+ fireEvent.click(progressLink);
+ assert.equal(navigationAllowed, true);
+ assert.equal(flashes.length, 0);
 
+ window.history.replaceState(null, '', progressPath);
  view.rerender(page(React.createElement(UploadedAssessmentProgress, {assessmentId, ownerId, status:null, hosted:true})));
  assert.ok(screen.getByRole('heading', {name:'Assessment progress'}));
+ const panel = screen.getByRole('region', { name: 'Assessment progress' });
+ const border = panel.querySelector('svg[aria-hidden="true"] rect');
+ assert.deepEqual(scrolls, [{ panel, options: { block: 'nearest' } }]);
+ assert.equal(flashes[0].panel, border);
+ assert.equal(border.getAttribute('opacity'), '0');
+ assert.equal(flashes[0].options.fill, 'none');
+ assert.deepEqual(flashes[0].keyframes.map(({ strokeDashoffset, opacity }) => [strokeDashoffset, opacity]),
+   [['100', 1], ['0', 1], ['0', 1], ['0', 0]]);
+ assert.equal(fireEvent.click(progressLink), false);
+ assert.equal(flashes.length, 2);
+ assert.equal(flashes[0].cancel.mock.callCount(), 1);
+ assert.equal(flashes[1].panel, border);
+ assert.equal(scrolls.length, 2);
  assert.equal(screen.getByRole('navigation',{name:'Assessment steps'}).nextElementSibling,screen.getByRole('heading',{name:'sample.pdf'}).closest('header'));
  assert.equal(screen.getByRole('button', {name:/Chat with AI is available after/}).disabled, true);
  assert.equal(screen.queryByRole('button', {name:'Start assessment',exact:true}), null);

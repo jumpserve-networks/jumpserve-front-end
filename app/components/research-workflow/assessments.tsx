@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import Form from "next/form";
-import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, CircleAlert, CircleDashed, Clock3, FlaskConical, Globe, ListOrdered, ListTree, LoaderCircle, LockKeyhole, Terminal, Upload } from "lucide-react";
 import { LocalDateTime, useUserPreferences } from "@/app/components/user-preferences";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/app/components/ui/badge";
@@ -58,16 +58,24 @@ export function Assessments({ before, mine = false, inProgress = false, name = "
   </main>;
 }
 
-function AssessmentStepBadge({ step, unavailable, paper }: { step: AssessmentStep | null | undefined; unavailable: boolean; paper: PaperAssessment }) {
-  if (paper.run_status) return <Badge variant="secondary">{paper.run_status === "queued" ? "Queued" : "Running"}</Badge>;
-  const label = paper.private_preview ? paper.visibility === "public" ? "Public" : "Private"
-    : step ? assessmentStepLabel(step) : step === null || unavailable ? "Step unavailable" : "Checking step…";
-  return <Badge variant="secondary">{label}</Badge>;
+const assessmentStepIcons = { 1: Upload, 2: ListTree, 3: FlaskConical, 4: Terminal, 5: CheckCircle2 };
+
+function assessmentStatus(paper: PaperAssessment, step: AssessmentStep | null | undefined, unavailable: boolean) {
+  if (paper.run_status === "queued") return { label: "Queued", icon: Clock3, color: "text-warning" };
+  if (paper.run_status === "running") return { label: "Running", icon: LoaderCircle, color: "animate-spin text-primary" };
+  if (paper.private_preview) return paper.visibility === "public"
+    ? { label: "Public", icon: Globe, color: "text-muted-foreground" }
+    : { label: "Private", icon: LockKeyhole, color: "text-muted-foreground" };
+  if (step) return { label: assessmentStepLabel(step), icon: assessmentStepIcons[step],
+    color: step === 5 ? "text-success" : "text-primary" };
+  return step === null || unavailable
+    ? { label: "Step unavailable", icon: CircleAlert, color: "text-warning" }
+    : { label: "Checking step…", icon: CircleDashed, color: "text-muted-foreground" };
 }
 
-function AssessmentClaimCounts({ counts }: { counts?: ClaimCounts | null }) {
-  if (!counts) return <span className="text-xs text-muted-foreground">No claim outcomes recorded</span>;
-  return <dl aria-label="Claim outcomes" className="grid w-fit grid-cols-2 gap-x-4 gap-y-1 text-xs">
+function AssessmentClaimCounts({ counts, className }: { counts?: ClaimCounts | null; className?: string }) {
+  if (!counts) return <span className={cn("text-xs text-muted-foreground", className)}>No claim outcomes recorded</span>;
+  return <dl aria-label="Claim outcomes" className={cn("grid w-fit grid-cols-2 gap-x-4 gap-y-1 text-xs", className)}>
     {CLAIM_OUTCOMES.map(outcome => <div key={outcome} className="flex items-baseline gap-1.5">
       <dt className="order-2 capitalize text-muted-foreground">{outcome}</dt>
       <dd className="font-medium tabular-nums">{counts[outcome]}</dd>
@@ -136,7 +144,6 @@ type AssessmentCursor = string | undefined;
 const newestSort: AssessmentSort = { column: "submitted", direction: "descending" };
 const assessmentColumns = [
   { id: "title", label: "Assessment" },
-  { id: "status", label: "Status" },
   { id: "reproduced", label: "Claim outcomes", sortLabel: "Sort by reproduced claim count" },
   { id: "initiator", label: "Initiated by" },
   { id: "submitted", label: "Submitted" },
@@ -157,6 +164,8 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
   const listCache = useRef<AssessmentListCache>({});
   const requestedSort = view === "table" ? sort : undefined;
   const loadedSort = page?.sort ?? newestSort;
+  const statusSort = loadedSort.column === "status" ? loadedSort.direction : undefined;
+  const StatusSortIcon = statusSort === "ascending" ? ArrowUp : statusSort === "descending" ? ArrowDown : ListOrdered;
   const data = page?.data;
   const paging = page !== null && (page.cursors !== cursors || page.sort !== requestedSort) && !error;
   const sorting = paging && view === "table" && page.sort !== requestedSort;
@@ -266,33 +275,48 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
       {!page ? loadError ?? <p role="status">{name ? "Filtering assessments…" : "Loading paper assessments…"}</p> : <>
         {loadError}
         <div className={cn("relative isolate", view === "table" && page.data.papers.length > 0 && "content-panel rounded-lg border")}>
-        {!page.data.papers.length ? <section aria-busy={paging} className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <Table aria-busy={paging} className="min-w-[58rem]">
+        {!page.data.papers.length ? <section aria-busy={paging} className="content-panel space-y-3 rounded-lg border p-5"><h2 className="font-semibold">{name ? "No assessments match this name" : page.cursors.at(-1) ? "No assessments on this page" : mine ? "You have no assessments yet" : "No paper assessments submitted yet"}</h2>{name ? <Link className="text-sm underline" href={assessmentListPath({ ...options, name: "" })}>Clear name filter</Link> : <Link className="text-sm underline" href={NEW_ASSESSMENT_PATH}>Assess a paper</Link>}</section> : view === "table" ? <Table aria-busy={paging} className="min-w-[44rem] text-base">
           <TableCaption className="sr-only">Assessments</TableCaption>
           <TableHeader><TableRow>{assessmentColumns.map(column => {
             const direction = loadedSort.column === column.id ? loadedSort.direction : undefined;
             const Icon = direction === "ascending" ? ArrowUp : direction === "descending" ? ArrowDown : ArrowUpDown;
             const label = "sortLabel" in column ? column.sortLabel : undefined;
-            return <TableHead key={column.id} scope="col" aria-sort={mine ? undefined : direction}>
-              {mine ? column.label : <Button type="button" size="sm" variant="ghost" className="-ml-2" title={label} onClick={() => sortBy(column.id)}>
-                {column.label}<Icon aria-hidden="true" />
-              </Button>}
+            const title = column.id === "title";
+            return <TableHead key={column.id} scope="col" aria-label={title ? column.label : undefined}
+              className={column.id === "submitted" ? "w-px" : undefined}
+              aria-sort={mine ? undefined : title ? statusSort ?? direction : direction}>
+              {mine ? column.label : <div className="flex items-center gap-1">
+                {title ? <Button type="button" size="icon-sm" variant={statusSort ? "secondary" : "ghost"} className="-ml-1"
+                  aria-label="Sort by status" title="Sort by status" onClick={() => sortBy("status")}>
+                  <StatusSortIcon aria-hidden="true" />
+                </Button> : null}
+                <Button type="button" size="sm" variant="ghost" className={cn("text-base", !title && "-ml-2")} title={label} onClick={() => sortBy(column.id)}>
+                  {column.label}<Icon aria-hidden="true" />
+                </Button>
+              </div>}
             </TableHead>;
           })}{ownerId ? <TableHead scope="col">Actions</TableHead> : null}</TableRow></TableHeader>
           <TableBody>{groups.map(({ id, parent, entries }) => <Fragment key={id}>
             {parent ? <TableRow><TableCell colSpan={assessmentColumns.length + (ownerId ? 1 : 0)}><ParentAssessmentLink parent={parent} /></TableCell></TableRow> : null}
-            {entries.map(({ paper, depth }) => <TableRow key={paper.id} data-paper-id={paper.id} className="relative focus-within:bg-muted/50">
-              <TableCell className="min-w-64 max-w-lg whitespace-normal align-top"><div className="space-y-2" style={depth ? { marginInlineStart: followUpIndent(depth) } : undefined}>
-                <Link className="break-words font-semibold underline after:absolute after:inset-0" href={paper.href} prefetch={paper.private_preview || paper.run_status ? false : undefined}>
-                  {depth ? <span className="sr-only">Follow-up for </span> : null}{paper.displayTitle}
-                </Link>
-                <PaperAuthors authors={paper.authors} loading={paper.authorsLoading} />
-              </div></TableCell>
-              <TableCell className="min-w-44 max-w-56 whitespace-normal align-top"><AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} paper={paper} /></TableCell>
-              <TableCell className="align-top"><AssessmentClaimCounts counts={paper.claim_counts} /></TableCell>
-              <TableCell className="max-w-48 whitespace-normal break-words align-top">{paper.initiated_by ?? "Name unavailable"}</TableCell>
-              <TableCell className="whitespace-normal align-top"><LocalDateTime value={paper.created_at} /></TableCell>
-              {ownerId ? <TableCell className="align-top">{paper.private_preview || paper.run_status ? null : <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} />}</TableCell> : null}
-            </TableRow>)}
+            {entries.map(({ paper, depth }) => {
+              const { label, icon: StatusIcon, color } = assessmentStatus(paper, progress[paper.id], progressError);
+              const statusId = `assessment-status-${paper.id}`;
+              return <TableRow key={paper.id} data-paper-id={paper.id} className="relative focus-within:bg-muted/50">
+                <TableCell className="min-w-64 max-w-lg whitespace-normal align-top"><div className="space-y-1" style={depth ? { marginInlineStart: followUpIndent(depth) } : undefined}>
+                  <Link className="flex items-start gap-2 text-lg leading-snug font-semibold after:absolute after:inset-0" href={paper.href}
+                    prefetch={paper.private_preview || paper.run_status ? false : undefined} title={label} aria-describedby={statusId}>
+                    <StatusIcon aria-hidden="true" className={cn("mt-0.5 size-5 shrink-0", color)} />
+                    <span className="min-w-0 break-words underline">{depth ? <span className="sr-only">Follow-up for </span> : null}{paper.displayTitle}</span>
+                  </Link>
+                  <span id={statusId} className="sr-only">{label}</span>
+                  <div className="pl-7"><PaperAuthors authors={paper.authors} loading={paper.authorsLoading} /></div>
+                </div></TableCell>
+                <TableCell className="whitespace-normal align-top"><AssessmentClaimCounts counts={paper.claim_counts} className="text-sm" /></TableCell>
+                <TableCell className="max-w-48 whitespace-normal break-words align-top">{paper.initiated_by ?? "Name unavailable"}</TableCell>
+                <TableCell className="align-top"><LocalDateTime value={paper.created_at} stacked /></TableCell>
+                {ownerId ? <TableCell className="align-top">{paper.private_preview || paper.run_status ? null : <DeleteAssessment id={paper.id} title={paper.displayTitle} userId={ownerId} onDeleted={() => removed(paper.id)} />}</TableCell> : null}
+              </TableRow>;
+            })}
           </Fragment>)}</TableBody>
         </Table> : <div aria-busy={paging} className="grid items-start gap-4 md:grid-cols-2">{groups.map(({ id, parent, entries }) =>
           <div key={id} className="grid min-w-0 gap-4">
@@ -303,7 +327,7 @@ function AssessmentList({ before: initialBefore, userId, mine, name, view }: { b
                 {depth ? <span className="sr-only">Follow-up for </span> : null}{paper.displayTitle}
               </Link></h2>
               <PaperAuthors authors={paper.authors} loading={paper.authorsLoading} />
-              <AssessmentStepBadge step={progress[paper.id]} unavailable={progressError} paper={paper} />
+              <Badge variant="secondary">{assessmentStatus(paper, progress[paper.id], progressError).label}</Badge>
               <AssessmentClaimCounts counts={paper.claim_counts} />
               <p className="break-words text-xs text-muted-foreground">Initiated by: {paper.initiated_by ?? "Name unavailable"}</p>
               <p className="text-xs text-muted-foreground">Submitted <LocalDateTime value={paper.created_at} /></p>

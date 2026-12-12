@@ -36,12 +36,18 @@ type UploadedTransfer = UploadedPaper & {
   source?: LocalAssessmentSource;
 };
 type UploadedActivity = UploadedRun | UploadedTransfer;
+type ProgressRequest = Pick<UploadedPaper, "assessmentId" | "ownerId">;
 
 function isUploadedTransfer(run: UploadedActivity): run is UploadedTransfer {
   return run.status === "uploading" || run.status === "upload_failed";
 }
 
-const UploadedRuns = createContext<{ runs: UploadedActivity[]; track: (run: UploadedActivity) => void } | null>(null);
+const UploadedRuns = createContext<{
+  runs: UploadedActivity[];
+  track: (run: UploadedActivity) => void;
+  progressRequest: ProgressRequest | null;
+  clearProgressRequest: (request: ProgressRequest) => void;
+} | null>(null);
 
 function MonitorUploadedAssessment({ assessmentId, ownerId, onStatus }: {
   assessmentId: string;
@@ -87,7 +93,11 @@ const uploadedStatus = {
   failed: ["failed", "Open the assessment details to upload the paper again."],
 } as const;
 
-function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedActivity; onDismiss: () => void }) {
+function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
+  run: UploadedActivity;
+  onDismiss: () => void;
+  onViewProgress: () => void;
+}) {
   const transfer = isUploadedTransfer(run);
   const [label, description] = transfer
     ? [run.status === "upload_failed" ? "Assessment could not start" : "Starting assessment", run.message]
@@ -110,7 +120,11 @@ function UploadedAssessmentNotice({ run, onDismiss }: { run: UploadedActivity; o
     {run.fileName ? <p className="break-all text-sm font-medium">{run.fileName}</p> : null}
     <p className="text-sm text-muted-foreground">{unavailable ? "Status is temporarily unavailable. Retrying…" : description}</p>
     <Link prefetch={false} href={completed ? researchAssessmentStepPath(run.assessmentId, "breakdown") : localAssessmentSourcePage(run.assessmentId)}
-      onClick={completed ? onDismiss : undefined} className={buttonVariants({ size: "sm" })}>
+      scroll={pending ? false : undefined} onClick={completed ? onDismiss : pending ? event => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (event.currentTarget.pathname === window.location.pathname) event.preventDefault();
+        onViewProgress();
+      } : undefined} className={buttonVariants({ size: "sm" })}>
       {completed ? "View assessment" : pending ? "View progress" : "View details"}
     </Link>
   </article>;
@@ -135,10 +149,15 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
   const ownerId = useUserPreferences()?.userId ?? null;
   const [previousOwner, setPreviousOwner] = useState(ownerId);
   const [tracked, setTracked] = useState<UploadedActivity[]>([]);
+  const [progressRequest, setProgressRequest] = useState<ProgressRequest | null>(null);
   if (previousOwner !== ownerId) {
     setPreviousOwner(ownerId);
     setTracked(previous => previous.filter(run => run.ownerId === ownerId));
+    setProgressRequest(null);
   }
+  const clearProgressRequest = useCallback((request: ProgressRequest) => {
+    setProgressRequest(current => current === request ? null : current);
+  }, []);
   const track = useCallback((run: UploadedActivity) => {
     setTracked(previous => {
       const existing = previous.find(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId);
@@ -156,7 +175,8 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       return previous.map(item => item === run ? { ...run, status: status ?? run.status, unavailable } : item);
     });
   }, []);
-  const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track }), [ownerId, track, tracked]);
+  const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track,
+    progressRequest, clearProgressRequest }), [ownerId, track, tracked, progressRequest, clearProgressRequest]);
   const visibleRuns = uploaded.runs.filter(run => !run.dismissed);
   const uploading = uploaded.runs.some(run => run.status === "uploading");
   useEffect(() => {
@@ -194,7 +214,8 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
     {uploaded.runs.filter(run => run.status === "queued" || run.status === "running").map(run =>
       <MonitorUploadedAssessment key={run.assessmentId} assessmentId={run.assessmentId} ownerId={run.ownerId} onStatus={setRunStatus} />)}
     {visibleRuns.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
-      {visibleRuns.map(run => <UploadedAssessmentNotice key={run.assessmentId} run={run} onDismiss={() => {
+      {visibleRuns.map(run => <UploadedAssessmentNotice key={run.assessmentId} run={run}
+        onViewProgress={() => setProgressRequest({ assessmentId: run.assessmentId, ownerId: run.ownerId })} onDismiss={() => {
         setTracked(previous => previous.map(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId
           ? { ...item, dismissed: true } : item));
       }} />)}

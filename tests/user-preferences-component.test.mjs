@@ -180,3 +180,13 @@ test('date components retain missing timestamps and use server-stable placeholde
   assert.equal(time.dateTime, '2026-01-01T00:00:00.000Z');
   assert.notEqual(time.textContent, '…');
 });
+
+test('stacked dates put the preferred-zone date above the time and keep one machine-readable timestamp', async t => {
+  setup(t);
+  const { container } = render(React.createElement(LocalDateTime, { value: '2026-01-01T00:00:00Z', stacked: true }), { wrapper });
+  const time = container.querySelector('time');
+  await waitFor(() => assert.equal(time.firstChild.textContent, 'Dec 31, 2025'));
+  assert.equal(time.querySelector('br').nextElementSibling.textContent, '7:00:00 PM EST');
+  assert.equal(time.dateTime, '2026-01-01T00:00:00.000Z');
+  assert.equal(time.title, 'America/New_York');
+});

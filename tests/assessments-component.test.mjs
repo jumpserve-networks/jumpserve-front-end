@@ -375,13 +375,20 @@ test('the Generator and Verifier open their own step details and activity', asyn
   assert.equal(fetch.mock.callCount(), 3);
 });
 
-test('table is the default view and recorded title, initiator, stage and detail link appear', async () => {
+test('the default table shows the stage icon beside the assessment title', async () => {
   show();
   const table = await screen.findByRole('table');
   assert.match(table.textContent, /Fixture Initiator/);
-  await screen.findByText('Step 2 · Paper Breakdown');assert.equal(screen.queryByText('In progress'),null);
+  await screen.findByText('Step 2 · Paper Breakdown');
+  assert.equal(screen.queryByRole('columnheader', { name: 'Status' }), null);
+  assert.equal(within(table).getAllByRole('columnheader').length, 4);
+  assert.ok(table.classList.contains('text-base'));
+  assert.equal(screen.queryByText('In progress'),null);
   assert.equal(screen.queryByText('Not published'),null);
-  assert.equal(screen.getByRole('link', {name: 'Synthetic networking paper'}).getAttribute('href'), `/research-verification/assessment/${id}`);
+  const link = screen.getByRole('link', {name: 'Synthetic networking paper', description: 'Step 2 · Paper Breakdown'});
+  assert.equal(link.getAttribute('href'), `/research-verification/assessment/${id}`);
+  assert.equal(link.title, 'Step 2 · Paper Breakdown');
+  assert.ok(link.querySelector('svg[aria-hidden="true"]'));
   assert.equal(screen.getByRole('button', {name: 'Table'}).getAttribute('aria-current'), 'page');
   assert.equal(screen.getByRole('button', {name: 'All Assessments'}).getAttribute('aria-current'), 'page');
   assert.equal(screen.getByLabelText('Filter by name').getAttribute('type'), 'search');
@@ -557,7 +564,7 @@ test('the table sorts asynchronously, aborts superseded sorts and paginates the 
   const originalRow = await screen.findByRole('link', {name:'Synthetic networking paper'});
   const table = screen.getByRole('table', {name:'Assessments'});
   const header = name => screen.getByRole('columnheader', {name});
-  const sortBy = name => fireEvent.click(within(header(name)).getByRole('button'));
+  const sortBy = name => fireEvent.click(within(header(name)).getByRole('button', {name}));
   assert.equal(header('Submitted').getAttribute('aria-sort'), 'descending');
   sortBy('Assessment');
   const overlay = screen.getByRole('status');
@@ -587,6 +594,12 @@ test('the table sorts asynchronously, aborts superseded sorts and paginates the 
   fireEvent.click(screen.getByRole('button', {name:'Previous'}));
   assert.ok(screen.getByRole('link', {name:'Assessment 11'}));
   assert.equal(buffer.length, 2);
+  assert.equal(window.location.href, url);
+  fireEvent.click(within(header('Assessment')).getByRole('button', {name:'Sort by status'}));
+  await waitFor(() => assert.deepEqual(buffer[2]?.options.sort, {column:'status',direction:'ascending'}));
+  await act(async () => buffer[2].resolve(catalog(ordered)));
+  assert.equal(header('Assessment').getAttribute('aria-sort'), 'ascending');
+  assert.ok(screen.getByRole('link', {name:'Assessment 1'}));
   assert.equal(window.location.href, url);
 });
 
