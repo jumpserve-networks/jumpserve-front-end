@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
-import { isPaperSha256 } from '../lib/local-assessment-source.ts';
+import { isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
@@ -44,15 +44,24 @@ async function workerActivityLines(filename, limit) {
   }
 }
 
-export async function readWorkerMilestones(filename) {
+export async function readWorkerProgress(filename) {
   const stages = new Set();
+  let worker_heartbeat_at = null;
+  let latest_activity = null;
   for (const line of await workerActivityLines(filename, 32_768)) {
     try {
-      const { kind } = JSON.parse(line);
+      const { kind, at } = JSON.parse(line);
       if (typeof kind === 'string' && Object.hasOwn(workerMilestones, kind)) stages.add(workerMilestones[kind]);
-    } catch { /* An invalid log line carries no milestone. */ }
+      if (!isWorkerTelemetryTimestamp(at)) continue;
+      if (kind === 'worker_heartbeat' && (!worker_heartbeat_at || Date.parse(at) > Date.parse(worker_heartbeat_at))) {
+        worker_heartbeat_at = at;
+      }
+      if (isUploadedAssessmentActivityKind(kind) && (!latest_activity || Date.parse(at) >= Date.parse(latest_activity.at))) {
+        latest_activity = { kind, at };
+      }
+    } catch { /* Invalid lines do not carry progress. */ }
   }
-  return [...stages];
+  return { stages: [...stages], worker_heartbeat_at, latest_activity };
 }
 
 export async function readWorkerPrimaryClaims(filename) {
@@ -63,16 +72,28 @@ export async function readWorkerPrimaryClaims(filename) {
   return null;
 }
 
-async function withWorkerProgress(filename, report, saveInventory, run) {
+async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry }, run) {
   const monitor = new AbortController();
   let inventory;
   let recorded = false;
+  let reportedHeartbeat = 0;
+  let reportedActivity = 0;
   const read = async () => {
-    for (const stage of await readWorkerMilestones(filename).catch(() => [])) report(stage);
-    if (recorded) return;
-    inventory ??= await readWorkerPrimaryClaims(filename).catch(() => null);
-    if (inventory) {
-      recorded = await saveInventory(inventory).then(() => true, () => false);
+    const progress = await readWorkerProgress(filename).catch(() => null);
+    for (const stage of progress?.stages ?? []) report(stage);
+    if (!recorded) {
+      inventory ??= await readWorkerPrimaryClaims(filename).catch(() => null);
+      if (inventory) recorded = await saveInventory(inventory).then(() => true, () => false);
+    }
+    if (!progress) return;
+    const heartbeatAt = Date.parse(progress.worker_heartbeat_at);
+    const activityAt = Date.parse(progress.latest_activity?.at);
+    const worker_heartbeat_at = heartbeatAt > reportedHeartbeat ? progress.worker_heartbeat_at : null;
+    const latest_activity = activityAt > reportedActivity ? progress.latest_activity : null;
+    if ((worker_heartbeat_at || latest_activity) &&
+        await saveTelemetry({ worker_heartbeat_at, latest_activity }).catch(() => false)) {
+      if (worker_heartbeat_at) reportedHeartbeat = heartbeatAt;
+      if (latest_activity) reportedActivity = activityAt;
     }
   };
   const watch = (async () => {
@@ -221,11 +242,14 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, model: null, offlineExperiments: true });
     report('provisioning');
     const target = job.materials?.target;
-    const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), report,
-      async claims => {
+    const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), {
+      report,
+      async saveInventory(claims) {
         if (target) assertMaterialsTarget(target, claims);
         await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
-      }, () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
+      },
+      saveTelemetry: telemetry => results.recordUploadedAssessmentTelemetry(assessmentId, lease, telemetry, key),
+    }, () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
         guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
         primaryClaimTracking: true }));
     report('validating');

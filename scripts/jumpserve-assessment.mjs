@@ -266,6 +266,11 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
     },
     recordUploadedAssessmentMilestone: (id, leaseId, stage, key) => post({ action: 'record_uploaded_assessment_milestone',
       assessment_id: id, lease_id: leaseId, stage }, key, 3_000),
+    async recordUploadedAssessmentTelemetry(id, leaseId, telemetry, key) {
+      const response = await post({ action: 'record_uploaded_assessment_telemetry', assessment_id: id, lease_id: leaseId,
+        worker_heartbeat_at: telemetry.worker_heartbeat_at, latest_activity: telemetry.latest_activity }, key, 3_000);
+      return response.status === 'recorded';
+    },
     async recordUploadedPrimaryClaims(id, leaseId, inventory, key) {
       const response = await post({ action: 'record_uploaded_primary_claims',
         assessment_id: id, lease_id: leaseId, inventory }, key, 5_000);

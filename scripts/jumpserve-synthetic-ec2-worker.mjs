@@ -87,8 +87,16 @@ async function main() {
   }
   if (serve) {
     console.log(JSON.stringify(await workers.serve({ ...input, role: job.role }, workdir)));
-  } else if (job.primaryClaimTracking) {
-    await withPrimaryClaimInventory(input.output, onActivity, () => workers.generate(input));
+  } else if (job.offlineExperiments) {
+    const heartbeat = () => onActivity({ kind: 'worker_heartbeat' });
+    heartbeat();
+    const timer = setInterval(heartbeat, 30_000).unref();
+    try {
+      if (job.primaryClaimTracking) await withPrimaryClaimInventory(input.output, onActivity, () => workers.generate(input));
+      else await workers.generate(input);
+    } finally {
+      clearInterval(timer);
+    }
   } else if (job.role === 'generator') {
     await workers.generate(input);
   } else {

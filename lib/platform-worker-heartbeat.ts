@@ -7,7 +7,7 @@ export type WorkerHeartbeat = {
 
 // Only recorded, timezone-qualified timestamps are evidence. Date.parse alone
 // also accepts ambiguous dates and silently normalizes invalid calendar days.
-function recordedTime(value: string): number | null {
+export function recordedWorkerTime(value: string): number | null {
   const parts = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
   if (!parts) return null;
   const [, year, month, day, hour, minute, second, , zone] = parts;
@@ -23,7 +23,7 @@ export function workerHeartbeat(seenAt: unknown, now: number | null): WorkerHear
   const unknown = (detail: string): WorkerHeartbeat => ({ state: "unknown", label: "Unavailable", detail, ageSeconds: null });
   if (seenAt === null || seenAt === undefined || seenAt === "") return unknown("No worker heartbeat recorded.");
   if (typeof seenAt !== "string") return unknown("Invalid recorded heartbeat timestamp.");
-  const seen = recordedTime(seenAt);
+  const seen = recordedWorkerTime(seenAt);
   if (seen === null) return unknown("Invalid recorded heartbeat timestamp.");
   if (now === null || !Number.isFinite(now)) return unknown("Waiting for the browser clock to assess freshness.");
   const age = now - seen;

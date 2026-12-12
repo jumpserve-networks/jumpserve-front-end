@@ -1,5 +1,5 @@
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, queueUploadedAssessment, readLocalAssessmentSource, readUploadedAssessmentStatus, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, queueUploadedAssessment, readLocalAssessmentSource, readUploadedAssessmentProgress, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
 import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isUploadedAssessmentWriteRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
 import { isPaperSha256 } from "@/lib/local-assessment-source";
 import { MAX_VERIFIER_REQUEST_BYTES } from "@/lib/jumpserve-verification";
@@ -132,7 +132,7 @@ export async function POST(request: Request) {
         if (!status) throw new Error("JumpServe could not queue the smoke test.");
         return status;
       },
-      get: id => readUploadedAssessmentStatus(actor, id),
+      get: id => readUploadedAssessmentProgress(actor, id),
     } } : {}),
   });
   const headers = new Headers(response.headers);

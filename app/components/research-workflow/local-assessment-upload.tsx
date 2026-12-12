@@ -2,10 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
+import { WorkerHeartbeatStatus } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
@@ -273,6 +274,8 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
   const steps = [{ label: "Queued for a worker", at: progress.requested_at }, ...uploadedAssessmentWorkerSteps(progress)];
   const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now : NaN;
   const elapsed = end - Date.parse(progress.requested_at);
+  const activity = progress.latest_activity;
+  const time = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
   return <section aria-label="Assessment timeline" className="space-y-3 border-t pt-4">
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -287,9 +290,20 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
         return <li key={label} aria-current={last && active ? "step" : undefined}
           className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
           <span className={last ? "font-medium" : "text-muted-foreground"}>{label}{last && !active ? " (last recorded stage)" : ""}</span>
-          <time className="tabular-nums text-muted-foreground" dateTime={at}>{new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" })}</time>
+          <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time>
         </li>;
       })}
     </ol>
+    {assessmentExpectsWorkerHeartbeat(progress) ? <div>
+      <h4 className="text-sm font-medium">Worker heartbeat</h4>
+      <WorkerHeartbeatStatus seenAt={progress.worker_heartbeat_at} now={now} />
+    </div> : null}
+    {activity ? <div className="space-y-1">
+      <h4 className="text-sm font-medium">Latest worker activity</h4>
+      <p className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+        <span>{uploadedAssessmentActivityLabels[activity.kind]}</span>
+        <time className="tabular-nums text-muted-foreground" dateTime={activity.at}>{time(activity.at)}</time>
+      </p>
+    </div> : null}
   </section>;
 }

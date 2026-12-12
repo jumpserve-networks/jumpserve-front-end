@@ -1,5 +1,6 @@
 import { researchAssessmentStepPath } from "@/lib/research-pathways";
 import { RESEARCH_WORKFLOW_MODULE_PATH } from "@/lib/test-modules";
+import { recordedWorkerTime } from "@/lib/platform-worker-heartbeat";
 
 export const LOCAL_ASSESSMENT_SOURCE_API = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/assessment-source`;
 export const IN_PROGRESS_ASSESSMENTS_API = `${LOCAL_ASSESSMENT_SOURCE_API}/in-progress`;
@@ -18,13 +19,39 @@ export const uploadedAssessmentStages = [
   "provisioning", "preparing_worker", "generating", "collecting", "validating", "saving",
 ] as const;
 export type UploadedAssessmentStage = typeof uploadedAssessmentStages[number];
+export const uploadedAssessmentActivityLabels = {
+  command_started: "Started a command",
+  command_completed: "Finished a command",
+  file_changed: "Updated a working file",
+  primary_claim_inventory: "Identified primary claims",
+  results_collecting: "Collecting worker output",
+} as const;
+export type UploadedAssessmentActivityKind = keyof typeof uploadedAssessmentActivityLabels;
+export type UploadedAssessmentActivity = { kind: UploadedAssessmentActivityKind; at: string };
+export type UploadedAssessmentTelemetry = {
+  worker_heartbeat_at: string | null;
+  latest_activity: UploadedAssessmentActivity | null;
+};
 export type UploadedAssessmentRunProgress = {
   status: UploadedAssessmentStatus;
   requested_at: string;
   started_at: string | null;
   finished_at: string | null;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
-};
+} & Partial<UploadedAssessmentTelemetry>;
+
+export function isUploadedAssessmentActivityKind(value: unknown): value is UploadedAssessmentActivityKind {
+  return typeof value === "string" && Object.hasOwn(uploadedAssessmentActivityLabels, value);
+}
+
+export function isWorkerTelemetryTimestamp(value: unknown): value is string {
+  return typeof value === "string" && recordedWorkerTime(value) !== null;
+}
+
+export function assessmentExpectsWorkerHeartbeat(progress: UploadedAssessmentRunProgress) {
+  const { generating, collecting, validating, saving } = progress.milestones;
+  return progress.status === "running" && Boolean(generating && !collecting && !validating && !saving);
+}
 const uploadedAssessmentMilestoneLabels: Record<UploadedAssessmentStage, string> = {
   provisioning: "Starting virtual machine",
   preparing_worker: "Preparing worker environment",

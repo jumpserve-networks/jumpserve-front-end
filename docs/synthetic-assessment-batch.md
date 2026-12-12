@@ -225,7 +225,11 @@ owner approval for public sharing. Repeating a start with the same assessment
 ID preserves its original visibility. Raw evidence and worker logs stay on
 the private coordinator under `uploaded-assessments/` in its runs directory.
 `View progress` shows elapsed time and timestamped milestones recorded through
-the active coordinator lease. A failed run retains its last recorded stage.
+the active coordinator lease. During Generator execution, the worker sends a
+heartbeat every 30 seconds. A heartbeat is delayed after 90 seconds. Step 1
+and `get_uploaded_assessment` show worker reachability and the latest recorded
+activity separately. Telemetry stores only the latest timestamps and a fixed
+activity code. A failed run retains its last recorded stage and activity.
 
 To stage approved author data, point `JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY` at
 an operator-curated catalog in the coordinator environment. Each pack is a
@@ -260,8 +264,9 @@ that claims materials-aware jobs. Older coordinators can still claim ordinary
 uploads. Apply `202612090002_jumpserve_materials_assessment_visibility.sql` and
 release the updated worker instructions before enabling public assessments with
 materials on the site. Apply `202612120001_jumpserve_uploaded_primary_claims.sql`
-and release the updated assessment-results API before installing a coordinator
-that records primary claims. Install the matching coordinator
+and `202612120002_jumpserve_uploaded_assessment_telemetry.sql`. Release the updated
+assessment-results API before installing a coordinator that records primary claims
+and worker telemetry. Install the matching coordinator
 package and copy `scripts/jumpserve-uploaded-assessment.service` and
 `scripts/jumpserve-uploaded-assessment.timer` to `/etc/systemd/system/`.
 The service uses the coordinator's existing private results session and the
