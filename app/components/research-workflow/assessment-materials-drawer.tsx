@@ -7,7 +7,7 @@ import { Checkbox } from "@/app/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { EXPERIMENT_TIME_ERROR, isExperimentMinutes, localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
-import { AssessmentExperimentTime, experimentMinutesFromForm } from "./assessment-experiment-time";
+import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { useUploadedAssessments } from "./paper-uploads-provider";
@@ -73,7 +73,7 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
         </fieldset>
         <AssessmentMaterialsFields disabled={busy} />
         <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
-        <AssessmentExperimentTime disabled={busy} />
+        <AssessmentAdvancedOptions disabled={busy} />
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         <Button type="submit" disabled={busy}>{busy ? "Preparing follow-up…" : "Resume affected experiments"}</Button>
       </form>

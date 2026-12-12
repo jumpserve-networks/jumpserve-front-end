@@ -11,7 +11,7 @@ import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
-import { AssessmentExperimentTime, experimentMinutesFromForm } from "./assessment-experiment-time";
+import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
@@ -120,12 +120,15 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       <label htmlFor="assessment-source-pdf" className="text-sm font-medium">Research paper PDF</label>
       <Input id="assessment-source-pdf" name="paper" type="file" accept=".pdf,application/pdf" required disabled={busy} aria-describedby="assessment-source-hint" />
       <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to {LOCAL_ASSESSMENT_PDF_MAX_BYTES / 1_000_000} MB. Your upload is private.</p>
-      {materialsAvailable ? <details className="space-y-3 py-1">
-          <summary className="cursor-pointer text-sm font-medium">Supporting materials (optional)</summary>
+      <AssessmentAdvancedOptions disabled={busy} slider>
+        <div className="border-t pt-3">
+          <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
+        </div>
+        {materialsAvailable ? <section className="space-y-3 border-t pt-3" aria-labelledby="assessment-supporting-materials">
+          <h3 id="assessment-supporting-materials" className="text-sm font-medium">Supporting materials (optional)</h3>
           <AssessmentMaterialsFields disabled={busy} onChange={() => { reservation.current = null; }} />
-        </details> : null}
-      <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
-      <AssessmentExperimentTime disabled={busy} />
+        </section> : null}
+      </AssessmentAdvancedOptions>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={busy}>Upload and start assessment</Button>
         <span role="status" className="text-sm text-muted-foreground">{progress || (pendingNavigation ? "Opening assessment…" : "")}</span>
@@ -268,7 +271,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
         {!refresh && !upload && !verifiedSource ? <p className="text-sm text-muted-foreground">No upload progress is available for this assessment.</p> : null}
         {!refresh && verifiedSource && upload?.status !== "uploading" ? hosted ? <form className="space-y-2" onSubmit={start}>
           <AssessmentVisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
-          <AssessmentExperimentTime defaultMinutes={upload?.maxExperimentMinutes} disabled={starting} />
+          <AssessmentAdvancedOptions defaultMinutes={upload?.maxExperimentMinutes} disabled={starting} />
           <Button type="submit" disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         </form> : <AssessmentStartUnavailable /> : null}
