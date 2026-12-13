@@ -64,7 +64,8 @@ def main():
     if args.role == "verifier":
         roots.extend(("case/preflight.log", "case/preflight.json"))
     else:
-        roots.append("case/generator-repair.log")
+        roots.extend(("case/generator-repair.log", "case/generator-continuation.log",
+                      "case/hosted-capabilities.json", "case/hosted-claim-recovery.json"))
     write_archive(sys.stdout.buffer, roots, args.max_bytes, args.max_entries)
 
 

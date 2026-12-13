@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
 import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
+import { capabilityReceiptFile, continueHostedClaims } from './jumpserve-hosted-claim-continuation.mjs';
 
 const reportFile = 'jumpserve-assessment.json';
 const readReport = path => readPrimaryClaimFile(join(path, reportFile), 650_000);
@@ -56,6 +57,15 @@ export function prepareHostedAssessmentHandoff({ inventory, report, coverage, pa
 
 class ReportValidationError extends Error {}
 
+async function verifyHostedEvidence(evidenceChecker, deadline, report, draft) {
+  const remaining = deadline - Date.now();
+  if (remaining < 1) throw new Error('The assessment deadline elapsed during validation.');
+  await runFile('python3', ['-B', evidenceChecker, '--require-protocol', ...(draft ? ['--draft', draft] : []), report],
+    { timeout: Math.min(60_000, remaining) }).catch(() => {
+    throw new ReportValidationError('The frozen protocol or evidence check failed. Check the report against the retained run receipts.');
+  });
+}
+
 async function finalize({ original, candidate, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline }) {
   const { output, paperSha256, guidance } = input;
   let coverage;
@@ -78,18 +88,15 @@ async function finalize({ original, candidate, checkpointDirectory, inventory, i
   const bundlePath = join(output, reportFile);
   await writeFile(staged, JSON.stringify(bundle), { flag: 'wx', mode: 0o600 });
   try {
-    const remaining = deadline - Date.now();
-    if (remaining < 1) throw new Error('The assessment deadline elapsed during validation.');
-    await runFile('python3', ['-B', evidenceChecker, '--require-protocol', '--draft', staged, bundlePath],
-      { timeout: Math.min(60_000, remaining) }).catch(() => {
-      throw new ReportValidationError('The frozen protocol or evidence check failed. Check the report against the retained run receipts.');
-    });
+    await verifyHostedEvidence(evidenceChecker, deadline, bundlePath, staged);
     if (candidate.directory !== output) {
       // Publish just the checked coverage. All retained protocol and evidence files stay in place.
       await rename(join(candidate.directory, primaryCoverageFile), join(output, primaryCoverageFile));
     }
     await rename(staged, bundlePath);
-    await rename(join(checkpointDirectory, primaryInventoryFile), join(output, primaryInventoryFile));
+    const stagedInventory = join(checkpointDirectory, 'checked-inventory.json');
+    await copyFile(join(checkpointDirectory, primaryInventoryFile), stagedInventory);
+    await rename(stagedInventory, join(output, primaryInventoryFile));
   } finally {
     await rm(staged, { force: true });
   }
@@ -102,6 +109,12 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
   const checkpointDirectory = await mkdtemp(join(workspace, '.claim-checkpoint-'));
   let repairDirectory;
   try {
+    if (input.primaryClaimTracking) {
+      const capabilities = await workers.probeHostedCapabilities(Math.min(55_000, Math.floor(timeoutMs / 5)));
+      const receipt = join(checkpointDirectory, capabilityReceiptFile);
+      await writeFile(receipt, JSON.stringify(capabilities), { flag: 'wx', mode: 0o400 });
+      await copyFile(receipt, join(workspace, capabilityReceiptFile));
+    }
     const inventory = await withFrozenInventory(input.output, checkpointDirectory, onActivity,
       () => workers.generate({ ...input, checkpointDirectory, deadline: deadline - reserve }));
     const original = await readReport(input.output).catch(() => {
@@ -120,6 +133,15 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       await workers.repairGeneratorReport({ paper: input.paper, output: repairDirectory, retainedOutput: input.output,
         checkpointDirectory, deadline: deadline - validationReserve, problem: error.message });
       await finalize({ ...options, candidate: { directory: repairDirectory, report: await readReport(repairDirectory) } });
+    }
+    if (input.primaryClaimTracking) {
+      await continueHostedClaims({ input, workers, checkpointDirectory, deadline,
+        preflightHelper: join(dirname(evidenceChecker), 'claim_preflight.py'),
+        prepareReport: (report, coverage) => prepareHostedAssessmentHandoff({
+          inventory, report, coverage, paperSha256: input.paperSha256, paperBytes, guidance: input.guidance,
+        }),
+        verifyEvidence: report => verifyHostedEvidence(evidenceChecker, deadline, report),
+      });
     }
   } finally {
     if (repairDirectory) await rm(repairDirectory, { recursive: true, force: true });

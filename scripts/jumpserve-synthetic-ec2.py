@@ -129,7 +129,8 @@ def extract_outputs(stream, destination, role):
     if role == "verifier":
         files.update(("case/preflight.log", "case/preflight.json"))
     else:
-        files.add("case/generator-repair.log")
+        files.update(("case/generator-repair.log", "case/generator-continuation.log",
+                      "case/hosted-capabilities.json", "case/hosted-claim-recovery.json"))
     seen = set()
     size = 0
     with tarfile.open(fileobj=stream, mode="r|gz") as archive:

@@ -29,8 +29,12 @@ def planned_acquisitions(protocol):
     scheduled = set()
     seen = set()
     for plan in plans:
-        if not isinstance(plan, dict) or set(plan) != {"id", "experiment_ids", "requires"}:
+        required = {"id", "experiment_ids", "requires"}
+        if not isinstance(plan, dict) or not required <= set(plan) <= required | {"estimated_seconds"}:
             raise ValueError("Each acquisition needs an ID, experiment IDs and requirements.")
+        estimate = plan.get("estimated_seconds")
+        if "estimated_seconds" in plan and (type(estimate) is not int or not 1 <= estimate <= 172800):
+            raise ValueError("An acquisition estimate must be a positive number of seconds within 48 hours.")
         name, experiments, requirements = plan["id"], plan["experiment_ids"], plan["requires"]
         if not valid_id(name) or name in seen:
             raise ValueError("Acquisition IDs must be valid and unique.")
@@ -52,6 +56,9 @@ def planned_acquisitions(protocol):
 
 
 def validate_requirement(value):
+    if (isinstance(value, dict) and set(value) == {"kind", "id"} and
+            value["kind"] == "capability" and valid_id(value["id"])):
+        return "capability", value["id"]
     if isinstance(value, dict) and value.get("kind") == "check":
         if (set(value) == {"kind", "id", "description"} and valid_id(value["id"]) and
                 isinstance(value["description"], str) and value["description"].strip()):
@@ -63,7 +70,7 @@ def validate_requirement(value):
                 value["file"] == Path(value["file"]).name and value["file"] not in {".", "..", "manifest.json"} and
                 ("sha256" not in value or valid_digest(value["sha256"]))):
             return "artifact", value["file"]
-    raise ValueError("Use an approved artifact identity or a named preflight check as a prerequisite.")
+    raise ValueError("Use an approved artifact, a named check or a worker capability as a prerequisite.")
 
 
 def evidence_file(root, name):
@@ -113,7 +120,7 @@ def artifact_identity(directory, files, requirement):
     return {"kind": "artifact", "file": name, "sha256": digest}
 
 
-def check_identity(root, checks, protocol_digest, requirement):
+def check_identity(root, checks, protocol_digest, requirement, environment, capabilities):
     if checks is None:
         raise ValueError("Supply the preflight receipts for the current testbed.")
     name = requirement["id"]
@@ -122,6 +129,8 @@ def check_identity(root, checks, protocol_digest, requirement):
     if (receipt["id"] != name or receipt["protocol_sha256"] != protocol_digest or
             receipt["status"] != "passed"):
         raise ValueError("The current testbed check has not passed for the frozen protocol.")
+    if environment and (receipt.get("environment") != environment or receipt.get("worker_image") != capabilities["image"]):
+        raise ValueError("The check was not recorded on the selected worker environment and image.")
     item = receipt["observation"]
     raw = assessment_file(root, item["path"])
     if not raw.is_relative_to(checks) or raw == path or file_digest(raw) != item["sha256"]:
@@ -129,22 +138,35 @@ def check_identity(root, checks, protocol_digest, requirement):
     return {"kind": "check", "id": name, "sha256": file_digest(path)}
 
 
-def readiness(root, plan, directory, files, checks, protocol_digest):
+def readiness(root, plan, directory, files, checks, protocol_digest, capabilities):
     bindings = []
     blockers = []
+    needed = [item["id"] for item in plan["requires"] if item["kind"] == "capability"]
+    environment = next((name for name in ("executor", "linux-guest")
+                        if needed and all(capabilities.get("profiles", {}).get(name, {}).get(key) for key in needed)), None)
+    if needed:
+        if environment is None:
+            blockers.append({"kind": "capability", "id": "worker-profile",
+                             "reason": "No single probed worker environment supplies the required capabilities.",
+                             "requires": needed})
+        else:
+            bindings.append({"kind": "capabilities", "profile": environment, "image": capabilities["image"],
+                             "checks": {key: capabilities["profiles"][environment][key] for key in needed}})
     for requirement in plan["requires"]:
         kind, key = validate_requirement(requirement)
+        if kind == "capability":
+            continue
         try:
             if kind == "artifact":
                 identity = artifact_identity(directory, files, requirement)
             else:
-                identity = check_identity(root, checks, protocol_digest, requirement)
+                identity = check_identity(root, checks, protocol_digest, requirement, environment, capabilities)
         except (OSError, KeyError, TypeError, ValueError) as error:
             message = str(error) if type(error) is ValueError else "Missing or invalid prerequisite evidence."
             blockers.append({"kind": kind, "id": key, "reason": message, "requirement": requirement})
         else:
             bindings.append(identity)
-    return bindings, blockers
+    return bindings, blockers, environment
 
 
 def checkpoint(root, path, protocol_digest, plan):
@@ -180,6 +202,7 @@ def main():
     parser.add_argument("--expected-sha256", help="Verify the exact frozen protocol digest before proceeding.")
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--checks", type=Path, help="Current receipt directory under evidence/preflight.")
+    parser.add_argument("--capabilities", type=Path, help="Read-only hosted worker capability receipt.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="Print a claim-linked readiness and evidence report.")
     record = commands.add_parser("record", help="Checkpoint retained observations from one completed acquisition.")
@@ -198,6 +221,14 @@ def main():
         checks = args.checks.resolve() if args.checks else None
         if checks is not None and not checks.is_relative_to(root / "evidence" / "preflight"):
             raise ValueError("Preflight receipts must come from a directory under evidence/preflight.")
+        capabilities = read_json(args.capabilities) if args.capabilities else {}
+        if args.capabilities and (not isinstance(capabilities, dict) or capabilities.get("version") != 1 or
+                                  not isinstance(capabilities.get("image"), str) or
+                                  not capabilities["image"].startswith("sha256:") or
+                                  not valid_digest(capabilities["image"][7:]) or
+                                  not isinstance(capabilities.get("profiles"), dict) or
+                                  not all(isinstance(profile, dict) for profile in capabilities["profiles"].values())):
+            raise ValueError("The hosted worker capability receipt is invalid.")
         checkpoints = root / "evidence" / "acquisitions"
         if checkpoints.resolve() != checkpoints:
             raise ValueError("The acquisition checkpoint directory must be inside the assessment workspace.")
@@ -212,7 +243,7 @@ def main():
                 raise ValueError("An acquisition must record distinct observation files.")
             existing = checkpoint(root, path, digest, plan)
             if existing is None:
-                bindings, blockers = readiness(root, plan, directory, files, checks, digest)
+                bindings, blockers, _ = readiness(root, plan, directory, files, checks, digest, capabilities)
                 if blockers:
                     raise ValueError("The acquisition has unmet prerequisites. Check status before recording it.")
                 item = {"version": 1, "protocol_sha256": digest, "acquisition_id": plan["id"],
@@ -235,9 +266,11 @@ def main():
             path = checkpoints / f"{plan['id']}.json"
             try:
                 item = checkpoint(root, path, digest, plan)
-                _, blockers = readiness(root, plan, directory, files, checks, digest) if item is None else ([], [])
+                _, blockers, environment = (readiness(root, plan, directory, files, checks, digest, capabilities)
+                                            if item is None else ([], [], None))
             except (OSError, KeyError, TypeError, ValueError):
                 item = None
+                environment = None
                 blockers = [{"kind": "checkpoint", "id": plan["id"],
                              "reason": "Recover the retained checkpoint and its exact observations before resuming this acquisition."}]
             report["acquisitions"].append({
@@ -245,6 +278,9 @@ def main():
                 "claim_ids": list(dict.fromkeys(claim for exp in plan["experiment_ids"]
                                                for claim in experiments[exp]["claim_ids"])),
                 "state": "recorded" if item else "blocked" if blockers else "ready",
+                "fresh": all(experiments[exp]["mode"] != "replay" for exp in plan["experiment_ids"]),
+                "environment": environment,
+                "estimated_seconds": plan.get("estimated_seconds"),
                 "blockers": blockers, "observations": item["observations"] if item else [],
             })
         print(json.dumps(report, indent=2))
