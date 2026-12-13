@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { cp, lstat, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { canonicalJson, MAX_BUNDLE_BYTES } from '../../lib/jumpserve-assessment-bundle.ts';
@@ -78,14 +79,19 @@ function checkContinuation(original, originalCoverage, bundle, coverage, selecte
 }
 
 async function copyEvidenceTree(source, destination, limits) {
-  await cp(source, destination, { recursive: true, force: false, errorOnExist: true, filter: async path => {
-    const file = await lstat(path);
-    if ((!file.isDirectory() && !file.isFile()) || ++limits.files > 10_000 ||
-        (limits.bytes += file.isFile() ? file.size : 0) > 512 * 1024 * 1024) {
-      throw new Error('Continuation evidence exceeds the retained archive limits.');
-    }
-    return true;
-  } });
+  const file = await lstat(source);
+  if ((!file.isDirectory() && !file.isFile()) || ++limits.files > 10_000 ||
+      (limits.bytes += file.isFile() ? file.size : 0) > 512 * 1024 * 1024) {
+    throw new Error('Continuation evidence exceeds the retained archive limits.');
+  }
+  if (file.isFile()) {
+    await copyFile(source, destination, constants.COPYFILE_EXCL);
+    return;
+  }
+  await mkdir(destination, { recursive: true, mode: 0o700 });
+  for (const name of await readdir(source)) {
+    await copyEvidenceTree(join(source, name), join(destination, name), limits);
+  }
 }
 
 async function recordTimeLimits(report, coverage, plan, output, checkpointDirectory, prepareReport) {
