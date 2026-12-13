@@ -12,7 +12,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async (directory, name) => JSON.parse(await readFile(join(directory, name), 'utf8'));
 const writeJson = (directory, name, value) => writeFile(join(directory, name), JSON.stringify(value));
 
-async function fixture(t) {
+async function fixture(t, acquisition) {
   const directory = await mkdtemp(join(tmpdir(), 'jumpserve-upload-handoff-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const paper = join(directory, 'paper.pdf');
@@ -38,11 +38,19 @@ async function fixture(t) {
     attempts: [{ mode: 'scoped', status: 'partial', detail: 'Only bulk traffic was measured.', run_ids: ['trial'] }],
     blocker: 'The interactive workload was unavailable.' }];
   const evidence = 'bulk,20\n';
+  const bulk = { id: 'bulk', mode: 'adaptation', claim_ids: [claim.id],
+    sources: ['Page 2'], conditions: [{ name: 'workload', value: 'bulk', basis: 'Paper', policy: 'fixed' }],
+    procedure: 'Record throughput.', measurements: 'Mbps', eligibility: 'Matched conditions.', minimum_coverage: 'Both workloads.',
+    decision_rule: claim.criterion, stopping_rule: 'Stop when the observations are recorded.', scope: 'Bulk only.' };
+  const interactive = { ...bulk, id: 'interactive', scope: 'Interactive only.',
+    conditions: [{ name: 'workload', value: 'interactive', basis: 'Paper', policy: 'fixed' }] };
+  if (acquisition) {
+    input.primaryClaimTracking = true;
+    draft.wizard.experiments.push({ ...draft.wizard.experiments[0], id: 'interactive', title: 'Interactive workload' });
+  }
   const protocol = JSON.stringify({ version: 'jumpserve-experiment-protocol-v1', paper_sha256: paperSha256,
-    frozen_at: '2026-12-12T19:59:00Z', experiments: [{ id: 'bulk', mode: 'adaptation', claim_ids: [claim.id],
-      sources: ['Page 2'], conditions: [{ name: 'workload', value: 'bulk', basis: 'Paper', policy: 'fixed' }],
-      procedure: 'Record throughput.', measurements: 'Mbps', eligibility: 'Matched conditions.', minimum_coverage: 'Both workloads.',
-      decision_rule: claim.criterion, stopping_rule: 'Stop when the observations are recorded.', scope: 'Bulk only.' }] });
+    frozen_at: '2026-12-12T19:59:00Z', experiments: acquisition ? [bulk, interactive] : [bulk],
+    ...(acquisition && { acquisitions: [{ id: 'interactive', experiment_ids: ['interactive'], ...acquisition }] }) });
   const receipt = JSON.stringify({ run_id: 'trial', origin: 'testbed', status: 'partial', experiment_id: 'bulk',
     started_at: '2026-12-12T20:00:00Z', finished_at: '2026-12-12T20:00:05Z', command: 'Measure throughput.',
     testbed: 'Isolated fixture.', observations: [{ path: 'evidence/observations.csv', sha256: sha256(evidence) }],
@@ -66,7 +74,7 @@ async function fixture(t) {
     await writeJson(output, 'jumpserve-assessment.json', report);
     await writeJson(output, 'primary-claim-coverage.json', coverage);
   }
-  return { input, output, draft, claim, coverage, generate, onActivity, evidence };
+  return { input, output, draft, claim, coverage, generate, onActivity, evidence, protocol, receipt };
 }
 
 test('hosted handoff reuses the checkpoint and retains scoped coverage without rewriting the claim', async t => {
@@ -109,6 +117,72 @@ test('hosted handoff repairs once and rejects changes to the frozen decision rul
       }
       assert.equal(workers.repairGeneratorReport.mock.callCount(), 1);
       assert.equal(await readFile(join(output, 'evidence', 'observations.csv'), 'utf8'), evidence);
+    });
+  }
+});
+
+test('hosted continuation uses a qualified fallback, retains evidence and records why other acquisitions stop', async t => {
+  for (const scenario of ['available', 'owner-input', 'insufficient-time', 'overwrite', 'stale-measurement']) {
+    await t.test(scenario, async t => {
+      const artifact = { kind: 'artifact', file: 'owner-data.json', source: 'https://example.test/data', revision: 'v1' };
+      const requirement = scenario === 'owner-input' ? artifact : { kind: 'capability', id: 'traffic-control' };
+      const acquisition = { estimated_seconds: scenario === 'insufficient-time' ? 3_600 : 20, requires: [requirement] };
+      const { input, output, draft, coverage, generate, onActivity, evidence, protocol, receipt } = await fixture(t, acquisition);
+      const capabilities = { version: 1, image: `sha256:${'a'.repeat(64)}`,
+        profiles: { executor: { python3: true }, 'linux-guest': { 'traffic-control': true } } };
+      const probe = t.mock.fn(async () => capabilities);
+      const workers = {
+        probeHostedCapabilities: probe,
+        async generate(args) {
+          assert.equal(probe.mock.callCount(), 1);
+          assert.deepEqual(await readJson(args.checkpointDirectory, 'hosted-capabilities.json'), capabilities);
+          await generate(args);
+        },
+        repairGeneratorReport: () => assert.fail('The initial report already passes validation.'),
+        resumeHostedClaims: t.mock.fn(async args => {
+          const plan = await readJson(args.checkpointDirectory, 'continuation.json');
+          assert.deepEqual(plan, [{ id: 'interactive', claim_ids: ['delay'], experiment_ids: ['interactive'],
+            environment: 'linux-guest', estimated_seconds: 20 }]);
+          assert.equal(args.retainedOutput, output);
+          assert.ok(args.deadline > Date.now());
+          const observation = 'interactive,19\n';
+          const originalReceipt = JSON.parse(receipt);
+          const started_at = scenario === 'stale-measurement' ? originalReceipt.started_at : new Date().toISOString();
+          const recoveredReceipt = { ...originalReceipt, run_id: 'trial-2', experiment_id: 'interactive',
+            started_at, finished_at: started_at,
+            observations: [{ path: 'evidence/interactive.csv', sha256: sha256(observation) }] };
+          const resumed = structuredClone(draft);
+          resumed.runs.push({ ...draft.runs[0], id: 'trial-2', experiment_id: 'interactive', configuration: 'Interactive workload.', started_at,
+            artifact_sha256: sha256(JSON.stringify(recoveredReceipt)), measurements: [{ ...draft.runs[0].measurements[0], observed_value: 19 }] });
+          resumed.claims[0].finding = 'Retained partial comparisons for both workloads.';
+          const continuedCoverage = structuredClone(coverage);
+          continuedCoverage[0].attempts.push({ ...coverage[0].attempts[0], detail: 'Interactive workload measured.', run_ids: ['trial-2'] });
+          await mkdir(join(args.output, 'evidence', 'runs'), { recursive: true });
+          await writeFile(join(args.output, 'evidence', 'interactive.csv'), observation);
+          await writeJson(join(args.output, 'evidence', 'runs'), 'trial-2.json', recoveredReceipt);
+          if (scenario === 'overwrite') await writeFile(join(args.output, 'evidence', 'observations.csv'), 'altered\n');
+          await writeJson(args.output, 'jumpserve-assessment.json', resumed);
+          await writeJson(args.output, 'primary-claim-coverage.json', continuedCoverage);
+        }),
+      };
+      await runHostedAssessmentHandoff({ input, evidenceChecker, timeoutMs: 120_000, onActivity, workers });
+      assert.equal(workers.resumeHostedClaims.mock.callCount(), Number(['available', 'overwrite', 'stale-measurement'].includes(scenario)));
+      const saved = await readJson(output, 'jumpserve-assessment.json');
+      assert.deepEqual(saved.runs[0], draft.runs[0]);
+      assert.equal(saved.runs.length, scenario === 'available' ? 2 : 1);
+      assert.equal(await readFile(join(output, 'experiment-protocol.json'), 'utf8'), protocol);
+      assert.equal(await readFile(join(output, 'evidence', 'observations.csv'), 'utf8'), evidence);
+      const decision = await readJson(join(output, '..'), 'hosted-claim-recovery.json');
+      if (scenario === 'available') assert.equal(decision.status, 'added-verified-runs');
+      if (scenario === 'overwrite' || scenario === 'stale-measurement') assert.equal(decision.status, 'retained-original');
+      if (scenario === 'owner-input') {
+        assert.equal(decision.decisions[0].decision, 'prerequisite-unavailable');
+        assert.deepEqual(decision.decisions[0].blockers[0].requirement, artifact);
+      }
+      if (scenario === 'insufficient-time') {
+        assert.equal(decision.decisions[0].decision, 'insufficient-time');
+        assert.match(saved.claims[0].finding, /required an estimated 3600 seconds/);
+      }
     });
   }
 });

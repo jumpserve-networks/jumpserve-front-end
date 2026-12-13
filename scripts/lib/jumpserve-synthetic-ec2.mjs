@@ -15,7 +15,8 @@ const require = createRequire(import.meta.url);
 async function stageHostedAssessmentValidators(payload) {
   const workerScripts = join(payload, 'scripts', 'lib');
   await mkdir(workerScripts, { recursive: true, mode: 0o700 });
-  for (const name of ['register-typescript.mjs', 'jumpserve-primary-claim-file.mjs', 'jumpserve-hosted-assessment-handoff.mjs']) {
+  for (const name of ['register-typescript.mjs', 'jumpserve-primary-claim-file.mjs',
+    'jumpserve-hosted-assessment-handoff.mjs', 'jumpserve-hosted-claim-continuation.mjs']) {
     await copyFile(join(scripts, 'lib', name), join(workerScripts, name));
   }
   for (const name of ['assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',

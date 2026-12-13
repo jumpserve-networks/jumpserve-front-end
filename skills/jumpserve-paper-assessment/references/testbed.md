@@ -108,6 +108,12 @@ acquisition.
   receipt has `id`, `protocol_sha256`, `status` of `passed` or `failed`, and
   `observation` with the raw output's workspace-relative `path` and `sha256`.
   Supply the receipt directory from the current preflight each time.
+- A hosted capability requirement has `kind: "capability"` and an `id` from the
+  worker receipt. The preflight selects a single environment that passed all
+  required capability checks. Supply
+  `--capabilities /claim-checkpoint/hosted-capabilities.json` in hosted runs.
+  Also use `--checks evidence/preflight/current` when the protocol requires
+  paper-specific probes and `--artifacts /author-artifacts` when that pack is mounted.
 
 Run `claim_preflight.py` from the assessment directory with `--expected-sha256`
 and the frozen digest. Pass `--artifacts` for the approved pack and `--checks`

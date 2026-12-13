@@ -904,6 +904,9 @@ if (args[0] === 'port') console.log('127.0.0.1:30123');
 if (args[0] === 'inspect') {
   console.log(JSON.stringify({ [args.at(-1).replace(/-executor$/, '-internal')]: { IPAddress: '172.18.0.2' } }));
 }
+if (args[0] === 'run' && args.some(arg => arg.endsWith(',destination=/probe.sh,readonly'))) {
+  console.log('executor python3\nlinux-guest traffic-control\nlinux-guest unrecognized-capability');
+}
 if (args.includes('--json')) {
   console.log(JSON.stringify({ type: 'turn.started' }));
   const item = { type: 'command_execution', command: "/bin/bash -lc 'python3 private-script.py'", aggregated_output: 'fixture-private-output' };
@@ -1029,6 +1032,21 @@ if (args.includes('--json')) {
   assert.ok(repairExecutor.args.includes(`type=bind,source=${reportOutput},destination=/work`));
   assert.ok(repairExecutor.args.every(arg => !arg.includes(chatgptAuthDirectory)));
   assert.match(repairCalls.find(({ args }) => args[0] === 'start').prompt, /Claim c1 changed its checkpointed criterion/);
+  const capabilities = await hosted.probeHostedCapabilities(30_000);
+  assert.deepEqual(capabilities.profiles, { executor: { python3: true }, 'linux-guest': { 'traffic-control': true } });
+  const { args: probeArgs } = (await calls()).at(-1);
+  assert.equal(probeArgs[probeArgs.indexOf('--network') + 1], 'none');
+  assert.ok(probeArgs.filter(arg => arg.startsWith('type=bind,')).every(arg => arg.endsWith(',readonly')));
+
+  const continuation = join(dirname(volumeOutput), 'continuation');
+  await mkdir(continuation);
+  const beforeContinuation = (await calls()).length;
+  await hosted.resumeHostedClaims({ paper, output: continuation, retainedOutput: volumeOutput, checkpointDirectory,
+    deadline: Date.now() + 30_000 });
+  const resumed = (await calls()).slice(beforeContinuation);
+  assert.ok(resumed.find(({ args }) => args.includes('exec-server')).args
+    .includes(`type=bind,source=${volumeOutput},destination=/retained-assessment,readonly`));
+  assert.match(resumed.find(({ args }) => args[0] === 'start').prompt, /Finish the acquisitions listed in .*continuation\.json/);
 });
 
 test('case-relative Verifier citations pass validation and save privately from a separate review directory', async t => {

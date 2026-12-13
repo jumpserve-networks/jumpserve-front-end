@@ -36,6 +36,33 @@ finding and blocker. Keep the original scope and decision rule in the checkpoint
 Share an acquisition only when it meets the requirements of every linked claim.
 Continue independent work when a different claim is blocked.
 
+### Probe and resume hosted acquisitions
+
+The worker publishes `/claim-checkpoint/hosted-capabilities.json` before
+generation. It identifies the exact worker image and which checks passed in the
+isolated executor and offline Linux guest. Use the
+[claim preflight](testbed.md#preflight-and-resume-claim-comparisons) to check the
+remaining paper-specific prerequisites and select an environment before running
+a comparison. Use the selected Linux guest if the executor lacks the required
+capability and the guest passes the same check.
+
+Plan independent acquisitions in the frozen protocol. Give each a realistic
+`estimated_seconds` covering setup, a usable comparison, and evidence retention.
+List any worker capability as `{ "kind": "capability", "id": "traffic-control" }`.
+Use the worker receipt's capability names. Record other prerequisite checks in
+`evidence/preflight/current/` with the selected `environment` and
+`worker_image` fields from the worker receipt. Use pinned author artifacts
+where supplied.
+Keep replay acquisitions separate from fresh comparisons. Record a completed
+acquisition as soon as it has enough data to satisfy its frozen plan.
+
+At handoff the worker can send one additional pass for still-ready acquisitions
+whose associated claims remain unresolved and whose estimated durations fit.
+That pass reads the frozen protocol, prior report, and retained evidence. It adds
+new measurements under unique paths and retains earlier runs and attempts. Give
+each unresolved claim a concrete blocker. Include the exact missing input for an
+owner-supplied prerequisite, or a realistic duration for a feasible attempt.
+
 ## Record coverage at handoff
 
 Write `primary-claim-coverage.json` as an array with exactly one object per
