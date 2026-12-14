@@ -2,7 +2,7 @@ import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { canCoordinateUploadedAssessments, claimUploadedAssessment, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const { action, assessment_id } = input;
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
 
-  if (action === "claim_uploaded_assessment" || action === "finish_uploaded_assessment" ||
+  if (action === "claim_uploaded_assessment" || action === "claim_uploaded_finalization" || action === "finish_uploaded_assessment" ||
       action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||
       action === "record_uploaded_assessment_telemetry" || action === "record_uploaded_primary_claims") {
     const { lease_id } = input;
@@ -65,6 +65,9 @@ export async function POST(request: Request) {
         return reply({ job: await claimUploadedAssessment(lease_id, true, true, true) });
       }
       if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
+      if (action === "claim_uploaded_finalization" && fields === "action,assessment_id,lease_id") {
+        return reply({ claimed: await claimUploadedFinalization(assessment_id, lease_id) });
+      }
       if (action === "record_uploaded_assessment_milestone" && fields === "action,assessment_id,lease_id,stage" &&
           isUploadedAssessmentStage(input.stage)) {
         const recorded = await recordUploadedAssessmentMilestone(assessment_id, lease_id, input.stage);

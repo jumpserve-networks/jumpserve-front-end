@@ -149,7 +149,8 @@ def extract_outputs(stream, destination, role):
         files.update(("case/preflight.log", "case/preflight.json"))
     else:
         files.update(("case/generator-repair.log", "case/generator-continuation.log",
-                      "case/hosted-capabilities.json", "case/hosted-claim-recovery.json"))
+                      "case/hosted-capabilities.json", "case/hosted-claim-recovery.json",
+                      "case/hosted-finalization.json"))
     seen = set()
     size = 0
     with tarfile.open(fileobj=stream, mode="r|gz") as archive:
@@ -455,15 +456,19 @@ def worker_driver(stage, role, auth, volume, terminal=False, detached=False):
                              remaining(), data=key + b"\n")
     if auth == "worker-chatgpt":
         report_activity(stage, "results_collecting")
-    retrieved = stage / "retrieved"
-    retrieved.mkdir(mode=0o700)
     collect = shlex.join(["python3", "-B", "collect-worker-output.py", role, str(ARCHIVE_LIMIT), str(MAX_FILES)])
     archive_cmd = f"cd {REMOTE} && {collect}"
-    with process_group([*argv, archive_cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL) as process:
-        extract_outputs(process.stdout, retrieved, role)
-        if process.wait(timeout=remaining()):
-            raise RuntimeError(f"Could not retrieve the {role} artifacts from the EC2 instance.")
+    retrieved = stage / "retrieved"
+    with tempfile.TemporaryDirectory(prefix=".collecting-", dir=stage) as scratch:
+        complete = Path(scratch) / "output"
+        complete.mkdir(mode=0o700)
+        with process_group([*argv, archive_cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL) as process:
+            extract_outputs(process.stdout, complete, role)
+            if process.wait(timeout=remaining()):
+                raise RuntimeError(f"Could not retrieve the {role} artifacts from the EC2 instance.")
+        # Publish the complete private copy before returning, including when worker validation failed.
+        complete.rename(retrieved)
     if status:
         raise RuntimeError(f"EC2 {role} worker stopped. See its retrieved logs in {stage}.")
     if auth == "worker-chatgpt":

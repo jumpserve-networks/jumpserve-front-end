@@ -14,6 +14,9 @@ PROTOCOL_FILE = "experiment-protocol.json"
 PROTOCOL_VERSION = "jumpserve-experiment-protocol-v1"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
+REFERENCES = Path(__file__).resolve().parents[1] / "references"
+RUN_TIMESTAMP = re.compile(json.loads((REFERENCES / "assessment.schema.json").read_bytes())
+                           ["properties"]["runs"]["items"]["properties"]["started_at"]["pattern"], re.ASCII)
 TRIAL_ENVIRONMENTS = ("linux-guest", "linux-accelerated")
 REDUCERS = {"mean": fmean, "median": median, "min": min, "max": max, "sum": math.fsum,
             "ln-ratio": lambda values: math.log(max(values)) - math.log(min(values)),
@@ -21,7 +24,7 @@ REDUCERS = {"mean": fmean, "median": median, "min": min, "max": max, "sum": math
 
 
 def utc_timestamp(value):
-    if not isinstance(value, str) or "T" not in value or not value.endswith("Z"):
+    if not isinstance(value, str) or not RUN_TIMESTAMP.fullmatch(value):
         raise ValueError("Run timestamps must be in UTC and end with Z.")
     timestamp = datetime.fromisoformat(value[:-1] + "+00:00")
     if timestamp.tzinfo != timezone.utc:
@@ -129,6 +132,11 @@ def campaign_trial_values(campaign, trial_id, observation):
 def campaign_trial_receipt(root, experiment, trial, protocol_digest):
     relative = Path("evidence/campaigns") / experiment["id"] / trial["id"]
     receipt = json.loads(assessment_file(root, relative / "completed.json").read_bytes())
+    return verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, receipt)
+
+
+def verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, receipt):
+    relative = Path("evidence/campaigns") / experiment["id"] / trial["id"]
     attempt = receipt["attempt"]
     if (receipt["protocol_sha256"] != protocol_digest or receipt["trial_id"] != trial["id"] or
             receipt["parameters"] != trial["parameters"] or receipt["environment"] not in TRIAL_ENVIRONMENTS or
@@ -302,9 +310,8 @@ def schema_fields(schema):
 
 
 def check_shareable_text(bundle):
-    references = Path(__file__).resolve().parents[1] / "references"
-    policy = json.loads((references / "shareable-text.json").read_text(encoding="utf-8"))
-    fields = set(schema_fields(json.loads((references / "assessment.schema.json").read_text(encoding="utf-8"))))
+    policy = json.loads((REFERENCES / "shareable-text.json").read_text(encoding="utf-8"))
+    fields = set(schema_fields(json.loads((REFERENCES / "assessment.schema.json").read_text(encoding="utf-8"))))
     whitespace = policy["whitespaceClass"]
     # Match JavaScript's word boundaries and whitespace in the shared pattern.
     private = policy["privatePattern"].replace(r"\s", f"[{whitespace}]").replace(r"\S", f"[^{whitespace}]")

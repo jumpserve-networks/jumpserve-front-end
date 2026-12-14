@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
@@ -18,8 +18,12 @@ import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
+import { hostedFinalizationFile } from './lib/jumpserve-hosted-assessment-handoff.mjs';
+import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from './lib/jumpserve-uploaded-assessment-recovery.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
+const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
+const evidenceCheckerPath = directory => join(directory, 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py');
 const workerMilestones = {
   environment_building: 'preparing_worker',
   codex_started: 'generating',
@@ -210,6 +214,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   const assessmentId = source?.assessment_id;
   if (!isResearchId(assessmentId)) throw new Error('Invalid uploaded-assessment claim.');
   const reported = new Set();
+  let directory;
   let materialsDirectory;
   let milestoneWrites = Promise.resolve();
   const report = stage => {
@@ -227,9 +232,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       throw new Error('The claimed PDF identity is invalid.');
     }
     const bytes = await downloadInput(source, '/storage/v1/object/sign/research-paper-uploads/local-assessment-sources/', signal);
-    const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
     await mkdir(runs, { recursive: true, mode: 0o700 });
-    const directory = await mkdtemp(join(runs, `${assessmentId}-`));
+    directory = await mkdtemp(join(runs, `${assessmentId}-`));
     const paths = batchCasePaths(directory);
     await mkdir(paths.artifactDirectory, { mode: 0o700 });
     await writeFile(paths.paper, bytes, { flag: 'wx', mode: 0o600 });
@@ -269,7 +273,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const coverage = await readPrimaryClaimFile(join(paths.artifactDirectory, primaryCoverageFile));
     preparePrimaryClaimCoverage(inventory, coverage, bundle);
     await promisify(execFile)('python3', ['-B',
-      join(snapshot, 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py'),
+      evidenceCheckerPath(snapshot),
       '--require-protocol', join(paths.artifactDirectory, 'jumpserve-assessment.json')], { timeout: 60_000, signal })
       .catch(() => { throw new Error('The hosted Generator evidence did not pass protocol validation.'); });
     report('saving');
@@ -277,6 +281,10 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     await results.finishUploadedAssessment(assessmentId, lease, bundle, key, coverage);
     console.log(`Saved uploaded assessment ${assessmentId}.`);
   } catch (error) {
+    if (directory && !reported.has('validating')) {
+      const retained = join(directory, 'ec2-generator', 'retrieved', 'case', hostedFinalizationFile);
+      if (await readPrimaryClaimFile(retained).catch(() => null)) report('validating');
+    }
     await flush();
     await results.failUploadedAssessment(assessmentId, lease, key).catch(() => {});
     console.error(`Uploaded assessment ${assessmentId} did not complete.`);
@@ -289,16 +297,32 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
 }
 
 async function main() {
-  const key = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
-  if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
-  // Keep the service credential out of worker and Docker subprocess environments.
-  delete process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
-  const { volumes, settings } = workerSettings(process.env);
+  const { values } = parseArgs({ options: {
+    recover: { type: 'string' }, check: { type: 'boolean' }, legacy: { type: 'boolean' },
+  } });
+  if ((values.check || values.legacy) && !values.recover) throw new Error('Select an assessment to recover.');
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   const { signal } = controller;
+  const key = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
+  // Keep the service credential out of worker, validator and Docker subprocess environments.
+  delete process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
+  if (values.recover) {
+    const assessmentId = values.recover;
+    const checked = await validateRetainedUploadedAssessment({ runs, assessmentId, legacy: values.legacy, signal,
+      evidenceChecker: evidenceCheckerPath(skillsDirectory) });
+    signal.throwIfAborted();
+    console.log(`Validated retained evidence for ${assessmentId} (${checked.bundle.runs.length} runs).`);
+    if (values.check) return;
+    if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
+    await finalizeRetainedUploadedAssessment({ results: privateResultsClient(), key, assessmentId, lease: randomUUID(), ...checked });
+    console.log(`Saved uploaded assessment ${assessmentId} from retained evidence.`);
+    return;
+  }
+  if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
+  const { volumes, settings } = workerSettings(process.env);
   const results = privateResultsClient();
   let runtime;
   const checkRuntime = () => runtime ??= Promise.resolve().then(() => inspectEc2Batch(settings));

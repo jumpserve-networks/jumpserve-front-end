@@ -9,6 +9,7 @@ import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-asse
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
 
+export const hostedFinalizationFile = 'hosted-finalization.json';
 const reportFile = 'jumpserve-assessment.json';
 const protocolFile = 'experiment-protocol.json';
 const maxProtocolBytes = 2_000_000;
@@ -166,6 +167,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       stop.abort();
       await frozen;
     }
+    let frozenProtocolSha256 = null;
     if (input.primaryClaimTracking) {
       const { digest, error } = await frozen;
       if (error) throw error;
@@ -173,6 +175,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       if (digest && (!bytes || protocolDigest(bytes) !== digest)) {
         throw new Error('The hosted experiment campaign does not match its checkpointed protocol.');
       }
+      frozenProtocolSha256 = digest ?? null;
       if (!digest && bytes && hasCampaign(bytes)) {
         const evidence = await readdir(join(input.output, 'evidence/campaigns')).catch(failure => {
           if (failure.code === 'ENOENT') return [];
@@ -181,12 +184,18 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
         if (evidence.length || !await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker)) {
           throw new Error('The hosted experiment campaign must be checkpointed before measuring.');
         }
+        frozenProtocolSha256 = protocolDigest(bytes);
       }
     }
     const original = await readReport(input.output).catch(() => {
       throw new Error('The Generator did not return a readable report with retained experiment runs.');
     });
     const { size: paperBytes } = await stat(input.paper);
+    if (input.primaryClaimTracking) {
+      await writeFile(join(workspace, hostedFinalizationFile),
+        JSON.stringify({ inventory, frozenProtocolSha256 }), { flag: 'wx', mode: 0o600, flush: true });
+      onActivity({ kind: 'report_validation_started' });
+    }
     const options = { original, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline };
     try {
       await finalize({ ...options, candidate: { directory: input.output, report: original } });

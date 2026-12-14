@@ -6,7 +6,7 @@ import { WorkerHeartbeatStatus } from "@/app/components/platform-worker-heartbea
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
@@ -254,7 +254,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
       {currentStatus ? <div className="space-y-3">
         {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {currentStatus === "failed" ? <p role="alert" className="text-sm text-destructive">
-          The assessment could not be completed. Upload the paper again to start a new run.
+          {uploadedAssessmentFailureMessage(detail)}
         </p> : null}
         {detail ? <UploadedAssessmentTimeline progress={detail} status={currentStatus} /> : active
           ? <p role="status" className="text-sm text-muted-foreground">
