@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
+import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, summarizePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 
 const primary = { id: 'delay', page: 4, claim: 'Directional delay changes round trip time.',
   criterion: 'Both matched directions show the prescribed RTT increase.', scope: 'An unloaded emulated link.' };
@@ -34,4 +34,24 @@ test('replay and narrowed tests cannot establish the primary verdict, and unreso
   }
   assert.throws(() => preparePrimaryClaimCoverage([other], [{ ...unresolved, attempts: [] }], assessed), /alternative/);
   assert.throws(() => preparePrimaryClaimCoverage([other], [{ ...unresolved, blocker: null }], assessed), /blocker/);
+});
+
+test('coverage distinguishes comparisons, instrumentation qualification and blocked claims', () => {
+  const qualified = { mode: 'scoped', status: 'qualification', detail: 'Validated the instrument under load.', run_ids: [] };
+  const partial = { mode: 'scoped', status: 'partial', detail: 'The smaller workload produced observations.', run_ids: ['limited'] };
+  const scoped = { ...other, id: 'limited' };
+  const blocked = { ...other, id: 'missing' };
+  const bundle = {
+    claims: [...assessed.claims, finding(scoped, 'inconclusive'), finding(blocked, 'untested')],
+    runs: [...assessed.runs, { id: 'limited', measurements: [{ claim_id: 'limited' }] }],
+  };
+  const input = [successful, { ...unresolved, attempts: [qualified] },
+    { ...unresolved, id: 'limited', attempts: [qualified, partial] }, { ...unresolved, id: 'missing' }];
+  const records = preparePrimaryClaimCoverage([primary, other, scoped, blocked], input, bundle);
+  assert.deepEqual(summarizePrimaryClaimCoverage(records),
+    { primary_claims: 4, full_scope: 1, scoped: 1, qualification_only: 1, blocked: 1 });
+  assert.throws(() => preparePrimaryClaimCoverage([primary],
+    [{ ...successful, attempts: [qualified] }], assessed), /fresh evidence/);
+  assert.throws(() => preparePrimaryClaimCoverage([other],
+    [{ ...unresolved, attempts: [{ ...qualified, run_ids: ['paired'] }] }], bundle), /ineligible/);
 });

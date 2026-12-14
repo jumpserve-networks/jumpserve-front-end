@@ -9,7 +9,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from check_experiment_evidence import (
-    DIGEST, IDENTIFIER, TRIAL_ENVIRONMENTS, assessment_file, campaign_trial_receipt, check_protocol, file_digest, numeric,
+    DIGEST, IDENTIFIER, TRIAL_ENVIRONMENTS, assessment_file, campaign_collector_failure, campaign_path, campaign_pilots,
+    campaign_raw_receipt, campaign_trial_receipt, check_protocol, collector_revision, file_digest, numeric, retained_file,
 )
 
 
@@ -286,23 +287,64 @@ def save_checkpoint(path, item):
             scratch.unlink(missing_ok=True)
 
 
+def active_collector(root, experiment, digest):
+    collectors = root / campaign_path(experiment) / "collectors"
+    if not collectors.exists():
+        return experiment["campaign"]["collector"]["sha256"]
+    leaves = {}
+    for directory in sorted(collectors.iterdir()):
+        revision = directory / "revision.json"
+        if revision.is_file():
+            version = directory.name
+            history = collector_revision(root, experiment, digest, version)
+            leaves[version] = (history - {version}, read_json(revision)["registered_at"])
+    revisions = [version for version in leaves if not any(version in history for history, _ in leaves.values())]
+    return max(revisions, key=lambda version: (leaves[version][1], version)) if revisions else experiment["campaign"]["collector"]["sha256"]
+
+
 def campaign_progress(root, plan, experiments, digest):
     selected = [experiments[exp] for exp in plan["experiment_ids"]]
     if any("campaign" not in experiment for experiment in selected):
         return {}
     pending = []
+    next_seconds = []
+    repairs = []
+    collectors = []
     completed_count = 0
     for experiment in selected:
-        for trial in experiment["campaign"]["trials"]:
-            receipt = root / "evidence/campaigns" / experiment["id"] / trial["id"] / "completed.json"
-            if receipt.exists() or receipt.is_symlink():
-                campaign_trial_receipt(root, experiment, trial, digest)
+        campaign = experiment["campaign"]
+        collected = "collector" in campaign
+        collector = active_collector(root, experiment, digest) if collected else None
+        failure = campaign_collector_failure(root, experiment, collector) if collected else None
+        pilots = set(campaign_pilots(campaign))
+        trials = sorted(campaign["trials"], key=lambda trial: trial["id"] not in pilots)
+        experiment_pending = []
+        captures = 0
+        for trial in trials:
+            relative = campaign_path(experiment, trial)
+            receipt = relative / "collections" / collector / "completed.json" if collected else relative / "completed.json"
+            captured = campaign_raw_receipt(root, experiment, trial, digest) if collected else None
+            captures += int(captured is not None)
+            if not failure and retained_file(root, receipt):
+                campaign_trial_receipt(root, experiment, trial, digest, collector)
                 completed_count += 1
             else:
-                pending.append(trial["timeout_seconds"] + 3)
+                acquisition = 0 if captured else trial["timeout_seconds"] + 3
+                collection = campaign["collector"]["timeout_seconds"] + 3 if collected else 0
+                experiment_pending.append(acquisition + collection)
+        if collected and not failure and captures:
+            collectors.append({"experiment_id": experiment["id"], "collector_sha256": collector, "retained_captures": captures})
+        if failure:
+            repairs.append({"experiment_id": experiment["id"], "collector_sha256": collector,
+                            "retained_captures": captures, **failure})
+        if experiment_pending:
+            next_seconds.append(experiment_pending[0])
+            pending.extend(experiment_pending)
     launch_seconds = 10 if pending else 0
     return {"campaign": {"completed_trials": completed_count, "pending_trials": len(pending),
-                         "shortest_trial_seconds": min(pending, default=0) + launch_seconds},
+                         "shortest_trial_seconds": min(next_seconds, default=0) + launch_seconds,
+                         **({"collector_repairs": repairs} if repairs else {}),
+                         **({"collectors": collectors} if collectors else {})},
             "estimated_seconds": max(1, sum(pending) + launch_seconds)}
 
 

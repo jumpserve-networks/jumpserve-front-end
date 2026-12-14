@@ -165,6 +165,8 @@ trial limits, coverage, and measurements. A campaign has these fields.
 | `trials` | Independent trial objects with stable `id`, a JSON `parameters` object and a `timeout_seconds` limit that includes testbed startup. |
 | `quality` | Optional numeric requirements for each trial's observation fields. Each has `field` and a `minimum`, `maximum`, or both. Verify the conditions that make a completed trial eligible. |
 | `measurements` | Frozen reductions with `claim_id`, bundle `metric` and `units`, an observation `field`, and `reduction`. Include `trial_ids` for a defined subset. Available reductions are `mean`, `median`, `min`, `max`, `sum`, `ln-ratio`, and `log2-ratio`. The ratio reductions compute the log of the maximum divided by the minimum. |
+| `pilot_trial_ids` | Optional frozen trial IDs to run before the sweep. Their outputs must exercise every observation field. Without this list, the runner picks the first trial and enough additional trials to exercise the other fields. |
+| `collector` | Optional object with the initial collector's `sha256`, a list of `raw_files` produced by the frozen workload, and a per-trial `timeout_seconds`. Use this for a measurement pipeline that can reread raw records. |
 
 The trial's entry point reads `/input/trial.json`, executes the specified
 conditions, and writes its numeric observations to
@@ -194,6 +196,37 @@ coverage, unresolved trials and exact digests with the assessment. Only
 complete, identical-protocol campaigns support a conclusive campaign
 comparison. Report the measurement values computed by the runner so the
 evidence checker can recompute them from the trial observations.
+
+### Repair a collector and resume a campaign
+
+For a new pipeline, freeze the workload inputs and have `run.sh` write the
+declared instrument output files into `$JUMPSERVE_TESTBED_OUTPUT`. Put format
+decoding and observation assembly in a separate collector script. Its initial
+digest is part of the frozen protocol. The runner passes that script the same
+`trial.json` and a read-only `raw/` directory in a separate offline guest. The
+collector writes `observations.json` to its own `$JUMPSERVE_TESTBED_OUTPUT`.
+Use the same frozen field definitions, units, timing windows and quality
+bounds in every revision.
+
+Add `--collector path/to/collector.sh` to the campaign command above. The
+runner passes the pilot trials through workload capture, transfer, collection
+and observation validation before running the rest of the sweep. A pilot is
+one of the planned trials and counts once when it qualifies. Inspect the raw
+records and the reported failure before repairing a collector. Pass the new
+script with `--collector` and the failing version's digest with
+`--replaces-collector`. This adds a revision under the same frozen protocol,
+reprocesses available captures, and runs only missing workload trials. Each
+revision must qualify its pilots again and reproduce the frozen observation
+fields for all previously eligible captures that it reprocesses. The campaign
+result states the active `collector_sha256` and the first captured trial's
+`started_at`. Copy them into the aggregate run receipt so the evidence checker
+can verify the original time and one collector revision across all trials. Keep the original workload, receipts, and collector versions.
+
+A broken collector calls for a repaired decoder. A missing instrument, workload
+dependency, or external input calls for a qualified alternative or a specific
+blocker. Changes to workload execution or scientific design require a newly
+frozen campaign before new measurements. Keep independently feasible campaigns
+moving while these prerequisites are resolved.
 
 ## Run and interpret the experiments
 

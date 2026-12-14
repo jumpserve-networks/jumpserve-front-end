@@ -10,6 +10,8 @@ import { hostedFinalizationFile, runHostedAssessmentHandoff } from '../scripts/l
 
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from '../scripts/lib/jumpserve-uploaded-assessment-recovery.mjs';
 
+import { checkContinuation } from '../scripts/lib/jumpserve-hosted-claim-continuation.mjs';
+
 const evidenceChecker = fileURLToPath(new URL('../skills/jumpserve-paper-assessment/scripts/check_experiment_evidence.py', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async (directory, name) => JSON.parse(await readFile(join(directory, name), 'utf8'));
@@ -214,7 +216,10 @@ test('hosted continuation uses a qualified fallback, retains evidence and record
       assert.equal(await readFile(join(output, 'evidence', 'observations.csv'), 'utf8'), evidence);
       const decision = await readJson(join(output, '..'), 'hosted-claim-recovery.json');
       if (scenario === 'available') assert.equal(decision.status, 'added-verified-runs');
-      if (scenario === 'overwrite' || scenario === 'stale-measurement') assert.equal(decision.status, 'retained-original');
+      if (scenario === 'overwrite' || scenario === 'stale-measurement') {
+        assert.equal(decision.status, 'retained-original');
+        assert.equal(decision.partial_evidence_retained, true);
+      }
       if (scenario === 'owner-input') {
         assert.equal(decision.decisions[0].decision, 'prerequisite-unavailable');
         assert.deepEqual(decision.decisions[0].blockers[0].requirement, artifact);
@@ -264,4 +269,44 @@ test('retained evidence finalizes the same assessment with identical microsecond
   await writeFile(join(archive, 'experiment-protocol.json'), protocol);
   await writeFile(join(archive, 'evidence', 'observations.csv'), 'changed raw result');
   await assert.rejects(validateRetainedUploadedAssessment(options), /observation hash differs/i);
+});
+
+test('continuation accepts reprocessed raw captures only for a selected collector repair', async t => {
+  const candidate = await mkdtemp(join(tmpdir(), 'jumpserve-reprocessed-'));
+  t.after(() => rm(candidate, { recursive: true, force: true }));
+  const before = '2026-12-10T10:00:00Z';
+  const after = '2026-12-10T10:05:00Z';
+  const previous = 'a'.repeat(64);
+  const intermediate = 'b'.repeat(64);
+  const repaired = 'c'.repeat(64);
+  const run = { id: 'bulk', experiment_id: 'bulk', started_at: before, measurements: [{ claim_id: 'delay' }] };
+  const original = { claims: [{ id: 'delay', outcome: 'untested' }], runs: [] };
+  const bundle = { ...original, runs: [run] };
+  const reports = join(candidate, 'evidence', 'runs');
+  await mkdir(reports, { recursive: true });
+  await writeJson(reports, 'bulk.json', { experiment_id: 'bulk', collector_sha256: repaired });
+  for (const [digest, parent] of [[repaired, intermediate], [intermediate, previous]]) {
+    const revision = join(candidate, 'evidence', 'campaigns', 'bulk', 'collectors', digest);
+    await mkdir(revision, { recursive: true });
+    await writeJson(revision, 'revision.json', { collector_sha256: digest, replaces: parent, registered_at: after });
+  }
+  const selected = { claim_ids: ['delay'], experiment_ids: ['bulk'] };
+  const repair = { ...selected, campaign: { collector_repairs: [
+    { experiment_id: 'bulk', collector_sha256: previous, retained_captures: 2 },
+  ] } };
+  const start = Date.parse(after);
+  await assert.rejects(checkContinuation(original, [], bundle, [], [selected], start, candidate), /fresh or reprocessed/);
+  await checkContinuation(original, [], bundle, [], [repair], start, candidate);
+  const revision = join(candidate, 'evidence', 'campaigns', 'bulk', 'collectors', repaired);
+  await writeJson(revision, 'revision.json', { collector_sha256: repaired, replaces: intermediate, registered_at: before });
+  await assert.rejects(checkContinuation(original, [], bundle, [], [repair], start, candidate), /fresh or reprocessed/);
+
+  const resumed = { ...selected, campaign: { collectors: [
+    { experiment_id: 'bulk', collector_sha256: repaired, retained_captures: 2 },
+  ] } };
+  await assert.rejects(checkContinuation(original, [], bundle, [], [resumed], start, candidate), /fresh or reprocessed/);
+  const receipt = join(candidate, 'evidence', 'campaigns', 'bulk', 'two', 'collections', repaired);
+  await mkdir(receipt, { recursive: true });
+  await writeJson(receipt, 'completed.json', { collector_sha256: repaired, collected_at: after });
+  await checkContinuation(original, [], bundle, [], [resumed], start, candidate);
 });

@@ -58,6 +58,9 @@ acquisition as soon as it has enough data to satisfy its frozen plan.
 
 At handoff the worker can send one additional pass for still-ready acquisitions
 whose associated claims remain unresolved and whose estimated durations fit.
+If the acquisition reports a collector failure and retains its workload captures,
+repair the collector and reprocess those captures within the assigned time.
+Try another ready comparison if an input or capability remains unavailable.
 That pass reads the frozen protocol, prior report, and retained evidence. It adds
 new measurements under unique paths and retains earlier runs and attempts. Give
 each unresolved claim a concrete blocker. Include the exact missing input for an
@@ -81,13 +84,15 @@ An attempt has `mode`, `status`, `detail`, and `run_ids`.
   for a fresh design that directly tests the same claim, `scoped` for a
   narrower comparison, and `replay` for analysis of existing observations.
 - Use `eligible` for an original or independent attempt with qualifying fresh
-  evidence, `partial` for a comparison with limited observations, `blocked`
+  evidence, `partial` for a comparison with limited observations,
+  `qualification` for a fresh testbed or pipeline check that did not compare
+  the claim, `blocked`
   for a missing prerequisite, or `ruled_out` for a scientifically unsuitable
   or infeasible option. Use `detail` for the measured evidence, the check that
   failed, or the concrete reason for ruling out the option.
 - Use `run_ids` to cite fresh runs in the assessment bundle that measured this
   claim. An eligible attempt needs at least one run ID. Use an empty array
-  for replays, infeasible alternatives, and attempts without eligible saved
+  for qualification runs, replays, infeasible alternatives, and attempts without eligible saved
   observations. Keep raw inputs, receipts and calculations with private evidence.
 
 In the hosted `jumpserve-assessment.json` report, write each primary claim as

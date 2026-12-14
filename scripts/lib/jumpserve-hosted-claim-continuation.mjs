@@ -53,7 +53,8 @@ export function selectHostedAcquisitions(acquisitions, claims, availableSeconds)
       availableSeconds -= estimated_seconds;
     }
     const record = { id, claim_ids: claimIds, decision, estimated_seconds, available_seconds: availableSeconds,
-      blockers: acquisition.blockers };
+      blockers: acquisition.blockers,
+      ...(acquisition.campaign?.collector_repairs?.length ? { collector_repairs: acquisition.campaign.collector_repairs } : {}) };
     decisions.push(record);
     if (partial) partialCampaigns.push({ partial, record });
   }
@@ -70,7 +71,40 @@ export function selectHostedAcquisitions(acquisitions, claims, availableSeconds)
   return { selected, decisions };
 }
 
-function checkContinuation(original, originalCoverage, bundle, coverage, selected, startedAt) {
+async function checkReprocessedRun(run, selected, candidate, startedAt) {
+  const campaign = selected.find(acquisition => acquisition.experiment_ids.includes(run.experiment_id))?.campaign;
+  const declared = campaign?.collector_repairs?.find(repair => repair.experiment_id === run.experiment_id);
+  const continuing = campaign?.collectors?.find(collector => collector.experiment_id === run.experiment_id);
+  if (!(declared?.retained_captures || continuing?.retained_captures)) return false;
+  const receipt = await readPrimaryClaimFile(join(candidate, 'evidence', 'runs', run.id + '.json'));
+  let digest = receipt.collector_sha256;
+  if (receipt.experiment_id !== run.experiment_id || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return false;
+  const evidence = join(candidate, 'evidence', 'campaigns', run.experiment_id);
+  if (continuing?.collector_sha256 === digest) {
+    const trials = await readdir(evidence, { withFileTypes: true });
+    for (const trial of trials) {
+      if (!trial.isDirectory()) continue;
+      const checked = await readPrimaryClaimFile(join(evidence, trial.name, 'collections', digest, 'completed.json'))
+        .catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (checked?.collector_sha256 === digest && Date.parse(checked.collected_at) >= startedAt) return true;
+    }
+    return false;
+  }
+  if (!declared) return false;
+  const visited = new Set();
+  while (typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) && !visited.has(digest)) {
+    visited.add(digest);
+    const revision = await readPrimaryClaimFile(join(candidate, 'evidence', 'campaigns',
+      run.experiment_id, 'collectors', digest, 'revision.json'));
+    if (revision.collector_sha256 !== digest || !(Date.parse(revision.registered_at) >= startedAt)) return false;
+    // The evidence checker proves the full lineage and recomputes measurements from the original captures.
+    if (revision.replaces === declared.collector_sha256) return true;
+    digest = revision.replaces;
+  }
+  return false;
+}
+
+export async function checkContinuation(original, originalCoverage, bundle, coverage, selected, startedAt, candidate) {
   const selectedClaims = new Set(selected.flatMap(acquisition => acquisition.claim_ids));
   const selectedExperiments = new Map(selected.flatMap(acquisition =>
     acquisition.experiment_ids.map(id => [id, new Set(acquisition.claim_ids)])));
@@ -80,9 +114,13 @@ function checkContinuation(original, originalCoverage, bundle, coverage, selecte
     throw new Error('Continuation changed retained runs or measurements.');
   }
   const added = bundle.runs.filter(run => !priorRuns.has(run.id));
-  if (!added.length || added.some(run => Date.parse(run.started_at) < startedAt ||
-      run.measurements.some(item => !selectedExperiments.get(run.experiment_id)?.has(item.claim_id)))) {
-    throw new Error('Continuation must add fresh measurements from the selected acquisitions.');
+  if (!added.length) throw new Error('Continuation must add a verified comparison to the assessment.');
+  for (const run of added) {
+    const allowed = selectedExperiments.get(run.experiment_id);
+    if (!allowed || run.measurements.some(item => !allowed.has(item.claim_id)) ||
+        (Date.parse(run.started_at) < startedAt && !await checkReprocessedRun(run, selected, candidate, startedAt))) {
+      throw new Error('Continuation must add fresh or reprocessed measurements from the selected acquisitions.');
+    }
   }
   const priorFindings = new Map(original.claims.map(claim => [claim.id, claim]));
   if (bundle.claims.length !== original.claims.length || bundle.claims.some(claim => !priorFindings.has(claim.id) ||
@@ -105,12 +143,30 @@ async function copyEvidenceTree(source, destination, limits) {
     throw new Error('Continuation evidence exceeds the retained archive limits.');
   }
   if (file.isFile()) {
-    await copyFile(source, destination, constants.COPYFILE_EXCL);
+    if (destination) await copyFile(source, destination, constants.COPYFILE_EXCL);
     return;
   }
-  await mkdir(destination, { recursive: true, mode: 0o700 });
+  if (destination) await mkdir(destination, { recursive: true, mode: 0o700 });
   for (const name of await readdir(source)) {
-    await copyEvidenceTree(join(source, name), join(destination, name), limits);
+    await copyEvidenceTree(join(source, name), destination && join(destination, name), limits);
+  }
+}
+
+async function retainUnfinishedEvidence(candidate, output) {
+  const source = join(candidate, 'evidence');
+  const limits = { files: 2, bytes: 0 };
+  // Keep incomplete work private and outside the canonical evidence paths.
+  await copyEvidenceTree(output, undefined, limits);
+  await copyEvidenceTree(source, undefined, limits);
+  const directory = join(output, 'evidence');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const archive = await mkdtemp(join(directory, 'continuation-attempt-'));
+  try {
+    await rename(source, join(archive, 'evidence'));
+    return true;
+  } catch (error) {
+    await rm(archive, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -122,11 +178,15 @@ async function recordBlockedClaims(report, coverage, plan, output, checkpointDir
     if (scheduled.has(claim.id)) continue;
     const row = plan.decisions.find(item => item.decision === 'insufficient-time' && item.claim_ids.includes(claim.id));
     const material = plan.decisions.find(item => item.claim_ids.includes(claim.id) &&
-      item.blockers?.some(blocker => blocker.kind === 'material'))?.blockers.find(blocker => blocker.kind === 'material');
+      item.blockers?.some(blocker => ['material', 'artifact', 'tool', 'capability'].includes(blocker.kind)))?.blockers.find(
+      blocker => ['material', 'artifact', 'tool', 'capability'].includes(blocker.kind));
     const needs = { file: 'a supporting file or dataset', archive: 'the specified code archive and revision',
       clarification: 'a setup clarification' };
-    const explanation = material && needs[material.id]
-      ? `The next planned comparison requires ${needs[material.id]}. Use Provide missing inputs to supply it for this claim.`
+    const prerequisite = material?.kind === 'material' ? needs[material.id]
+      : { artifact: 'the pinned artifact required by its protocol', tool: 'a required tool',
+        capability: 'a compatible testbed' }[material?.kind];
+    const explanation = prerequisite
+      ? `The next planned comparison requires ${prerequisite}.` + (material.kind === 'material' ? ' Use Provide missing inputs to supply it for this claim.' : '')
       : row && `The next planned acquisition required an estimated ${row.estimated_seconds} seconds. The worker had ${row.available_seconds} seconds available for it.`;
     if (!explanation) continue;
     const finding = `${claim.finding}\n\n${explanation}`;
@@ -190,7 +250,7 @@ export async function continueHostedClaims({ input, workers, checkpointDirectory
     stage = 'validation';
     const coverage = await readPrimaryClaimFile(join(candidate, primaryCoverageFile));
     const bundle = prepareReport(await readPrimaryClaimFile(join(candidate, reportFile), 650_000), coverage);
-    checkContinuation(report, originalCoverage, bundle, coverage, plan.selected, startedAt);
+    await checkContinuation(report, originalCoverage, bundle, coverage, plan.selected, startedAt, candidate);
     verified = await mkdtemp(join(workspace, '.continuation-verified-'));
     const limits = { files: 0, bytes: 0 };
     await copyEvidenceTree(output, verified, limits);
@@ -199,7 +259,9 @@ export async function continueHostedClaims({ input, workers, checkpointDirectory
     await writeFile(join(verified, primaryCoverageFile), JSON.stringify(coverage), { mode: 0o600 });
     await verifyEvidence(join(verified, reportFile));
   } catch {
-    await writeReceipt({ status: 'retained-original', stage, decisions });
+    const partialEvidenceRetained = candidate && await retainUnfinishedEvidence(candidate, output).catch(() => false);
+    await writeReceipt({ status: 'retained-original', stage, decisions,
+      ...(partialEvidenceRetained ? { partial_evidence_retained: true } : {}) });
     if (verified) await removeScratch(verified);
     return;
   } finally {

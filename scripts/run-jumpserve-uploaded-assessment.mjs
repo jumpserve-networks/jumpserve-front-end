@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
-import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
+import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, summarizePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
 import { isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
@@ -271,7 +271,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       throw new Error('The Generator changed its primary claim inventory after checkpointing.');
     }
     const coverage = await readPrimaryClaimFile(join(paths.artifactDirectory, primaryCoverageFile));
-    preparePrimaryClaimCoverage(inventory, coverage, bundle);
+    const coverageSummary = summarizePrimaryClaimCoverage(preparePrimaryClaimCoverage(inventory, coverage, bundle));
     await promisify(execFile)('python3', ['-B',
       evidenceCheckerPath(snapshot),
       '--require-protocol', join(paths.artifactDirectory, 'jumpserve-assessment.json')], { timeout: 60_000, signal })
@@ -279,7 +279,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     report('saving');
     await flush();
     await results.finishUploadedAssessment(assessmentId, lease, bundle, key, coverage);
-    console.log(`Saved uploaded assessment ${assessmentId}.`);
+    console.log(`Saved uploaded assessment ${assessmentId}. Claim coverage ${JSON.stringify(coverageSummary)}.`);
   } catch (error) {
     if (directory && !reported.has('validating')) {
       const retained = join(directory, 'ec2-generator', 'retrieved', 'case', hostedFinalizationFile);
