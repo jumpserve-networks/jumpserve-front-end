@@ -77,7 +77,8 @@ async function main() {
         await import('./scripts/lib/register-typescript.mjs');
         const { runHostedAssessmentHandoff } = await import('./scripts/lib/jumpserve-hosted-assessment-handoff.mjs');
         const evidenceChecker = join(process.cwd(), 'skills', 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py');
-        await runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs: job.timeoutMs, onActivity });
+        await runHostedAssessmentHandoff({ input: { ...input, requireLauncherQualification: true }, workers,
+          evidenceChecker, timeoutMs: job.timeoutMs, onActivity });
       } else {
         await workers.generate(input);
       }

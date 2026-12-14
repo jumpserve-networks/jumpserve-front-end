@@ -122,7 +122,8 @@ def run_trial(root, snapshot, directory, experiment, trial, digest, environment,
     return checked, None
 
 
-def run_campaign(root, experiment, digest, environment, image, seconds, retained=None, program=None, replaces=None):
+def run_campaign(root, experiment, digest, environment, image, seconds, retained=None, program=None, replaces=None,
+                 *, workload_root=None, pilot_only=False):
     output = root / "evidence/campaigns" / experiment["id"]
     if output.resolve() != output:
         raise ValueError("Campaign evidence directories must be inside the assessment workspace.")
@@ -138,7 +139,8 @@ def run_campaign(root, experiment, digest, environment, image, seconds, retained
             raise ValueError("This campaign is already running.") from None
         collector = (register_collector(root, experiment, digest, program, replaces, retained)
                      if "collector" in experiment["campaign"] else None)
-        return run_locked(root, output, experiment, digest, environment, image, seconds, retained, collector)
+        return run_locked(root, output, experiment, digest, environment, image, seconds, retained, collector,
+                          workload_root, pilot_only)
 
 
 def check_environment(receipt, environment, image):
@@ -146,14 +148,17 @@ def check_environment(receipt, environment, image):
         raise ValueError("Resume on the same qualified testbed and worker image.")
 
 
-def run_locked(root, output, experiment, digest, environment, image, seconds, retained, collector):
+def run_locked(root, output, experiment, digest, environment, image, seconds, retained, collector, workload_root,
+               pilot_only):
     deadline = time.monotonic() + seconds
     campaign = experiment["campaign"]
     version = collector[0] if collector else None
     results = {}
     observed_starts = []
     pending = []
-    for trial in campaign["trials"]:
+    pilots = set(campaign_pilots(campaign))
+    trials = [trial for trial in campaign["trials"] if not pilot_only or trial["id"] in pilots]
+    for trial in trials:
         existing = saved_trial(root, experiment, trial, digest, version, retained)
         if existing is None:
             pending.append(trial)
@@ -164,7 +169,6 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
             observed_starts.append(receipt["started_at"])
 
     errors = {}
-    pilots = set(campaign_pilots(campaign))
     pending.sort(key=lambda trial: trial["id"] not in pilots)
     stopped = "collector-repair-required" if collector and campaign_collector_failure(root, experiment, version, retained) else None
     with TemporaryDirectory(prefix=".campaign-input-", dir=root) as temporary:
@@ -187,7 +191,7 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
                     completed = captured[0]
                 else:
                     if not staged:
-                        source = root if (root / campaign["input_directory"]).exists() else retained
+                        source = workload_root or (root if (root / campaign["input_directory"]).exists() else retained)
                         if source is None:
                             raise ValueError("Stage the campaign's frozen inputs before running it.")
                         stage_inputs(source, experiment, snapshot)
@@ -213,13 +217,38 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
                 "started_at": min(observed_starts, key=utc_timestamp) if observed_starts else None} if collector else {}),
             "pilot_trial_ids": [trial["id"] for trial in campaign["trials"] if trial["id"] in pilots],
             "completed_trial_ids": list(results), "unresolved": errors,
-            "measurements": campaign_results(experiment, results) if not errors else []}
+            "measurements": campaign_results(experiment, results) if not errors and not pilot_only else []}
+
+
+def qualify_launcher(root, experiment, digest, environment, image, budget, program, replaces):
+    work = root / "evidence/launcher-checks" / experiment["id"]
+    if work.resolve() != work:
+        raise ValueError("Launcher qualification must stay inside the assessment workspace.")
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    attempt = Path(mkdtemp(prefix="attempt-", dir=work))
+    result = run_campaign(attempt, experiment, digest, environment, image, budget, program=program, replaces=replaces,
+                          workload_root=root, pilot_only=True)
+    if not result["unresolved"]:
+        # Preserve one qualification per input digest and guest, independently of earlier drafts.
+        receipt = work / f"{digest}.json"
+        document = {"experiment_id": experiment["id"], "protocol_sha256": digest, "environment": environment,
+                    "worker_image": image, "pilot_trial_ids": result["pilot_trial_ids"]}
+        if not receipt.exists():
+            save_checkpoint(receipt, document)
+        if json.loads(receipt.read_bytes()) != document:
+            raise ValueError("The campaign already qualified with a different guest or pilot plan.")
+        result["qualified"] = True
+    else:
+        result["qualified"] = False
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment_id")
     parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--protocol", type=Path, help="Draft protocol path inside the assessment workspace.")
+    parser.add_argument("--qualify-launcher", action="store_true", help="Exercise the pilot pipeline without producing claim evidence.")
     parser.add_argument("--capabilities", type=Path, required=True)
     parser.add_argument("--checks", type=Path, default=Path("evidence/preflight/current"))
     parser.add_argument("--materials", type=Path)
@@ -236,12 +265,16 @@ def main():
         retained = args.retained.resolve(strict=True) if args.retained else None
         if retained and (root.is_relative_to(retained) or retained.is_relative_to(root)):
             raise ValueError("Retained and active campaign workspaces must be separate.")
-        protocol_path = root / "experiment-protocol.json"
+        protocol_path = (args.protocol or root / "experiment-protocol.json").resolve()
+        if args.protocol and (not args.qualify_launcher or not protocol_path.is_relative_to(root)):
+            raise ValueError("Use a draft protocol inside the workspace for launcher qualification.")
+        if args.qualify_launcher and (retained or args.replaces_collector):
+            raise ValueError("Qualify the initial pipeline using staged inputs and the initial collector.")
         if retained and not protocol_path.exists():
             protocol_path = retained / protocol_path.name
         protocol, digest = check_protocol(protocol_path, args.expected_sha256)
         hosted = Path("/claim-checkpoint/experiment-deadline.json")
-        if hosted.is_file():
+        if hosted.is_file() and not args.qualify_launcher:
             checkpoint = hosted.with_name("campaign-protocol.sha256")
             if not checkpoint.is_file() or checkpoint.read_text().strip() != digest:
                 raise ValueError("Wait for the hosted worker to checkpoint the exact campaign protocol.")
@@ -268,8 +301,23 @@ def main():
         budget = args.budget_seconds
         if hosted.is_file():
             budget = min(budget, int(utc_timestamp(json.loads(hosted.read_bytes())["deadline"]).timestamp() - time.time()))
-        print(json.dumps(run_campaign(root, experiment, digest, environment, capabilities["image"], budget, retained,
-                                      args.collector, args.replaces_collector)))
+        if args.qualify_launcher:
+            result = qualify_launcher(root, experiment, digest, environment, capabilities["image"], budget,
+                                      args.collector, args.replaces_collector)
+        else:
+            if hosted.with_name("launcher-qualification-required").is_file():
+                qualification = Path("evidence/launcher-checks") / experiment["id"] / f"{digest}.json"
+                receipt = retained_file(root, qualification, retained)
+                if receipt is None:
+                    raise ValueError("Qualify the launcher and measurement pipeline before collecting campaign evidence.")
+                record = json.loads(receipt.read_bytes())
+                if (record.get("protocol_sha256") != digest or record.get("experiment_id") != experiment["id"] or
+                        record.get("environment") != environment or record.get("worker_image") != capabilities["image"] or
+                        record.get("pilot_trial_ids") != campaign_pilots(experiment["campaign"])):
+                    raise ValueError("The launcher qualification differs from the frozen protocol or selected guest.")
+            result = run_campaign(root, experiment, digest, environment, capabilities["image"], budget, retained,
+                                  args.collector, args.replaces_collector)
+        print(json.dumps(result))
     except (OSError, TypeError, KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

@@ -19,7 +19,7 @@ FILES = (
     "scripts/jumpserve-uploaded-assessment.service", "scripts/jumpserve-uploaded-assessment.timer",
 )
 TREES = {
-    "scripts/jumpserve-linux-testbed": (".py", ".sh"),
+    "scripts/jumpserve-linux-testbed": (".py", ".sh", ".mjs"),
     "lib": (".ts", ".json"),
     "scripts/lib": (".json", ".mjs"),
     "skills/jumpserve-paper-assessment": (".json", ".md", ".mjs", ".py", ".yaml", ".yml"),

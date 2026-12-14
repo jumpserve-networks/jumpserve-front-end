@@ -142,7 +142,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       }
       await copyFile(join(scripts, 'jumpserve-synthetic-batch.Dockerfile'), join(imageContext, 'Dockerfile'));
       if (!isVerifier) {
-        for (const file of ['guest-init.sh', 'linux-testbed.py']) {
+        for (const file of ['guest-init.sh', 'guest-launch.py', 'linux-testbed.py', 'worker-dependencies.py', 'dependency-mirror.mjs']) {
           await copyFile(join(scripts, 'jumpserve-linux-testbed', file), join(imageContext, file));
         }
       }

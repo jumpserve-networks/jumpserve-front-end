@@ -896,13 +896,16 @@ test('Docker workers separate model authentication from case mounts and fail clo
   await writeFile(join(bin, 'docker'), String.raw`#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
-const prompt = (args[0] === 'run' && args.includes('exec')) || args[0] === 'start' ? readFileSync(0, 'utf8') : undefined;
+const prompt = (args[0] === 'run' && args.includes('exec')) || (args[0] === 'start' && args.includes('--attach')) ? readFileSync(0, 'utf8') : undefined;
 appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ args, prompt, key: process.env.CODEX_API_KEY === ${JSON.stringify(fixtureKey)} }) + '\n');
 if (args.at(-1) === '--version') console.log(readFileSync(${JSON.stringify(versionPath)}, 'utf8'));
 if (args.includes('CODEX_API_KEY')) console.log('{"scorecard":true}');
 if (args[0] === 'port') console.log('127.0.0.1:30123');
 if (args[0] === 'inspect') {
-  console.log(JSON.stringify({ [args.at(-1).replace(/-executor$/, '-internal')]: { IPAddress: '172.18.0.2' } }));
+  const name = args.at(-1);
+  console.log(JSON.stringify({ [name.replace(/-(?:executor|dependencies)$/, '-internal')]: {
+    IPAddress: name.endsWith('-dependencies') ? '172.18.0.3' : '172.18.0.2',
+  } }));
 }
 if (args[0] === 'run' && args.some(arg => arg.endsWith(',destination=/probe.sh,readonly'))) {
   console.log('executor python3\nlinux-guest traffic-control\nlinux-guest unrecognized-capability');
@@ -1031,7 +1034,8 @@ if (args.includes('--json')) {
   assert.ok(repairExecutor.args.includes(`type=bind,source=${checkpointDirectory},destination=/claim-checkpoint,readonly`));
   assert.ok(repairExecutor.args.includes(`type=bind,source=${reportOutput},destination=/work`));
   assert.ok(repairExecutor.args.every(arg => !arg.includes(chatgptAuthDirectory)));
-  assert.match(repairCalls.find(({ args }) => args[0] === 'start').prompt, /Claim c1 changed its checkpointed criterion/);
+  assert.ok(repairCalls.every(({ args }) => !args.includes('/usr/local/lib/jumpserve-dependency-mirror.mjs')));
+  assert.match(repairCalls.find(({ args }) => args[0] === 'start' && args.includes('--attach')).prompt, /Claim c1 changed its checkpointed criterion/);
   const capabilities = await hosted.probeHostedCapabilities(30_000);
   assert.deepEqual(capabilities.profiles, { executor: { python3: true }, 'linux-guest': { 'traffic-control': true } });
   const { args: probeArgs } = (await calls()).at(-1);
@@ -1046,7 +1050,7 @@ if (args.includes('--json')) {
   const resumed = (await calls()).slice(beforeContinuation);
   assert.ok(resumed.find(({ args }) => args.includes('exec-server')).args
     .includes(`type=bind,source=${volumeOutput},destination=/retained-assessment,readonly`));
-  assert.match(resumed.find(({ args }) => args[0] === 'start').prompt, /Finish the acquisitions listed in .*continuation\.json/);
+  assert.match(resumed.find(({ args }) => args[0] === 'start' && args.includes('--attach')).prompt, /Finish the acquisitions listed in .*continuation\.json/);
 });
 
 test('case-relative Verifier citations pass validation and save privately from a separate review directory', async t => {
