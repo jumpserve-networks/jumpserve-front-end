@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runHostedAssessmentHandoff } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
 
@@ -12,7 +13,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const readJson = async (directory, name) => JSON.parse(await readFile(join(directory, name), 'utf8'));
 const writeJson = (directory, name, value) => writeFile(join(directory, name), JSON.stringify(value));
 
-async function fixture(t, acquisition) {
+async function fixture(t, acquisition, campaign) {
   const directory = await mkdtemp(join(tmpdir(), 'jumpserve-upload-handoff-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const paper = join(directory, 'paper.pdf');
@@ -43,7 +44,8 @@ async function fixture(t, acquisition) {
     procedure: 'Record throughput.', measurements: 'Mbps', eligibility: 'Matched conditions.', minimum_coverage: 'Both workloads.',
     decision_rule: claim.criterion, stopping_rule: 'Stop when the observations are recorded.', scope: 'Bulk only.' };
   const interactive = { ...bulk, id: 'interactive', scope: 'Interactive only.',
-    conditions: [{ name: 'workload', value: 'interactive', basis: 'Paper', policy: 'fixed' }] };
+    conditions: [{ name: 'workload', value: 'interactive', basis: 'Paper', policy: 'fixed' }],
+    ...(campaign ? { campaign } : {}) };
   if (acquisition) {
     input.primaryClaimTracking = true;
     draft.wizard.experiments.push({ ...draft.wizard.experiments[0], id: 'interactive', title: 'Interactive workload' });
@@ -86,6 +88,42 @@ test('hosted handoff reuses the checkpoint and retains scoped coverage without r
   assert.deepEqual(saved.runs, draft.runs);
   assert.deepEqual(await readJson(output, 'primary-claims.json'), [claim]);
   assert.deepEqual(await readJson(output, 'primary-claim-coverage.json'), coverage);
+});
+
+test('hosted campaigns freeze the exact protocol and can save a blocked preflight', async t => {
+  for (const scenario of ['blocked', 'changed']) await t.test(scenario, async t => {
+    const campaign = { input_directory: 'fixture-input', inputs: { 'run.sh': sha256('workload') },
+      trials: [{ id: 'one', parameters: {}, timeout_seconds: 30 }],
+      measurements: [{ claim_id: 'delay', metric: 'throughput', units: 'Mbps', field: 'rate', reduction: 'mean' }] };
+    const { input, output, generate, onActivity, protocol } = await fixture(t, {
+      requires: [{ kind: 'check', id: 'calibration', description: 'Calibrate the sampler.' }],
+    }, campaign);
+    const workers = {
+      probeHostedCapabilities: async () => ({ version: 1, image: `sha256:${'a'.repeat(64)}`,
+        profiles: { 'linux-guest': { python3: true } } }),
+      async generate(args) {
+        await generate(args);
+        if (scenario === 'blocked') return;
+        const digestFile = join(args.checkpointDirectory, 'campaign-protocol.sha256');
+        let digest;
+        for (let attempt = 0; !digest && attempt < 40; attempt++) {
+          await delay(50);
+          digest = await readFile(digestFile, 'utf8').catch(() => null);
+        }
+        assert.equal(digest, sha256(protocol));
+        await writeFile(join(output, 'experiment-protocol.json'), protocol + '\n');
+      },
+      repairGeneratorReport: () => assert.fail('The original report passes validation.'),
+      resumeHostedClaims: () => assert.fail('The probe never qualified.'),
+    };
+    const handoff = runHostedAssessmentHandoff({ input, evidenceChecker, workers, onActivity, timeoutMs: 120_000 });
+    if (scenario === 'changed') {
+      await assert.rejects(handoff, /does not match its checkpointed protocol/);
+    } else {
+      await handoff;
+      assert.equal((await readJson(output, 'jumpserve-assessment.json')).claims[0].outcome, 'inconclusive');
+    }
+  });
 });
 
 test('hosted handoff repairs once and rejects changes to the frozen decision rule or existing measurements', async t => {

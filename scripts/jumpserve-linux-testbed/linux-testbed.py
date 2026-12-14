@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 IMAGE = Path("/opt/jumpserve-linux-testbed")
+MAX_TRIAL_SECONDS = 48 * 60 * 60
 
 
 def paths(inputs, output):
@@ -27,11 +28,12 @@ def paths(inputs, output):
     return inputs, output
 
 
-def run(inputs, output, timeout):
+def run(inputs, output, timeout, accelerator):
     output.mkdir(mode=0o700)
     command = [
         "qemu-system-x86_64", "-no-user-config", "-nodefaults",
-        "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "768", "-smp", "2",
+        "-machine", f"q35,accel={accelerator}", "-cpu", "host" if accelerator == "kvm" else "max",
+        "-m", "768", "-smp", "2",
         "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
         "-nic", "none", "-kernel", str(IMAGE / "vmlinuz"), "-initrd", str(IMAGE / "initrd"),
         "-append", "root=/dev/vda ro console=ttyS0 init=/usr/local/sbin/jumpserve-guest-init",
@@ -60,12 +62,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path, help="staging directory containing run.sh and its inputs")
     parser.add_argument("output", type=Path, help="new directory for raw evidence and boot and workload logs")
-    parser.add_argument("--timeout", type=int, default=300, help="wall-clock seconds, including boot (1–1200)")
+    parser.add_argument("--accelerator", choices=("tcg", "kvm"), default="tcg", help="Explicit CPU virtualization mode")
+    parser.add_argument("--timeout", type=int, default=300, help="wall-clock seconds, including boot (1–172800)")
     args = parser.parse_args()
-    if not 1 <= args.timeout <= 1200:
-        parser.error("--timeout must be between 1 and 1200 seconds.")
+    if not 1 <= args.timeout <= MAX_TRIAL_SECONDS:
+        parser.error("--timeout must be between 1 and 172800 seconds.")
     try:
-        return run(*paths(args.inputs, args.output), args.timeout)
+        return run(*paths(args.inputs, args.output), args.timeout, args.accelerator)
     except subprocess.TimeoutExpired:
         parser.exit(124, "The Linux guest exceeded its time limit. See boot.log and saved evidence.\n")
     except (OSError, ValueError) as error:

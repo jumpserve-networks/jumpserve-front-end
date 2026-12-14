@@ -215,6 +215,17 @@ execution. The leases include extra time for provisioning, collecting results
 and cleanup. Hosted uploads run in a worker-side service, so the coordinator can
 reconnect over short SSH sessions while keeping the worker and its activity log.
 
+The default network testbed is a software-emulated offline Linux guest.
+`JUMPSERVE_UPLOADED_ASSESSMENT_TESTBED=accelerated` in the uploaded-assessment
+coordinator environment selects tagged `c8i.large` upload workers with nested
+virtualization. Release the scoped launch-template and instance permissions in
+`assessment-ec2-workload-access.json` before enabling the setting and verify
+instance availability in the worker subnet's zone. The KVM device is mapped
+only into the isolated experiment executor and its capability probe. Guest
+workloads have no network interface and receive only their staged trial files.
+Compare measured instrument behavior under load before selecting a testbed
+for a campaign. A worker's capability receipt records which profiles booted.
+
 The Generator checkpoints a page-cited primary claim inventory before
 measurements. The coordinator saves the inventory while the worker runs and
 checks the frozen protocol and evidence at handoff. Each primary claim needs an
@@ -222,6 +233,16 @@ eligible fresh test or a documented blocker with an alternative considered.
 Supabase saves the per-claim evaluations and the completed assessment in one
 transaction. A follow-up retains the selected claim IDs and decision rules, with
 the originating assessment recorded on the follow-up run.
+
+The Generator can freeze a campaign of independent trials in its experiment
+protocol. The hosted worker checkpoints that protocol before scheduling any
+trial. The campaign runner retains the raw observations and resumes completed
+trials in the retained workspace, including during a hosted continuation.
+Before accepting a conclusive campaign comparison, the evidence checker
+requires every planned trial, checks its observation digest and eligibility,
+and recomputes the declared reduction. An unfinished comparison retains its
+coverage and the remaining blockers. See the
+[experiment contract](../skills/jumpserve-paper-assessment/references/testbed.md#run-resumable-trial-campaigns).
 
 The status page is visible to the uploader. Completion commits the validated
 assessment and Generator result together in Supabase under the original

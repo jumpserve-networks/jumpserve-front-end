@@ -156,6 +156,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       if (input.primaryClaimTracking) await stageHostedAssessmentValidators(payload);
       await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
         ...(offlineExperiments ? { offlineExperiments: true } : {}),
+        ...(offlineExperiments && settings.instanceType === 'c8i.large' ? { acceleratedTestbed: true } : {}),
         ...(input.primaryClaimTracking ? { primaryClaimTracking: true } : {}),
         ...(input.authorArtifacts ? { authorArtifacts: true } : {}),
         ...(input.assessmentMaterials ? { assessmentMaterials: true, followUp: input.followUp === true } : {}),

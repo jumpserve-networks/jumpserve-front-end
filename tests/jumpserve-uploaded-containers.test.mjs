@@ -32,7 +32,7 @@ if (args[0] === 'start' && !fs.readFileSync(0, 'utf8').includes('Experiment comm
   process.env.PATH = directory + ':' + path;
   t.after(() => { process.env.PATH = path; });
   const worker = createContainerWorkers({ image: 'fixture', snapshot: directory, workflowFiles: { generator: 'guidance.md' },
-    timeoutMs: 15_000, chatgptAuthDirectory: auth, offlineExperiments: true });
+    timeoutMs: 15_000, chatgptAuthDirectory: auth, offlineExperiments: true, kvmGroup: 107 });
   const authorArtifacts = join(directory, 'author-artifacts');
   await worker.generate({ paper: join(directory, 'paper.pdf'), output, paperSha256: 'a'.repeat(64), guidance: {}, authorArtifacts });
 
@@ -49,6 +49,9 @@ if (args[0] === 'start' && !fs.readFileSync(0, 'utf8').includes('Experiment comm
   assert.ok(client.includes('CODEX_EXEC_SERVER_URL=ws://172.19.0.2:8745'));
   assert.ok(client.some(arg => arg.includes('/codex-credentials')));
   assert.ok(!executor.some(arg => arg.includes('/codex-credentials')));
+  assert.ok(executor.includes('/dev/kvm:/dev/kvm:rw'));
+  assert.equal(executor[executor.indexOf('--group-add') + 1], '107');
+  assert.ok(!client.some(arg => arg.includes('/dev/kvm')));
   assert.ok(!client.some(arg => arg.includes('/paper.pdf')));
   assert.ok(executor.includes(`type=bind,source=${authorArtifacts},destination=/author-artifacts,readonly`));
   assert.ok(!client.some(arg => arg.includes('/author-artifacts')));

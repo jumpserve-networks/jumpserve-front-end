@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createContainerWorkers, inspectBatchImage } from './lib/jumpserve-synthetic-containers.mjs';
@@ -26,12 +26,19 @@ async function main() {
   if (job.primaryClaimTracking && !job.offlineExperiments) {
     throw new Error('Primary claim tracking requires an isolated uploaded assessment.');
   }
+  let kvmGroup;
+  if (job.acceleratedTestbed === true) {
+    if (!job.offlineExperiments) throw new Error('Accelerated testbeds require an isolated assessment executor.');
+    const device = statSync('/dev/kvm');
+    if (!device.isCharacterDevice() || (device.mode & 0o007)) throw new Error('The worker KVM device must be private.');
+    kvmGroup = device.gid;
+  }
   const review = batchCasePaths(join(process.cwd(), 'case'));
   const onActivity = chatgpt ? event => console.log(JSON.stringify({ ...event, at: new Date().toISOString() })) : undefined;
   const onTerminal = chatgpt && job.terminal === true ? line => process.stdout.write(line + '\n') : undefined;
   const workers = createContainerWorkers({ image: inspectBatchImage('jumpserve-batch'), snapshot: join(process.cwd(), 'skills'),
     workflowFiles: job.workflowFiles, timeoutMs: job.timeoutMs, apiKey,
-    offlineExperiments: job.offlineExperiments === true,
+    offlineExperiments: job.offlineExperiments === true, kvmGroup,
     chatgptAuthDirectory: chatgpt ? join(authVolume, 'session') : undefined, model: job.model, onActivity, onTerminal });
 
   let input;

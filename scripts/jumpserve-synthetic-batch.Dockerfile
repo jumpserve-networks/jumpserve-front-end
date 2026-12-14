@@ -20,7 +20,7 @@ RUN mkdir -p /etc/initramfs-tools/conf.d \
     && printf '%s\n' MODULES=list FSTYPE=ext4 RESUME=none COMPRESS=gzip > /etc/initramfs-tools/conf.d/jumpserve \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends busybox-static e2fsprogs initramfs-tools \
-       iperf3 iproute2 iputils-ping kmod linux-image-amd64 python3 tcpdump util-linux \
+       ethtool gcc libc6-dev make iperf3 iproute2 iputils-ping kmod linux-image-amd64 procps python3 tcpdump util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' | sort -V | tail -1) \
     && release="${kernel#vmlinuz-}" \
@@ -34,7 +34,7 @@ RUN mkdir -p /etc/initramfs-tools/conf.d \
     && mkdir /guest-root/dev /guest-root/input /guest-root/output /guest-root/proc \
        /guest-root/run /guest-root/sys /guest-root/tmp \
     && chmod 1777 /guest-root/tmp \
-    && mke2fs -q -t ext4 -d /guest-root /artifacts/root.ext4 896M
+    && mke2fs -q -t ext4 -d /guest-root /artifacts/root.ext4 1536M
 
 FROM verifier AS generator
 USER root

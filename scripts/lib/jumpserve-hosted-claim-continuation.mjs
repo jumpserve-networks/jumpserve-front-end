@@ -13,18 +13,27 @@ export const capabilityReceiptFile = 'hosted-capabilities.json';
 const recoveryReceiptFile = 'hosted-claim-recovery.json';
 const startupMs = 30_000;
 
+export async function writeCampaignDeadline(directory, phaseDeadline) {
+  const reportTime = Math.min(90_000, Math.floor(Math.max(0, phaseDeadline - Date.now()) / 5));
+  const staged = join(directory, '.experiment-deadline.json');
+  await writeFile(staged, JSON.stringify({ deadline: new Date(phaseDeadline - reportTime).toISOString() }),
+    { flag: 'wx', mode: 0o400 });
+  await rename(staged, join(directory, 'experiment-deadline.json'));
+}
+
 export function selectHostedAcquisitions(acquisitions, claims, availableSeconds) {
   const unresolved = new Set(claims.filter(claim => ['inconclusive', 'untested'].includes(claim.outcome)).map(claim => claim.id));
   const planned = new Set();
-  const scheduled = new Set();
   const selected = [];
   const decisions = [];
+  const partialCampaigns = [];
   for (const acquisition of acquisitions) {
     const claimIds = acquisition.claim_ids.filter(id => unresolved.has(id));
     if (!claimIds.length) continue;
     for (const id of claimIds) planned.add(id);
     const { id, experiment_ids, estimated_seconds, environment } = acquisition;
-    const availableClaims = claimIds.filter(id => !scheduled.has(id));
+    const shortestTrial = acquisition.campaign?.shortest_trial_seconds;
+    let partial;
     let decision;
     if (!acquisition.fresh || acquisition.state === 'recorded') {
       decision = 'already-recorded-or-replay';
@@ -32,17 +41,28 @@ export function selectHostedAcquisitions(acquisitions, claims, availableSeconds)
       decision = 'prerequisite-unavailable';
     } else if (!Number.isSafeInteger(estimated_seconds) || estimated_seconds <= 0) {
       decision = 'duration-unavailable';
-    } else if (!availableClaims.length) {
-      decision = 'overlapping-acquisition';
     } else if (estimated_seconds > availableSeconds) {
       decision = 'insufficient-time';
+      if (Number.isSafeInteger(shortestTrial) && shortestTrial > 0) {
+        partial = { id, claim_ids: claimIds, experiment_ids, estimated_seconds, environment, campaign: acquisition.campaign };
+      }
     } else {
       decision = 'selected';
-      selected.push({ id, claim_ids: availableClaims, experiment_ids, estimated_seconds, environment });
-      for (const id of availableClaims) scheduled.add(id);
+      selected.push({ id, claim_ids: claimIds, experiment_ids, estimated_seconds, environment,
+        ...(acquisition.campaign ? { campaign: acquisition.campaign, budget_seconds: estimated_seconds } : {}) });
       availableSeconds -= estimated_seconds;
     }
-    decisions.push({ id, claim_ids: claimIds, decision, estimated_seconds, available_seconds: availableSeconds, blockers: acquisition.blockers });
+    const record = { id, claim_ids: claimIds, decision, estimated_seconds, available_seconds: availableSeconds,
+      blockers: acquisition.blockers };
+    decisions.push(record);
+    if (partial) partialCampaigns.push({ partial, record });
+  }
+  for (const { partial, record } of partialCampaigns) {
+    if (partial.campaign.shortest_trial_seconds > availableSeconds) continue;
+    record.decision = 'selected-partial-campaign';
+    record.available_seconds = availableSeconds;
+    selected.push({ ...partial, budget_seconds: availableSeconds });
+    break;
   }
   for (const id of unresolved) {
     if (!planned.has(id)) decisions.push({ claim_ids: [id], decision: 'no-frozen-acquisition' });
@@ -94,15 +114,22 @@ async function copyEvidenceTree(source, destination, limits) {
   }
 }
 
-async function recordTimeLimits(report, coverage, plan, output, checkpointDirectory, prepareReport) {
+async function recordBlockedClaims(report, coverage, plan, output, checkpointDirectory, prepareReport) {
   const scheduled = new Set(plan.selected.flatMap(item => item.claim_ids));
   let spareBytes = MAX_BUNDLE_BYTES - Buffer.byteLength(canonicalJson(report));
   let updated = false;
   for (const claim of report.claims) {
     if (scheduled.has(claim.id)) continue;
     const row = plan.decisions.find(item => item.decision === 'insufficient-time' && item.claim_ids.includes(claim.id));
-    if (!row) continue;
-    const finding = `${claim.finding}\n\nThe next planned acquisition required an estimated ${row.estimated_seconds} seconds. The worker had ${row.available_seconds} seconds available for it.`;
+    const material = plan.decisions.find(item => item.claim_ids.includes(claim.id) &&
+      item.blockers?.some(blocker => blocker.kind === 'material'))?.blockers.find(blocker => blocker.kind === 'material');
+    const needs = { file: 'a supporting file or dataset', archive: 'the specified code archive and revision',
+      clarification: 'a setup clarification' };
+    const explanation = material && needs[material.id]
+      ? `The next planned comparison requires ${needs[material.id]}. Use Provide missing inputs to supply it for this claim.`
+      : row && `The next planned acquisition required an estimated ${row.estimated_seconds} seconds. The worker had ${row.available_seconds} seconds available for it.`;
+    if (!explanation) continue;
+    const finding = `${claim.finding}\n\n${explanation}`;
     const extraBytes = Buffer.byteLength(JSON.stringify(finding)) - Buffer.byteLength(JSON.stringify(claim.finding));
     if ([...finding].length > 2000 || extraBytes > spareBytes) continue;
     spareBytes -= extraBytes;
@@ -118,7 +145,7 @@ async function recordTimeLimits(report, coverage, plan, output, checkpointDirect
 }
 
 export async function continueHostedClaims({ input, workers, checkpointDirectory, preflightHelper, prepareReport, verifyEvidence, deadline }) {
-  const { output, authorArtifacts } = input;
+  const { output, authorArtifacts, assessmentMaterials } = input;
   const workspace = dirname(output);
   const receipt = join(workspace, recoveryReceiptFile);
   const writeReceipt = value => writeFile(receipt, JSON.stringify({ version: 1, ...value }), { mode: 0o600 })
@@ -141,19 +168,21 @@ export async function continueHostedClaims({ input, workers, checkpointDirectory
     const capabilities = join(checkpointDirectory, capabilityReceiptFile);
     const { stdout } = await runFile('python3', ['-B', preflightHelper, '--protocol', join(output, protocolFile),
       '--checks', join(output, 'evidence', 'preflight', 'current'), '--capabilities', capabilities,
-      ...(authorArtifacts ? ['--artifacts', authorArtifacts] : []), 'status'],
+      ...(authorArtifacts ? ['--artifacts', authorArtifacts] : []),
+      ...(assessmentMaterials ? ['--materials', assessmentMaterials] : []), 'status'],
       { timeout: Math.min(30_000, Math.max(1, deadline - Date.now())), maxBuffer: 512_000 });
     const validationMs = Math.min(60_000, Math.max(5_000, Math.floor((deadline - Date.now()) / 5)));
     const continuationDeadline = deadline - validationMs;
     const availableSeconds = Math.max(0, Math.floor((continuationDeadline - Date.now() - startupMs) / 1000));
     const plan = selectHostedAcquisitions(JSON.parse(stdout).acquisitions, report.claims, availableSeconds);
     decisions = plan.decisions;
-    await recordTimeLimits(report, originalCoverage, plan, output, checkpointDirectory, prepareReport);
+    await recordBlockedClaims(report, originalCoverage, plan, output, checkpointDirectory, prepareReport);
     if (!plan.selected.length) {
       await writeReceipt({ status: 'no-ready-acquisition', decisions });
       return;
     }
     await writeFile(join(checkpointDirectory, 'continuation.json'), JSON.stringify(plan.selected), { flag: 'wx', mode: 0o400 });
+    await writeCampaignDeadline(checkpointDirectory, continuationDeadline);
     candidate = await mkdtemp(join(workspace, '.claim-continuation-'));
     stage = 'execution';
     const startedAt = Math.floor(Date.now() / 1000) * 1000;

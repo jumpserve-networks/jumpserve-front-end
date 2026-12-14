@@ -32,5 +32,8 @@ if ip netns add "$namespace" >/dev/null 2>&1; then
         if ip netns exec "$namespace" tcpdump -i lo -L >/dev/null 2>&1; then
             printf 'packet-capture\n'
         fi
+        if ip netns exec "$namespace" ethtool -k lo >/dev/null 2>&1; then
+            printf 'interface-offloads\n'
+        fi
     fi
 fi
