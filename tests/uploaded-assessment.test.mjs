@@ -44,6 +44,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
       return 'queued';
     };
     export const claimUploadedAssessment = async () => null;
+    export const claimUploadedFinalization = async (id, lease) => id === '${assessmentId}' && lease === '${leaseId}';
     export const finishUploadedAssessment = async () => '${assessmentId}';
     export const localAssessmentSourceDownload = () => {};
     export const reserveLocalAssessmentSource = () => {};
@@ -517,6 +518,11 @@ test('worker operations require the coordinator key and its scoped CLI session',
   assert.deepEqual(await (await post(claim, '1'.repeat(43), key)).json(), { job: null });
   assert.deepEqual(await (await post({ ...claim, supports_materials: true, supports_primary_claims: true,
     supports_experiment_time: true }, '1'.repeat(43), key)).json(), { job: null });
+  const recovery = { action: 'claim_uploaded_finalization', assessment_id: assessmentId, lease_id: leaseId };
+  assert.equal((await post(recovery, '2'.repeat(43), key)).status, 403);
+  assert.equal((await post(recovery, '1'.repeat(43))).status, 403);
+  assert.equal((await post({ ...recovery, source: 'extra' }, '1'.repeat(43), key)).status, 400);
+  assert.deepEqual(await (await post(recovery, '1'.repeat(43), key)).json(), { claimed: true });
   const finish = { action: 'finish_uploaded_assessment', assessment_id: assessmentId, lease_id: leaseId, bundle: {} };
   const response = await post(finish, '1'.repeat(43), key);
   assert.deepEqual(await response.json(), { status: 'saved_private', assessment_id: assessmentId, generator_result_id: assessmentId });

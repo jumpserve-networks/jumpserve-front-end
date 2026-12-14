@@ -259,6 +259,42 @@ and `get_uploaded_assessment` show worker reachability and the latest recorded
 activity separately. Telemetry stores only the latest timestamps and a fixed
 activity code. A failed run retains its last recorded stage and activity.
 
+### Retry validation and saving
+
+The coordinator collects a private copy of the report, protocol, claim
+checkpoint, and trial evidence before releasing the worker. UTC timestamps
+retain up to six fractional digits and match the original run receipts.
+
+Run the recovery command on the coordinator under the uploaded-assessment
+service account. Set `ASSESSMENT_ID` to the original ID. This check needs the
+retained runs directory and no session credentials.
+
+```sh
+cd /home/ec2-user/jumpserve-batch/current
+sudo -u ec2-user /usr/bin/env JUMPSERVE_RUNS_DIRECTORY=/home/ec2-user/jumpserve-runs \
+  node --import ./scripts/lib/register-typescript.mjs \
+  scripts/run-jumpserve-uploaded-assessment.mjs --recover "$ASSESSMENT_ID" --check
+```
+
+After applying `202612140001_jumpserve_uploaded_assessment_finalization.sql` and
+releasing the website and coordinator, run the same command without `--check`
+under the coordinator service's environment and lock:
+
+```sh
+sudo systemd-run --wait --collect --uid=ec2-user \
+  --working-directory=/home/ec2-user/jumpserve-batch/current \
+  --property=EnvironmentFile=/etc/jumpserve-synthetic-batch.env \
+  --property=EnvironmentFile=/etc/jumpserve-uploaded-assessment.env \
+  /usr/bin/flock --nonblock --conflict-exit-code 75 --no-fork /home/ec2-user/jumpserve-runs/batch.lock \
+  /usr/bin/env node --import ./scripts/lib/register-typescript.mjs \
+  scripts/run-jumpserve-uploaded-assessment.mjs --recover "$ASSESSMENT_ID"
+```
+
+Use `--legacy` for retained runs created before the worker stored its
+finalization checkpoint. Recovery still verifies the PDF, pinned guidance,
+frozen claim inventory, run receipts and raw evidence, then uses the existing
+atomic save under the original assessment ID. It launches no experiment workers.
+
 To stage approved author data, point `JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY` at
 an operator-curated catalog in the coordinator environment. Each pack is a
 directory named for the exact PDF SHA-256. Its `manifest.json` contains

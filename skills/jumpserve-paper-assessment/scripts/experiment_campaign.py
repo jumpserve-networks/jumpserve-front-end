@@ -15,8 +15,8 @@ from tempfile import TemporaryDirectory, mkdtemp
 import time
 
 from check_experiment_evidence import (
-    TRIAL_ENVIRONMENTS, campaign_results, campaign_trial_receipt, campaign_trial_values,
-    check_protocol, file_digest, utc_timestamp,
+    TRIAL_ENVIRONMENTS, campaign_results, campaign_trial_receipt, check_protocol,
+    file_digest, utc_timestamp, verify_campaign_trial_receipt,
 )
 from claim_preflight import approved_files, planned_acquisitions, read_capabilities, readiness, save_checkpoint
 
@@ -79,7 +79,7 @@ def saved_trial(root, experiment, trial, digest):
     return campaign_trial_receipt(root, experiment, trial, digest)
 
 
-def run_trial(snapshot, directory, experiment, trial, digest, environment, image):
+def run_trial(root, snapshot, directory, experiment, trial, digest, environment, image):
     if directory.resolve() != directory:
         raise ValueError("Campaign evidence directories must be inside the assessment workspace.")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -93,20 +93,23 @@ def run_trial(snapshot, directory, experiment, trial, digest, environment, image
         save_checkpoint(attempt / "failure.json", {"exit_code": status, "started_at": start, "finished_at": finished})
         return None, "timeout" if status == 124 else "execution"
     raw = attempt / "output/observations.json"
+    if utc_timestamp(finished) < utc_timestamp(start):
+        raise ValueError("The trial start and finish timestamps are out of order.")
     try:
         info = raw.lstat()
         if (not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= MAX_OBSERVATION_BYTES or
                 not raw.resolve(strict=True).is_relative_to(attempt)):
             raise ValueError("The raw observation file is outside the trial or exceeds the size limit.")
-        observed = campaign_trial_values(experiment["campaign"], trial["id"], json.loads(raw.read_bytes()))
+        record = {"trial_id": trial["id"], "parameters": trial["parameters"], "protocol_sha256": digest,
+                  "started_at": start, "finished_at": finished, "environment": environment, "worker_image": image,
+                  "attempt": attempt.name, "sha256": file_digest(raw)}
+        # Check the actual receipt and raw observation before advancing the campaign.
+        checked = verify_campaign_trial_receipt(root, experiment, trial, digest, record)
     except (OSError, TypeError, ValueError):
         save_checkpoint(attempt / "failure.json", {"reason": "observation-check", "started_at": start, "finished_at": finished})
         return None, "observation-check"
-    record = {"trial_id": trial["id"], "parameters": trial["parameters"], "protocol_sha256": digest,
-              "started_at": start, "finished_at": finished, "environment": environment, "worker_image": image,
-              "attempt": attempt.name, "sha256": file_digest(raw)}
     save_checkpoint(directory / "completed.json", record)
-    return (record, observed), None
+    return checked, None
 
 
 def run_campaign(root, experiment, digest, environment, image, seconds, retained=None):
@@ -157,7 +160,7 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
                 for _ in range(2):
                     if time.monotonic() + trial["timeout_seconds"] + 2 > deadline:
                         break
-                    completed, failure = run_trial(snapshot, output / trial["id"], experiment, trial, digest, environment, image)
+                    completed, failure = run_trial(root, snapshot, output / trial["id"], experiment, trial, digest, environment, image)
                     if completed:
                         results[trial["id"]] = completed[1]
                         break

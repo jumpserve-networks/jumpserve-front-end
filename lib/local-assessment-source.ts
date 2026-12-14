@@ -78,6 +78,15 @@ const uploadedAssessmentMilestoneLabels: Record<UploadedAssessmentStage, string>
   saving: "Saving the assessment",
 };
 
+export function uploadedAssessmentFailureMessage(progress?: UploadedAssessmentRunProgress | null) {
+  const milestones = progress?.milestones;
+  if (milestones?.saving) return "JumpServe could not save the assessment. The coordinator can retry the save using the retained evidence.";
+  if (milestones?.validating) return "The assessment did not pass validation. The coordinator can recheck the retained report and evidence.";
+  if (milestones?.collecting) return "The assessment stopped while collecting worker output.";
+  if (milestones?.generating) return "The assessment stopped while running the Generator.";
+  return "The assessment could not be completed.";
+}
+
 export function uploadedAssessmentWorkerSteps({ started_at, milestones }: UploadedAssessmentRunProgress) {
   const steps = started_at ? [{ label: "Preparing paper and guidance", at: started_at }] : [];
   for (const stage of uploadedAssessmentStages) {

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { runHostedAssessmentHandoff } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
+import { hostedFinalizationFile, runHostedAssessmentHandoff } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
+
+import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from '../scripts/lib/jumpserve-uploaded-assessment-recovery.mjs';
 
 const evidenceChecker = fileURLToPath(new URL('../skills/jumpserve-paper-assessment/scripts/check_experiment_evidence.py', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -32,7 +34,7 @@ async function fixture(t, acquisition, campaign) {
       experiments: [{ id: 'bulk', title: 'Bulk workload', claim_ids: [claim.id],
       prerequisites: [], steps: [{ title: 'Measure throughput', instructions: 'Record paired throughput.' }] }] },
     claims: [{ id: claim.id, outcome: 'inconclusive', finding: 'Only the bulk workload was available.' }],
-    runs: [{ id: 'trial', experiment_id: 'bulk', started_at: '2026-12-12T20:00:00Z', configuration: 'One bulk workload.',
+    runs: [{ id: 'trial', experiment_id: 'bulk', started_at: '2026-12-12T20:00:00.192031Z', configuration: 'One bulk workload.',
       measurements: [{ claim_id: claim.id, metric: 'throughput', units: 'Mbps', observed_value: 20, paper_value: 21 }] }],
     limitations: ['Interactive workload could not be run.'] };
   const coverage = [{ id: claim.id, design: 'Compare both workloads under matched conditions.',
@@ -54,7 +56,7 @@ async function fixture(t, acquisition, campaign) {
     frozen_at: '2026-12-12T19:59:00Z', experiments: acquisition ? [bulk, interactive] : [bulk],
     ...(acquisition && { acquisitions: [{ id: 'interactive', experiment_ids: ['interactive'], ...acquisition }] }) });
   const receipt = JSON.stringify({ run_id: 'trial', origin: 'testbed', status: 'partial', experiment_id: 'bulk',
-    started_at: '2026-12-12T20:00:00Z', finished_at: '2026-12-12T20:00:05Z', command: 'Measure throughput.',
+    started_at: '2026-12-12T20:00:00.192031Z', finished_at: '2026-12-12T20:00:05Z', command: 'Measure throughput.',
     testbed: 'Isolated fixture.', observations: [{ path: 'evidence/observations.csv', sha256: sha256(evidence) }],
     comparable_claim_ids: [], protocol_sha256: sha256(protocol) });
   draft.runs[0].artifact_sha256 = sha256(receipt);
@@ -223,4 +225,43 @@ test('hosted continuation uses a qualified fallback, retains evidence and record
       }
     });
   }
+});
+
+test('retained evidence finalizes the same assessment with identical microsecond timestamps and raw records', async t => {
+  const { input, output, draft, claim, generate, onActivity, protocol } = await fixture(t);
+  await runHostedAssessmentHandoff({ input, evidenceChecker, timeoutMs: 60_000, onActivity,
+    workers: { generate, repairGeneratorReport: () => assert.fail('A valid timestamp should not need repair.') } });
+  const assessmentId = '10000000-0000-4000-8000-000000000002';
+  const lease = '10000000-0000-4000-8000-000000000003';
+  const runs = join(dirname(output), 'uploaded-assessments');
+  const run = join(runs, assessmentId + '-fixture');
+  const retained = join(run, 'ec2-generator', 'retrieved', 'case');
+  const skills = join(run, 'skills', 'jumpserve-paper-assessment');
+  await mkdir(retained, { recursive: true });
+  await mkdir(skills, { recursive: true });
+  await cp(input.paper, join(run, 'paper.pdf'));
+  await cp(output, join(retained, 'generator'), { recursive: true });
+  await writeFile(join(skills, 'published-workflow.md'), 'Fixture guidance');
+  const options = { runs, assessmentId, evidenceChecker };
+  await assert.rejects(validateRetainedUploadedAssessment(options), { code: 'ENOENT' });
+  await writeJson(retained, hostedFinalizationFile, { inventory: [claim], frozenProtocolSha256: sha256(protocol) });
+  const validated = await validateRetainedUploadedAssessment(options);
+  assert.deepEqual(validated.bundle.runs, draft.runs);
+  const results = {
+    claimUploadedFinalization: t.mock.fn(async () => true),
+    recordUploadedPrimaryClaims: t.mock.fn(async () => true),
+    recordUploadedAssessmentMilestone: t.mock.fn(async () => {}),
+    finishUploadedAssessment: t.mock.fn(async () => 'saved-result'),
+    failUploadedAssessment: () => assert.fail('The checked report should save.'),
+  };
+  const key = 'test-key';
+  assert.equal(await finalizeRetainedUploadedAssessment({ results, key, assessmentId, lease, ...validated }), 'saved-result');
+  assert.deepEqual(results.recordUploadedPrimaryClaims.mock.calls[0].arguments, [assessmentId, lease, [claim], key]);
+  assert.deepEqual(results.finishUploadedAssessment.mock.calls[0].arguments, [assessmentId, lease, validated.bundle, key, validated.coverage]);
+  const archive = join(retained, 'generator');
+  await writeFile(join(archive, 'experiment-protocol.json'), protocol + '\n');
+  await assert.rejects(validateRetainedUploadedAssessment(options), /protocol differs from the worker checkpoint/);
+  await writeFile(join(archive, 'experiment-protocol.json'), protocol);
+  await writeFile(join(archive, 'evidence', 'observations.csv'), 'changed raw result');
+  await assert.rejects(validateRetainedUploadedAssessment(options), /observation hash differs/i);
 });

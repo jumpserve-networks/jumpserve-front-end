@@ -135,9 +135,10 @@ export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBun
         throw new Error("Every linked run measurement must refer to a claim assigned to its experiment.");
       }
     }
-    const date = new Date(run.started_at);
-    const seconds = run.started_at.replace(/(?:\.\d{1,3})?Z$/, "");
-    if (!Number.isFinite(date.getTime()) || !date.toISOString().startsWith(`${seconds}.`)) {
+    const seconds = run.started_at.slice(0, 19);
+    const date = new Date(`${seconds}Z`);
+    if (!run.started_at.endsWith("Z") || seconds.startsWith("0000-") ||
+        !Number.isFinite(date.getTime()) || !date.toISOString().startsWith(`${seconds}.`)) {
       throw new Error("Run timestamps must be valid UTC dates.");
     }
     for (const entry of run.measurements) {

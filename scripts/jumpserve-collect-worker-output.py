@@ -65,7 +65,8 @@ def main():
         roots.extend(("case/preflight.log", "case/preflight.json"))
     else:
         roots.extend(("case/generator-repair.log", "case/generator-continuation.log",
-                      "case/hosted-capabilities.json", "case/hosted-claim-recovery.json"))
+                      "case/hosted-capabilities.json", "case/hosted-claim-recovery.json",
+                      "case/hosted-finalization.json"))
     write_archive(sys.stdout.buffer, roots, args.max_bytes, args.max_entries)
 
 

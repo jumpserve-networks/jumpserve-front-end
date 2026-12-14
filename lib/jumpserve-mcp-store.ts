@@ -464,6 +464,15 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
   }
 }
 
+export async function claimUploadedFinalization(assessmentId: string, lease: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_claim_uploaded_finalization", {
+    p_assessment: assessmentId, p_lease: lease,
+  });
+  if (error) throw new Error("JumpServe could not claim the retained assessment for finalization.");
+  return data === true;
+}
+
 export async function finishUploadedAssessment(assessmentId: string, lease: string, input: unknown, coverageInput?: unknown) {
   const db = await serviceDatabase();
   const { data, error } = await db.from("research_uploaded_assessment_runs")
