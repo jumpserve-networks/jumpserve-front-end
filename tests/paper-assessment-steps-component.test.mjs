@@ -78,12 +78,13 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  assert.equal(chatTrigger().getAttribute('aria-haspopup'),'dialog');
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('All recorded claims remain untested.'));
- const untested=overview.getByText('Claims remained untested · 1 claim');
+ const details=within(screen.getByRole('region',{name:'Limitations and discrepancies'}));
+ const untested=details.getByText('Claims remained untested · 1 claim');
  fireEvent.click(untested);
  assert.equal(untested.parentElement.open,true);
- assert.ok(overview.getByRole('region',{name:'Claims without an experiment link'}));
- assert.ok(overview.getByText('Execution was outside scope.'));
- const limitations=overview.getByText('Assessment-wide limitations · 1');
+ assert.ok(details.getByRole('region',{name:'Claims without an experiment link'}));
+ assert.ok(details.getByText('Execution was outside scope.'));
+ const limitations=details.getByText('Assessment-wide limitations · 1');
  fireEvent.click(limitations);
  assert.equal(limitations.parentElement.open,true);
  assert.ok(within(limitations.parentElement).getByText('Fixture limitation.'));
@@ -119,6 +120,9 @@ test('the same experiment branches gain steps, commands and attributable results
        ]},
        {title:'Unrun experiment',claim_ids:['pending'],prerequisites:[],steps:[
          {title:'Set up the condition',instructions:'Prepare the final condition.'},
+       ]},
+       {title:'Unassigned comparison',claim_ids:['shared'],prerequisites:[],steps:[
+         {title:'Collect measurements',instructions:'Record the shared metric.'},
        ]},
      ],
    },
@@ -182,7 +186,14 @@ test('the same experiment branches gain steps, commands and attributable results
  checkOutline(true);
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('The assessment reproduced some of the recorded claims.'));
- const reason=overview.getByText('Evidence was insufficient for a conclusion · 1 claim');
+ assert.ok(overview.getByText('3 measurement runs recorded across 2 claims.'));
+ const measured=within(overview.getByRole('region',{name:'Experiments that ran'}));
+ assert.deepEqual(measured.getAllByRole('link').map(link=>link.textContent),['Baseline','Follow-up','Run ambiguous']);
+ assert.equal(measured.getByRole('link',{name:'Run ambiguous'}).hash,'#skill-results-run-ambiguous');
+ assert.ok(document.getElementById('skill-results-run-ambiguous'));
+ const details=within(screen.getByRole('region',{name:'Limitations and discrepancies'}));
+ const reason=details.getByText('Evidence was insufficient for a conclusion · 1 claim');
+ assert.equal(overview.getByRole('link',{name:'1 inconclusive claim'}).hash,`#${reason.id}`);
  assert.equal(reason.parentElement.open,false);
  fireEvent.click(reason);
  assert.equal(reason.parentElement.open,true);
@@ -195,9 +206,11 @@ test('the same experiment branches gain steps, commands and attributable results
  const evidenceTarget=document.getElementById(evidenceLink.hash.slice(1));
  assert.equal(evidenceTarget.parentElement.querySelector('summary').textContent.trim(),'2.3 Follow-up');
  assert.ok(evidenceTarget.textContent.includes('The shared claim remains inconclusive.'));
- const unlinkedRuns=overview.getByText('Planned experiments without linked measurements · 1');
- fireEvent.click(unlinkedRuns);
- assert.ok(within(unlinkedRuns.parentElement).getByRole('link',{name:'Unrun experiment'}));
+ const unrunSummary=within(overview.getByRole('region',{name:"Experiments that didn't run"}));
+ const unrunLink=unrunSummary.getByRole('link',{name:'Unrun experiment'});
+ assert.ok(document.querySelector(unrunLink.hash).textContent.includes('Unrun experiment'));
+ assert.ok(unrunSummary.getByText('No reason was recorded.'));
+ assert.equal(unrunSummary.queryByRole('link',{name:'Unassigned comparison'}),null);
  baseline=experiment('2.2 Baseline');
  const followUp=experiment('2.3 Follow-up');
  const unrun=experiment('2.4 Unrun experiment');
@@ -229,6 +242,93 @@ test('reproducibility summary distinguishes no recorded verdicts from reproducti
      measurements:[{claim_id:'c1',metric:'Count',units:'count',paper_value:0,observed_value:0}]}]}));
  assert.ok(screen.getByText('All recorded claims were reproduced under the tested conditions.'));
  assert.equal(screen.queryByText('Limitations and discrepancies'),null);
+});
+
+test('Step 5 starts with a concise summary of measured work and unresolved claims',()=>{
+ const short='The guest recorded two matched comparisons.';
+ const full=short+' '+ 'The complete report describes the scope of each comparison. '.repeat(10).trim();
+ const bundle={
+   paper:{title:'Scoped measurements',authors:[],domain:'Networking'},
+   summary:full,
+   claims:[
+     {id:'paired',claim:'The paired arms have the same throughput.',outcome:'discrepant',finding:'Throughput differed.'},
+     {id:'partial',claim:'The effect holds across all workloads.',outcome:'inconclusive',
+       finding:'Only one workload was measured. A complete comparison requires the second workload.'},
+     {id:'wan',claim:'The effect holds on all original routes.',outcome:'untested',finding:'The original routes were unavailable.'},
+   ],
+   methods:[],limitations:[],
+   wizard:{breakdown:[],experiments:[{id:'guest',title:'Guest comparison',claim_ids:['paired','partial'],
+     prerequisites:[],steps:[{title:'Record throughput',instructions:'Measure both arms.'}]}]},
+   runs:[{id:'r1',experiment_id:'guest',configuration:'Matched pair',started_at:'2026-11-20T00:00:00Z',artifact_sha256:'a'.repeat(64),
+     measurements:[{claim_id:'paired',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:2},
+       {claim_id:'partial',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:1}]}],
+ };
+ render(React.createElement(SkillAssessment,{bundle,assessmentId:'fixture',current:'results',query:{},
+   resumedFrom:'11111111-1111-4111-8111-111111111111',
+   materialsReceipt:{fileName:'support.zip',snapshotReady:false,clarificationProvided:false}}));
+ const summary=screen.getByRole('region',{name:'Reproducibility summary'});
+ assert.equal(screen.getByRole('heading',{name:'Experiment Results'}).nextElementSibling,summary);
+ const overview=within(summary);
+ const preview=overview.getByText(text=>text.startsWith(short)&&text!==full);
+ assert.ok(preview.textContent.length<=480 && preview.textContent.endsWith('.'));
+ const fullSummary=overview.getByText('Read the full assessment summary',{selector:'summary'});
+ assert.equal(fullSummary.parentElement.open,false);
+ checkDisclosure(fullSummary);
+ assert.ok(within(fullSummary.parentElement).getByText(full));
+ const success=within(overview.getByRole('region',{name:'What worked'}));
+ assert.ok(success.getByText('1 measurement run recorded across 2 claims.'));
+ const measured=within(overview.getByRole('region',{name:'Experiments that ran'}));
+ assert.equal(document.querySelector(measured.getByRole('link',{name:'Guest comparison'}).hash).tagName,'SUMMARY');
+ assert.ok(measured.getByText('A complete comparison requires the second workload.'));
+ assert.equal(success.getByRole('link',{name:'View experiment results'}).hash,'#skill-results-evidence');
+ const gaps=within(overview.getByRole('region',{name:'Discrepancies and open claims'}));
+ for (const [outcome, label] of [['discrepant','Comparisons disagreed'],['inconclusive','Evidence was insufficient'],['untested','Claims remained untested']]) {
+   const link=gaps.getByRole('link',{name:`1 ${outcome} claim`});
+   assert.ok(document.querySelector(link.hash).textContent.startsWith(label));
+ }
+ assert.ok(gaps.getByText('The effect holds on all original routes.'));
+});
+
+test('the Step 5 summary lists every measured experiment with its recorded completion requirements',()=>{
+ const claims=[
+   {id:'one',claim:'The result holds in both environments.',outcome:'inconclusive',finding:'The isolated test measured one environment.'},
+   {id:'two',claim:'The reported trend holds at each rate.',outcome:'inconclusive',finding:'One rate was measured.'},
+   {id:'three',claim:'The baseline matches.',outcome:'reproduced',finding:'The baseline matched.'},
+   {id:'four',claim:'The pattern holds across all runs.',outcome:'inconclusive',finding:'The report leaves the outcome open.'},
+ ];
+ const experiment=(id, title, claim, prerequisites=[])=>({id,title,claim_ids:[claim],prerequisites,
+   steps:[{title:'Measure',instructions:'Measure the comparison.'}]});
+ const bundle={
+   paper:{title:'Multiple recorded experiments',authors:[],domain:'Networking'},
+   summary:'Four comparisons were recorded.',
+   claims,methods:[],limitations:[],
+   wizard:{breakdown:[],experiments:[
+     experiment('ran-one','Isolated comparison','one',['Network namespaces']),
+     experiment('unrun-one','Original comparison','one',['Use the original path and complete workload.']),
+     experiment('ran-two','Rate comparison','two'),
+     experiment('unrun-two','Full rate sweep','two',['Test all rate assignments.','Reserve six hours for the complete sweep.']),
+     experiment('ran-three','Baseline','three'),
+     experiment('ran-four','Repeatability check','four'),
+   ]},
+   runs:claims.map(({ id })=>({id:`run-${id}`,experiment_id:`ran-${id}`,configuration:'Example',started_at:'2026-11-20T00:00:00Z',
+     artifact_sha256:'a'.repeat(64),measurements:[{claim_id:id,metric:'Rate',units:'Mbps',paper_value:1,observed_value:1}]})),
+ };
+ render(React.createElement(SkillAssessment,{bundle,assessmentId:'fixture',current:'results',query:{}}));
+ const measured=within(screen.getByRole('region',{name:'Experiments that ran'}));
+ const row=name=>within(measured.getByRole('link',{name}).closest('li'));
+ assert.deepEqual(measured.getAllByRole('link').map(link=>link.textContent),
+   ['Isolated comparison','Rate comparison','Baseline','Repeatability check']);
+ assert.ok(row('Isolated comparison').getByText('Use the original path and complete workload.'));
+ assert.equal(row('Isolated comparison').queryByText('Network namespaces'),null);
+ assert.ok(row('Rate comparison').getByText('Test all rate assignments.'));
+ assert.ok(row('Rate comparison').getByText('Reserve six hours for the complete sweep.'));
+ assert.ok(row('Baseline').getByText('No additional requirements were recorded.'));
+ assert.ok(row('Repeatability check').getByText('No additional requirements were recorded.'));
+ const unrun=within(screen.getByRole('region',{name:"Experiments that didn't run"}));
+ assert.ok(unrun.getByRole('heading',{name:"Why they didn't run"}));
+ assert.deepEqual(unrun.getAllByRole('link').map(link=>link.textContent),['Original comparison','Full rate sweep']);
+ assert.ok(unrun.getByText('Use the original path and complete workload.'));
+ assert.ok(unrun.getByText('Reserve six hours for the complete sweep.'));
 });
 
 test('older shared imports render the hierarchy from their saved detail dependencies',()=>{

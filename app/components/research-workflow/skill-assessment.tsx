@@ -92,6 +92,8 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard, materia
   const otherClaims = claims.filter(claim => !experimentClaims.has(claim.id));
   return <section className="max-w-5xl space-y-6" aria-labelledby="skill-results">
     <h2 id="skill-results" className="text-lg font-semibold">Experiment Results</h2>
+    <SkillReproducibilitySummary summary={summary} claims={claims} runs={runs} limitations={limitations}
+      experiments={experiments} byExperiment={byExperiment} unassigned={unassigned} materialsOwner={materialsOwner} />
     {resumedFrom ? <Link className="inline-block text-sm text-primary underline underline-offset-4"
       href={researchAssessmentStepPath(resumedFrom, "results")}>View original assessment results</Link> : null}
     {materialsReceipt ? <details className="space-y-2 text-sm">
@@ -103,19 +105,19 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard, materia
         {materialsReceipt.clarificationProvided ? <li>Setup clarification supplied</li> : null}
       </ul>
     </details> : null}
-    <SkillReproducibilitySummary summary={summary} claims={claims} limitations={limitations}
-      experiments={experiments} byExperiment={byExperiment} materialsOwner={materialsOwner} />
-    {wizard ? <AssessmentOutline wizard={wizard} stage="results" evidence={{ claims: claimsById, byExperiment }} /> : null}
-    {otherClaims.length ? <section className="space-y-3">
-      <h3 className="font-semibold">Claim findings</h3>
-      <ClaimFindings claims={otherClaims} />
-    </section> : null}
-    {unassigned.length || !wizard ? <section className="space-y-4">
-      <h3 className="font-semibold">{wizard ? "Assessment-level measurements" : "Local measurements"}</h3>
-      {wizard ? <p className="text-sm text-muted-foreground">These runs stay at assessment level because their saved claim references are insufficient to identify one experiment.</p> : null}
-      {runs.length === 0 ? <p>No measurements were included in this assessment.</p> : null}
-      {unassigned.map(run => <RunMeasurements key={run.id} run={run} claims={claimsById} />)}
-    </section> : null}
+    <div id="skill-results-evidence" tabIndex={-1} className="scroll-mt-24 space-y-6">
+      {wizard ? <AssessmentOutline wizard={wizard} stage="results" evidence={{ claims: claimsById, byExperiment }} /> : null}
+      {otherClaims.length ? <section className="space-y-3">
+        <h3 className="font-semibold">Claim findings</h3>
+        <ClaimFindings claims={otherClaims} />
+      </section> : null}
+      {unassigned.length || !wizard ? <section className="space-y-4">
+        <h3 className="font-semibold">{wizard ? "Assessment-level measurements" : "Local measurements"}</h3>
+        {wizard ? <p className="text-sm text-muted-foreground">These runs stay at assessment level because their saved claim references are insufficient to identify one experiment.</p> : null}
+        {runs.length === 0 ? <p>No measurements were included in this assessment.</p> : null}
+        {unassigned.map(run => <RunMeasurements key={run.id} run={run} claims={claimsById} />)}
+      </section> : null}
+    </div>
   </section>;
 }
 

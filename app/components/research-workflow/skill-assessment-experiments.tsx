@@ -10,6 +10,10 @@ export function skillExperimentHeadingId(index: number) {
   return `skill-experiment-${index}`;
 }
 
+export function skillRunHeadingId(id: string) {
+  return `skill-results-run-${id}`;
+}
+
 export function groupExperimentRuns(experiments: Experiment[], runs: Run[]) {
   const byId = new Map(experiments.map(experiment => [experiment.id, experiment]));
   const byExperiment = new Map<Experiment, Run[]>();
@@ -53,7 +57,7 @@ export function RunMeasurements({ run, claims, linkedByClaim = false }: {
   claims: ReadonlyMap<string, Claim>;
   linkedByClaim?: boolean;
 }) {
-  return <div className="space-y-2 border-t py-3">
+  return <div id={skillRunHeadingId(run.id)} tabIndex={-1} className="scroll-mt-24 space-y-2 border-t py-3">
     <p className="font-medium">Run {run.id} · {run.started_at}</p>
     {linkedByClaim ? <p className="text-xs text-muted-foreground">Matched to this experiment by recorded claim references.</p> : null}
     <p className="whitespace-pre-wrap text-sm">{run.configuration}</p>
@@ -158,7 +162,7 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
       return <li key={experiment.id ? `id:${experiment.id}` : number}>
         <section aria-labelledby={titleId} className="min-w-0 space-y-3 border-t py-3">
           <details open className="space-y-3">
-            <summary id={titleId} className="cursor-pointer text-base font-semibold">{title}</summary>
+            <summary id={titleId} className="scroll-mt-24 cursor-pointer text-base font-semibold">{title}</summary>
             <div id={headingId} tabIndex={-1} className="scroll-mt-24 space-y-3">{content}</div>
           </details>
         </section>
