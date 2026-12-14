@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { selectHostedAcquisitions } from '../scripts/lib/jumpserve-hosted-claim-continuation.mjs';
@@ -254,7 +255,14 @@ fmt, value = (trial["parameters"][key] for key in ("format", "value"))
     assert.equal(await readFile(trace, 'utf8'), 'one\ntwo\n');
 
     const evidence = join(continued, 'evidence');
-    await cp(join(original, 'evidence'), evidence, { recursive: true, errorOnExist: true, force: false });
+    const originalEvidence = join(original, 'evidence');
+    for (const entry of await readdir(originalEvidence, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const source = join(entry.parentPath, entry.name);
+      const target = join(evidence, relative(originalEvidence, source));
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(source, target, constants.COPYFILE_EXCL);
+    }
     await writeFile(join(continued, 'experiment-protocol.json'), protocolText);
     await mkdir(join(evidence, 'runs'));
     const record = JSON.parse(await readFile(join(evidence, 'campaigns/comparison/one/raw.json')));
