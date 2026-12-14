@@ -40,7 +40,6 @@ export const uploadedAssessmentActivityLabels = {
   command_completed: "Finished a command",
   file_changed: "Updated a working file",
   primary_claim_inventory: "Identified primary claims",
-  report_validation_started: "Validating the report on the worker",
   results_collecting: "Collecting worker output",
 } as const;
 export type UploadedAssessmentActivityKind = keyof typeof uploadedAssessmentActivityLabels;

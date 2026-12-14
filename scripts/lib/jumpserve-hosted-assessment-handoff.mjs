@@ -194,7 +194,6 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
     if (input.primaryClaimTracking) {
       await writeFile(join(workspace, hostedFinalizationFile),
         JSON.stringify({ inventory, frozenProtocolSha256 }), { flag: 'wx', mode: 0o600, flush: true });
-      onActivity({ kind: 'report_validation_started' });
     }
     const options = { original, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline };
     try {

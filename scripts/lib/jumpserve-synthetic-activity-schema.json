@@ -14,7 +14,6 @@
     "file_changed": "Updated experiment files",
     "turn_completed": "Codex finished",
     "turn_failed": "Codex turn failed",
-    "report_validation_started": "Validating the assessment",
     "results_collecting": "Collecting results from the worker",
     "worker_completed": "Worker stage finished"
   },

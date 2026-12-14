@@ -63,7 +63,6 @@ async function fixture(t, acquisition, campaign) {
   await mkdir(join(output, 'evidence', 'runs'), { recursive: true });
   const checkpoint = Promise.withResolvers();
   const onActivity = event => {
-    if (event.kind === 'report_validation_started') return;
     assert.deepEqual(event, { kind: 'primary_claim_inventory', inventory: [claim] });
     checkpoint.resolve();
   };
