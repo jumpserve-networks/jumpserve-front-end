@@ -10,7 +10,7 @@ from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = "https://jumpserve.quaint-lab.org"
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 SKILL = "jumpserve-paper-assessment"
 VERIFIER = "jumpserve-assessment-verifier"
 COACH = "jumpserve-assessment-coach"
@@ -33,6 +33,7 @@ SKILL_FILES = (
     "scripts/check_local_docker.py",
     "scripts/claim_preflight.py",
     "scripts/download_paper.py",
+    "scripts/experiment_campaign.py",
 ) + INSTRUCTION_FILES
 VERIFIER_FILES = (
     "SKILL.md",
