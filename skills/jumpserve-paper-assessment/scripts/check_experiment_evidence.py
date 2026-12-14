@@ -4,13 +4,20 @@ import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
+from statistics import fmean, median
+from sys import float_info
 
 PROTOCOL_FILE = "experiment-protocol.json"
 PROTOCOL_VERSION = "jumpserve-experiment-protocol-v1"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
+TRIAL_ENVIRONMENTS = ("linux-guest", "linux-accelerated")
+REDUCERS = {"mean": fmean, "median": median, "min": min, "max": max, "sum": math.fsum,
+            "ln-ratio": lambda values: math.log(max(values)) - math.log(min(values)),
+            "log2-ratio": lambda values: math.log2(max(values)) - math.log2(min(values))}
 
 
 def utc_timestamp(value):
@@ -43,6 +50,126 @@ def file_digest(path):
 
 def has_text(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def numeric(value):
+    return type(value) in (float, int) and -float_info.max <= value <= float_info.max
+
+
+def relative_path(value):
+    return (isinstance(value, str) and value != "." and not Path(value).is_absolute() and
+            Path(value).as_posix() == value and ".." not in Path(value).parts)
+
+
+def check_campaign_plan(campaign, claims):
+    required = {"input_directory", "inputs", "trials", "measurements"}
+    if not isinstance(campaign, dict) or not required <= set(campaign) <= required | {"quality"}:
+        raise ValueError("A campaign needs frozen inputs, trials and measurement definitions.")
+    directory, inputs, trials = (campaign[name] for name in ("input_directory", "inputs", "trials"))
+    if (not relative_path(directory) or Path(directory).parts[0] == "evidence" or
+            not isinstance(inputs, dict) or not 1 <= len(inputs) <= 512 or "run.sh" not in inputs or "trial.json" in inputs or
+            any(not relative_path(path) or not isinstance(digest, str) or not DIGEST.fullmatch(digest)
+                for path, digest in inputs.items())):
+        raise ValueError("Freeze every input file digest, including run.sh. Reserve trial.json for the runner.")
+    if not isinstance(trials, list) or not 1 <= len(trials) <= 4096:
+        raise ValueError("A campaign needs between 1 and 4096 independent trials.")
+    ids = set()
+    for trial in trials:
+        if (not isinstance(trial, dict) or set(trial) != {"id", "parameters", "timeout_seconds"} or
+                not isinstance(trial["id"], str) or not IDENTIFIER.fullmatch(trial["id"]) or trial["id"] in ids or
+                not isinstance(trial["parameters"], dict) or
+                len(json.dumps(trial["parameters"], allow_nan=False).encode()) > 16_384 or
+                type(trial["timeout_seconds"]) is not int or not 1 <= trial["timeout_seconds"] <= 172800):
+            raise ValueError("Campaign trials need unique IDs, bounded parameters and timeouts in seconds.")
+        ids.add(trial["id"])
+    quality = campaign.get("quality", [])
+    if not isinstance(quality, list) or any(
+            not isinstance(rule, dict) or not {"field"} < set(rule) <= {"field", "minimum", "maximum"} or
+            not has_text(rule["field"]) or any(not numeric(rule[k]) for k in set(rule) - {"field"}) or
+            rule.get("minimum", -math.inf) > rule.get("maximum", math.inf) for rule in quality):
+        raise ValueError("Campaign quality checks need a numeric bound on a retained observation field.")
+    definitions = campaign["measurements"]
+    if not isinstance(definitions, list) or not definitions:
+        raise ValueError("A campaign needs one or more reproducible measurement definitions.")
+    measurement_keys = set()
+    for measure in definitions:
+        fields = {"claim_id", "metric", "units", "field", "reduction"}
+        if (not isinstance(measure, dict) or not fields <= set(measure) <= fields | {"trial_ids"} or
+                not all(has_text(measure[k]) for k in fields) or
+                measure["claim_id"] not in claims or measure["reduction"] not in REDUCERS):
+            raise ValueError("Use a supported reduction and name the claim, metric, units and observation field.")
+        key = (measure["claim_id"], measure["metric"], measure["units"])
+        if key in measurement_keys:
+            raise ValueError("Campaign measurement definitions must be unique.")
+        measurement_keys.add(key)
+        selected = measure.get("trial_ids")
+        if "trial_ids" in measure and (not isinstance(selected, list) or not selected or
+                not all(isinstance(item, str) and item in ids for item in selected) or len(set(selected)) != len(selected)):
+            raise ValueError("A measurement subset must identify distinct trials in the frozen campaign.")
+        if measure["reduction"].endswith("-ratio") and len(selected or ids) < 2:
+            raise ValueError("A range ratio requires at least two distinct trials.")
+
+
+def campaign_trial_values(campaign, trial_id, observation):
+    if not isinstance(observation, dict):
+        raise ValueError("The trial must produce an observations.json object.")
+    for measure in campaign["measurements"]:
+        if "trial_ids" in measure and trial_id not in measure["trial_ids"]:
+            continue
+        value = observation.get(measure["field"])
+        if not numeric(value) or (measure["reduction"].endswith("-ratio") and value <= 0):
+            raise ValueError("The trial lacks a valid value required by a campaign measurement.")
+    for condition in campaign.get("quality", []):
+        value = observation.get(condition["field"])
+        if not numeric(value) or not condition.get("minimum", -math.inf) <= value <= condition.get("maximum", math.inf):
+            raise ValueError("The trial did not meet its frozen measurement quality bounds.")
+    return observation
+
+
+def campaign_trial_receipt(root, experiment, trial, protocol_digest):
+    relative = Path("evidence/campaigns") / experiment["id"] / trial["id"]
+    receipt = json.loads(assessment_file(root, relative / "completed.json").read_bytes())
+    attempt = receipt["attempt"]
+    if (receipt["protocol_sha256"] != protocol_digest or receipt["trial_id"] != trial["id"] or
+            receipt["parameters"] != trial["parameters"] or receipt["environment"] not in TRIAL_ENVIRONMENTS or
+            not re.fullmatch(r"sha256:[a-f0-9]{64}", receipt["worker_image"]) or
+            not isinstance(attempt, str) or not re.fullmatch(r"attempt-[a-z0-9_]+", attempt) or
+            utc_timestamp(receipt["finished_at"]) < utc_timestamp(receipt["started_at"])):
+        raise ValueError("The completed trial receipt does not match the frozen campaign.")
+    raw = assessment_file(root, relative / attempt / "output/observations.json")
+    if not raw.is_relative_to(root / relative / attempt) or raw.stat().st_size > 256_000 or file_digest(raw) != receipt["sha256"]:
+        raise ValueError("The completed trial observation differs from the saved bytes.")
+    return receipt, campaign_trial_values(experiment["campaign"], trial["id"], json.loads(raw.read_bytes()))
+
+
+def campaign_results(experiment, values):
+    results = []
+    for measure in experiment["campaign"]["measurements"]:
+        samples = [values[trial][measure["field"]] for trial in measure.get("trial_ids", values)]
+        try:
+            result = REDUCERS[measure["reduction"]](samples)
+        except OverflowError:
+            raise ValueError("A campaign reduction exceeded its numeric range.") from None
+        if not numeric(result):
+            raise ValueError("A campaign reduction did not produce a finite value.")
+        results.append({**{key: measure[key] for key in ("claim_id", "metric", "units")}, "observed_value": result})
+    return results
+
+
+def check_campaign_comparison(root, experiment, digest, run, comparable, frozen_at):
+    recorded = {trial["id"]: campaign_trial_receipt(root, experiment, trial, digest)
+                for trial in experiment["campaign"]["trials"]}
+    if (len({(receipt["environment"], receipt["worker_image"]) for receipt, _ in recorded.values()}) != 1 or
+            any(utc_timestamp(receipt["started_at"]) < utc_timestamp(frozen_at) for receipt, _ in recorded.values())):
+        raise ValueError("Comparable campaign trials need a consistent testbed and a frozen protocol.")
+    expected = {(m["claim_id"], m["metric"], m["units"]): m["observed_value"]
+                for m in campaign_results(experiment, {key: row[1] for key, row in recorded.items()})}
+    selected = [m for m in run["measurements"] if m["claim_id"] in comparable]
+    measured = {(m["claim_id"], m["metric"], m["units"]): m["observed_value"] for m in selected}
+    if not measured or len(measured) != len(selected) or measured.keys() != {key for key in expected if key[0] in comparable} or any(
+            not numeric(value) or not math.isclose(value, expected[key], rel_tol=1e-6, abs_tol=1e-9)
+            for key, value in measured.items()):
+        raise ValueError("Comparable campaign measurements differ from the frozen reductions of the raw observations.")
 
 
 def check_protocol(path, expected_sha256=None):
@@ -88,6 +215,17 @@ def check_protocol(path, expected_sha256=None):
         for field in ("procedure", "measurements", "eligibility", "minimum_coverage", "decision_rule", "stopping_rule", "scope"):
             if not has_text(experiment.get(field)):
                 raise ValueError(f"Protocol experiment {experiment_id} needs {field}.")
+        if "campaign" in experiment:
+            if experiment["mode"] == "replay":
+                raise ValueError("An archive replay cannot schedule fresh experiment trials.")
+            check_campaign_plan(experiment["campaign"], claims)
+            acquisitions = protocol.get("acquisitions") or []
+            if not isinstance(acquisitions, list) or not any(
+                    isinstance(plan, dict) and isinstance(plan.get("experiment_ids"), list) and
+                    experiment_id in plan["experiment_ids"] and isinstance(plan.get("requires"), list) and
+                    any(isinstance(check, dict) and check.get("kind") in ("check", "measurement") for check in plan["requires"])
+                    for plan in acquisitions):
+                raise ValueError("A campaign needs an acquisition with a representative testbed check.")
     return protocol, digest
 
 
@@ -146,6 +284,8 @@ def check_run(bundle_path, run, paper_digest, protocol=None):
             raise ValueError("Run measurements must match an experiment and its claims in the frozen protocol.")
         if experiment["mode"] == "replay":
             raise ValueError("Archive replay cannot be recorded as a fresh run.")
+        if comparable and "campaign" in experiment:
+            check_campaign_comparison(root, experiment, digest, run, comparable, frozen["frozen_at"])
     elif "protocol_sha256" in receipt:
         raise ValueError("The linked frozen protocol file is missing.")
     return comparable

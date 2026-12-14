@@ -108,6 +108,24 @@ acquisition.
   receipt has `id`, `protocol_sha256`, `status` of `passed` or `failed`, and
   `observation` with the raw output's workspace-relative `path` and `sha256`.
   Supply the receipt directory from the current preflight each time.
+- A measurement requirement has `kind: "measurement"`, `id`, `description`,
+  `unit`, and an inclusive `minimum`, `maximum`, or both. Use it for
+  paper-derived checks such as sampling intervals, calibration error, or
+  a measured load floor. Run a representative setup under the paper's load.
+  Retain its raw measurements and use the check receipt format. The referenced
+  observation is JSON keyed by requirement ID, with a numeric `value` and a
+  `unit` for each required measurement. Read actual timing, settings, and
+  coverage from the instrument. Where available, test another qualified profile
+  when a probe fails. Store profile-specific receipts under
+  `evidence/preflight/current/<profile>/<id>.json` and include its
+  `environment` and `worker_image` in the receipt.
+- A material requirement has `kind: "material"`, `slot` of `file`, `archive`,
+  or `clarification`, and a `description`. Use an expected `sha256` or, for a
+  code archive, a pinned `revision` when the design specifies one. Pass
+  `--materials /assessment-materials` in hosted runs. Describe the missing
+  dataset, code revision, workload, or authorized access by claim so the owner
+  can supply it in a follow-up. Keep private names and access data in the
+  retained workspace.
 - A hosted capability requirement has `kind: "capability"` and an `id` from the
   worker receipt. The preflight selects a single environment that passed all
   required capability checks. Supply
@@ -133,6 +151,49 @@ receipts, and run `status` again. Use recorded observations for all eligible
 linked comparisons. The checkpoint verifies file identity. Apply each claim's
 own eligibility, coverage and decision rule before saving a verdict. Continue
 to use the run receipts below for fresh evidence in the assessment bundle.
+
+### Run resumable trial campaigns
+
+For experiments with independent repetitions or parameter assignments, add
+`campaign` to the relevant frozen experiment entry and link that experiment
+to an acquisition with a qualified Linux profile. Use paper-derived controls,
+trial limits, coverage, and measurements. A campaign has these fields.
+
+| Field | Value |
+| --- | --- |
+| `input_directory`, `inputs` | Workspace-relative directory and a map of each file's relative path to its SHA-256. Include `run.sh` and all local dependencies. The runner supplies `trial.json`. |
+| `trials` | Independent trial objects with stable `id`, a JSON `parameters` object and a `timeout_seconds` limit that includes testbed startup. |
+| `quality` | Optional numeric requirements for each trial's observation fields. Each has `field` and a `minimum`, `maximum`, or both. Verify the conditions that make a completed trial eligible. |
+| `measurements` | Frozen reductions with `claim_id`, bundle `metric` and `units`, an observation `field`, and `reduction`. Include `trial_ids` for a defined subset. Available reductions are `mean`, `median`, `min`, `max`, `sum`, `ln-ratio`, and `log2-ratio`. The ratio reductions compute the log of the maximum divided by the minimum. |
+
+The trial's entry point reads `/input/trial.json`, executes the specified
+conditions, and writes its numeric observations to
+`$JUMPSERVE_TESTBED_OUTPUT/observations.json`. Use one scalar per measurement
+field per trial. Retain the underlying logs and measurements there too.
+Compress large raw logs before returning them from a trial when needed for the
+worker archive. For analytic methods outside the available reductions, retain
+the pinned analysis code and exact inputs and document the recomputation.
+
+On a hosted worker, wait for `/claim-checkpoint/campaign-protocol.sha256` before
+starting trials. Use the measured, qualified profile and the remaining time
+available for experiments. For example:
+
+```sh
+python3 -B "$SKILL_DIR/scripts/experiment_campaign.py" "$EXPERIMENT_ID" \
+  --expected-sha256 "$PROTOCOL_SHA256" --capabilities /claim-checkpoint/hosted-capabilities.json \
+  --checks evidence/preflight/current --budget-seconds "$REMAINING_SECONDS"
+```
+
+Pass the same artifact and material options used for preflight. Run the same
+command to resume in the current workspace. A hosted continuation can read
+completed trials from `--retained /retained-assessment`; use the retained
+preflight receipts or fresh checks on the same qualified profile and worker
+image. The runner preserves incomplete attempts, reuses verified completed
+trials, and can retry an isolated execution failure. Keep the resulting
+coverage, unresolved trials and exact digests with the assessment. Only
+complete, identical-protocol campaigns support a conclusive campaign
+comparison. Report the measurement values computed by the runner so the
+evidence checker can recompute them from the trial observations.
 
 ## Run and interpret the experiments
 

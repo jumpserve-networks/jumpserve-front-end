@@ -118,13 +118,18 @@ export function workerSettings(env) {
   const workerZone = env.JUMPSERVE_WORKER_ZONE;
   const workerSubnet = env.JUMPSERVE_WORKER_SUBNET_ID;
   const workerSecurityGroup = env.JUMPSERVE_WORKER_SECURITY_GROUP_ID;
+  const testbed = env.JUMPSERVE_UPLOADED_ASSESSMENT_TESTBED || 'software';
+  if (testbed !== 'software' && testbed !== 'accelerated') {
+    throw new Error('Set JUMPSERVE_UPLOADED_ASSESSMENT_TESTBED to software or accelerated.');
+  }
   if (!volumes.length || volumes.some(volume => !/^vol-[a-f0-9]{17}$/.test(volume)) ||
       new Set(volumes).size !== volumes.length || !/^us-east-1[a-z]$/.test(workerZone ?? '') ||
       !/^subnet-[a-f0-9]{17}$/.test(workerSubnet ?? '') || !/^sg-[a-f0-9]{17}$/.test(workerSecurityGroup ?? '')) {
     throw new Error('The uploaded-assessment runner requires distinct signed-in volumes and a dedicated worker subnet.');
   }
   return { volumes, settings: { profile: 'jumpserve-experiment', region: 'us-east-1',
-    instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: 't3.medium', workerZone, workerSubnet, workerSecurityGroup } };
+    instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: testbed === 'accelerated' ? 'c8i.large' : 't3.medium',
+    workerZone, workerSubnet, workerSecurityGroup } };
 }
 
 export async function runUploadedAssessmentPool(volumes, { claim, run, signal,

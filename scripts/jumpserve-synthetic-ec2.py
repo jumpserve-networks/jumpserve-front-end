@@ -22,7 +22,8 @@ import time
 
 LEASE = Path(__file__).resolve().parents[1] / "skills/jumpserve-paper-assessment/scripts/aws_testbed.py"
 AMI = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
-INSTANCE_TYPES = ("t3.small", "t3.medium", "t3.large")
+ACCELERATED_INSTANCE_TYPE = "c8i.large"
+INSTANCE_TYPES = ("t3.small", "t3.medium", "t3.large", ACCELERATED_INSTANCE_TYPE)
 REMOTE = "/home/ec2-user/jumpserve-batch"
 ARCHIVE_LIMIT = 512 * 1024 * 1024
 MAX_FILES = 10_000
@@ -104,6 +105,24 @@ def template(public_key, instance_profile, instance_type, volume=None, zone=None
         interface["SubnetId"] = subnet
         interface["GroupSet"] = [security_group]
         resources = {"Worker": worker}
+    if instance_type == ACCELERATED_INSTANCE_TYPE:
+        worker = resources["Worker"]["Properties"]
+        bootstrap = BOOTSTRAP.replace(
+            "touch /run/jumpserve-batch-ready",
+            "modprobe kvm_intel\ntest -c /dev/kvm\nchgrp docker /dev/kvm\nchmod 660 /dev/kvm\ntouch /run/jumpserve-batch-ready",
+        )
+        worker["UserData"]["Fn::Base64"] = bootstrap.replace("@PUBLIC_KEY@", shlex.quote(public_key))
+        resources["AcceleratedWorker"] = {
+            "Type": "AWS::EC2::LaunchTemplate",
+            "Properties": {
+                "LaunchTemplateData": {"CpuOptions": {"NestedVirtualization": "enabled"}},
+                "TagSpecifications": [{"ResourceType": "launch-template", "Tags": worker["Tags"]}],
+            },
+        }
+        worker["LaunchTemplate"] = {
+            "LaunchTemplateId": ref("AcceleratedWorker"),
+            "Version": {"Fn::GetAtt": ["AcceleratedWorker", "LatestVersionNumber"]},
+        }
     return {"AWSTemplateFormatVersion": "2010-09-09", "Resources": resources,
             "Parameters": {"WorkerAmi": {"Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", "Default": AMI}},
             "Outputs": {"InstanceId": {"Value": ref("Worker")}}}
@@ -511,6 +530,8 @@ def main():
                           "profile": args.profile, "instance_profile": args.instance_profile, "instance_type": args.instance_type}))
         return
     stage = args.stage.resolve()
+    if args.instance_type == ACCELERATED_INSTANCE_TYPE and not args.detached:
+        raise ValueError("Accelerated workers are reserved for isolated uploaded assessments.")
     if args.codex_auth == "worker-chatgpt":
         if not re.fullmatch(r"vol-[0-9a-f]{17}", args.worker_auth_volume or "") or not re.fullmatch(
             re.escape(args.region) + r"[a-z]", args.worker_zone or ""

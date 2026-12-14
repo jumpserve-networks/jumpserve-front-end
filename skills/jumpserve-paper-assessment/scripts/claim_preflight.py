@@ -1,12 +1,16 @@
 """Check frozen acquisition prerequisites and retain reusable evidence identities."""
 
 import argparse
+from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from check_experiment_evidence import DIGEST, IDENTIFIER, assessment_file, check_protocol, file_digest
+from check_experiment_evidence import (
+    DIGEST, IDENTIFIER, TRIAL_ENVIRONMENTS, assessment_file, campaign_trial_receipt, check_protocol, file_digest, numeric,
+)
 
 
 def read_json(path):
@@ -19,6 +23,18 @@ def valid_id(value):
 
 def valid_digest(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def read_capabilities(path):
+    if path is None:
+        return {}
+    value = read_json(path)
+    if (not isinstance(value, dict) or value.get("version") != 1 or
+            not isinstance(value.get("image"), str) or not value["image"].startswith("sha256:") or
+            not valid_digest(value["image"][7:]) or not isinstance(value.get("profiles"), dict) or
+            not all(isinstance(profile, dict) for profile in value["profiles"].values())):
+        raise ValueError("The hosted worker capability receipt is invalid.")
+    return value
 
 
 def planned_acquisitions(protocol):
@@ -63,6 +79,23 @@ def validate_requirement(value):
         if (set(value) == {"kind", "id", "description"} and valid_id(value["id"]) and
                 isinstance(value["description"], str) and value["description"].strip()):
             return "check", value["id"]
+    if isinstance(value, dict) and value.get("kind") == "measurement":
+        required = {"kind", "id", "description", "unit"}
+        if (required <= set(value) <= required | {"minimum", "maximum"} and valid_id(value["id"]) and
+                all(isinstance(value[key], str) and value[key].strip() for key in ("description", "unit")) and
+                any(key in value for key in ("minimum", "maximum")) and
+                all(numeric(value[key]) for key in ("minimum", "maximum") if key in value) and
+                value.get("minimum", -math.inf) <= value.get("maximum", math.inf)):
+            return "measurement", value["id"]
+    if isinstance(value, dict) and value.get("kind") == "material":
+        required = {"kind", "slot", "description"}
+        if (required <= set(value) <= required | {"sha256", "revision"} and
+                value["slot"] in ("file", "archive", "clarification") and
+                isinstance(value["description"], str) and value["description"].strip() and
+                ("sha256" not in value or valid_digest(value["sha256"])) and
+                ("revision" not in value or (value["slot"] == "archive" and
+                 isinstance(value["revision"], str) and value["revision"].strip()))):
+            return "material", value["slot"]
     if isinstance(value, dict) and value.get("kind") == "artifact":
         if ({"kind", "file", "source", "revision"} <= set(value) <=
                 {"kind", "file", "source", "revision", "sha256"} and
@@ -70,7 +103,7 @@ def validate_requirement(value):
                 value["file"] == Path(value["file"]).name and value["file"] not in {".", "..", "manifest.json"} and
                 ("sha256" not in value or valid_digest(value["sha256"]))):
             return "artifact", value["file"]
-    raise ValueError("Use an approved artifact, a named check or a worker capability as a prerequisite.")
+    raise ValueError("Use an approved artifact, supporting material, check, measurement or worker capability as a prerequisite.")
 
 
 def evidence_file(root, name):
@@ -120,11 +153,39 @@ def artifact_identity(directory, files, requirement):
     return {"kind": "artifact", "file": name, "sha256": digest}
 
 
+def material_identity(directory, requirement):
+    if directory is None:
+        raise ValueError("Supply the required supporting material.")
+    manifest = read_json(assessment_file(directory, "manifest.json"))
+    slot = requirement["slot"]
+    if slot == "clarification":
+        text = manifest.get("clarification")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Supply the requested setup clarification.")
+        digest = sha256(text.encode()).hexdigest()
+    else:
+        entry = next((entry for entry in manifest["files"] if Path(entry["path"]).parts[:1] == (slot,)), None)
+        if entry is None:
+            raise ValueError("Supply the requested file or pinned code archive.")
+        if "revision" in requirement and (manifest.get("repository") or {}).get("revision") != requirement["revision"]:
+            raise ValueError("Supply the requested code revision.")
+        path = assessment_file(directory, entry["path"])
+        digest = file_digest(path)
+        if digest != entry["sha256"] or path.stat().st_size != entry["byte_count"]:
+            raise ValueError("The staged material differs from its recorded identity.")
+    if requirement.get("sha256", digest) != digest:
+        raise ValueError("The staged material has a different digest.")
+    return {"kind": "material", "slot": slot, "sha256": digest}
+
+
 def check_identity(root, checks, protocol_digest, requirement, environment, capabilities):
     if checks is None:
         raise ValueError("Supply the preflight receipts for the current testbed.")
     name = requirement["id"]
-    path = assessment_file(checks, f"{name}.json")
+    try:
+        path = assessment_file(checks, Path(environment) / f"{name}.json" if environment else f"{name}.json")
+    except FileNotFoundError:
+        path = assessment_file(checks, f"{name}.json")
     receipt = read_json(path)
     if (receipt["id"] != name or receipt["protocol_sha256"] != protocol_digest or
             receipt["status"] != "passed"):
@@ -135,38 +196,67 @@ def check_identity(root, checks, protocol_digest, requirement, environment, capa
     raw = assessment_file(root, item["path"])
     if not raw.is_relative_to(checks) or raw == path or file_digest(raw) != item["sha256"]:
         raise ValueError("The current testbed check lacks matching retained probe output.")
-    return {"kind": "check", "id": name, "sha256": file_digest(path)}
+    identity = {"kind": requirement["kind"], "id": name, "sha256": file_digest(path)}
+    if requirement["kind"] == "measurement":
+        if raw.stat().st_size > 256_000:
+            raise ValueError("Retain the compact numeric probe separately from its supporting logs.")
+        item = read_json(raw)[name]
+        value = item["value"]
+        if (item["unit"] != requirement["unit"] or not numeric(value) or
+                not requirement.get("minimum", -math.inf) <= value <= requirement.get("maximum", math.inf)):
+            raise ValueError("The measured value or unit does not meet the frozen bounds.")
+        identity.update(value=value, unit=item["unit"])
+    return identity
 
 
-def readiness(root, plan, directory, files, checks, protocol_digest, capabilities):
+def readiness(root, plan, directory, files, checks, protocol_digest, capabilities, materials=None, *, for_campaign=False):
     bindings = []
     blockers = []
     needed = [item["id"] for item in plan["requires"] if item["kind"] == "capability"]
-    environment = next((name for name in ("executor", "linux-guest")
-                        if needed and all(capabilities.get("profiles", {}).get(name, {}).get(key) for key in needed)), None)
-    if needed:
-        if environment is None:
+    measured = any(item["kind"] == "measurement" for item in plan["requires"])
+    profiles = capabilities.get("profiles", {})
+    environments = [None]
+    if needed or (measured and capabilities) or for_campaign:
+        environments = [name for name in ("executor", "linux-accelerated", "linux-guest")
+                        if (not for_campaign or name in TRIAL_ENVIRONMENTS) and
+                        profiles.get(name) and all(profiles[name].get(key) is True for key in needed)]
+        if not environments:
             blockers.append({"kind": "capability", "id": "worker-profile",
                              "reason": "No single probed worker environment supplies the required capabilities.",
                              "requires": needed})
-        else:
-            bindings.append({"kind": "capabilities", "profile": environment, "image": capabilities["image"],
-                             "checks": {key: capabilities["profiles"][environment][key] for key in needed}})
     for requirement in plan["requires"]:
         kind, key = validate_requirement(requirement)
-        if kind == "capability":
+        if kind not in ("artifact", "material"):
             continue
         try:
-            if kind == "artifact":
-                identity = artifact_identity(directory, files, requirement)
-            else:
-                identity = check_identity(root, checks, protocol_digest, requirement, environment, capabilities)
+            identity = (artifact_identity(directory, files, requirement) if kind == "artifact" else
+                        material_identity(materials, requirement))
         except (OSError, KeyError, TypeError, ValueError) as error:
             message = str(error) if type(error) is ValueError else "Missing or invalid prerequisite evidence."
             blockers.append({"kind": kind, "id": key, "reason": message, "requirement": requirement})
         else:
             bindings.append(identity)
-    return bindings, blockers, environment
+    tested = []
+    for environment in environments:
+        qualified = []
+        unresolved = []
+        for requirement in plan["requires"]:
+            kind, key = validate_requirement(requirement)
+            if kind not in ("check", "measurement"):
+                continue
+            try:
+                qualified.append(check_identity(root, checks, protocol_digest, requirement, environment, capabilities))
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                message = str(error) if type(error) is ValueError else "Missing or invalid prerequisite evidence."
+                unresolved.append({"kind": kind, "id": key, "reason": message, "requirement": requirement,
+                                   **({"environment": environment} if environment else {})})
+        if not unresolved:
+            if environment:
+                bindings.append({"kind": "capabilities", "profile": environment, "image": capabilities["image"],
+                                 "checks": {key: profiles[environment][key] for key in needed}})
+            return bindings + qualified, blockers, environment
+        tested.extend(unresolved)
+    return bindings, blockers + tested, None
 
 
 def checkpoint(root, path, protocol_digest, plan):
@@ -196,11 +286,32 @@ def save_checkpoint(path, item):
             scratch.unlink(missing_ok=True)
 
 
+def campaign_progress(root, plan, experiments, digest):
+    selected = [experiments[exp] for exp in plan["experiment_ids"]]
+    if any("campaign" not in experiment for experiment in selected):
+        return {}
+    pending = []
+    completed_count = 0
+    for experiment in selected:
+        for trial in experiment["campaign"]["trials"]:
+            receipt = root / "evidence/campaigns" / experiment["id"] / trial["id"] / "completed.json"
+            if receipt.exists() or receipt.is_symlink():
+                campaign_trial_receipt(root, experiment, trial, digest)
+                completed_count += 1
+            else:
+                pending.append(trial["timeout_seconds"] + 3)
+    launch_seconds = 10 if pending else 0
+    return {"campaign": {"completed_trials": completed_count, "pending_trials": len(pending),
+                         "shortest_trial_seconds": min(pending, default=0) + launch_seconds},
+            "estimated_seconds": max(1, sum(pending) + launch_seconds)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol", type=Path, default=Path("experiment-protocol.json"))
     parser.add_argument("--expected-sha256", help="Verify the exact frozen protocol digest before proceeding.")
     parser.add_argument("--artifacts", type=Path)
+    parser.add_argument("--materials", type=Path, help="Read-only staged supporting materials.")
     parser.add_argument("--checks", type=Path, help="Current receipt directory under evidence/preflight.")
     parser.add_argument("--capabilities", type=Path, help="Read-only hosted worker capability receipt.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -218,17 +329,11 @@ def main():
         experiments = {experiment["id"]: experiment for experiment in protocol["experiments"]}
         directory = args.artifacts.resolve() if args.artifacts else None
         files = approved_files(directory, protocol["paper_sha256"])
+        materials = args.materials.resolve() if args.materials else None
         checks = args.checks.resolve() if args.checks else None
         if checks is not None and not checks.is_relative_to(root / "evidence" / "preflight"):
             raise ValueError("Preflight receipts must come from a directory under evidence/preflight.")
-        capabilities = read_json(args.capabilities) if args.capabilities else {}
-        if args.capabilities and (not isinstance(capabilities, dict) or capabilities.get("version") != 1 or
-                                  not isinstance(capabilities.get("image"), str) or
-                                  not capabilities["image"].startswith("sha256:") or
-                                  not valid_digest(capabilities["image"][7:]) or
-                                  not isinstance(capabilities.get("profiles"), dict) or
-                                  not all(isinstance(profile, dict) for profile in capabilities["profiles"].values())):
-            raise ValueError("The hosted worker capability receipt is invalid.")
+        capabilities = read_capabilities(args.capabilities)
         checkpoints = root / "evidence" / "acquisitions"
         if checkpoints.resolve() != checkpoints:
             raise ValueError("The acquisition checkpoint directory must be inside the assessment workspace.")
@@ -243,7 +348,9 @@ def main():
                 raise ValueError("An acquisition must record distinct observation files.")
             existing = checkpoint(root, path, digest, plan)
             if existing is None:
-                bindings, blockers, _ = readiness(root, plan, directory, files, checks, digest, capabilities)
+                for_campaign = any("campaign" in experiments[exp] for exp in plan["experiment_ids"])
+                bindings, blockers, _ = readiness(root, plan, directory, files, checks, digest, capabilities, materials,
+                                                  for_campaign=for_campaign)
                 if blockers:
                     raise ValueError("The acquisition has unmet prerequisites. Check status before recording it.")
                 item = {"version": 1, "protocol_sha256": digest, "acquisition_id": plan["id"],
@@ -264,10 +371,15 @@ def main():
         report = {"protocol_sha256": digest, "acquisitions": [], "unplanned_experiments": sorted(unplanned)}
         for plan in plans:
             path = checkpoints / f"{plan['id']}.json"
+            progress = {}
             try:
                 item = checkpoint(root, path, digest, plan)
-                _, blockers, environment = (readiness(root, plan, directory, files, checks, digest, capabilities)
+                for_campaign = any("campaign" in experiments[exp] for exp in plan["experiment_ids"])
+                _, blockers, environment = (readiness(root, plan, directory, files, checks, digest, capabilities, materials,
+                                                      for_campaign=for_campaign)
                                             if item is None else ([], [], None))
+                if not item:
+                    progress = campaign_progress(root, plan, experiments, digest)
             except (OSError, KeyError, TypeError, ValueError):
                 item = None
                 environment = None
@@ -281,7 +393,7 @@ def main():
                 "fresh": all(experiments[exp]["mode"] != "replay" for exp in plan["experiment_ids"]),
                 "environment": environment,
                 "estimated_seconds": plan.get("estimated_seconds"),
-                "blockers": blockers, "observations": item["observations"] if item else [],
+                "blockers": blockers, "observations": item["observations"] if item else [], **progress,
             })
         print(json.dumps(report, indent=2))
     except (OSError, KeyError, TypeError, ValueError) as error:

@@ -1,16 +1,53 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
 import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
-import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
-import { capabilityReceiptFile, continueHostedClaims } from './jumpserve-hosted-claim-continuation.mjs';
+import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
+import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
 
 const reportFile = 'jumpserve-assessment.json';
+const protocolFile = 'experiment-protocol.json';
+const maxProtocolBytes = 2_000_000;
 const readReport = path => readPrimaryClaimFile(join(path, reportFile), 650_000);
 const runFile = promisify(execFile);
+const protocolDigest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function hasCampaign(bytes) {
+  try {
+    const experiments = JSON.parse(bytes)?.experiments;
+    return Array.isArray(experiments) && experiments.some(experiment => experiment?.campaign);
+  } catch {
+    return false;
+  }
+}
+
+async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal) {
+  const candidate = join(checkpointDirectory, '.campaign-protocol.json');
+  await writeFile(candidate, bytes, { flag: 'wx', mode: 0o400 });
+  const valid = await runFile('python3', ['-B', evidenceChecker, '--protocol-only', candidate],
+    { timeout: 10_000, signal }).then(() => true, () => false);
+  await rm(candidate, { force: true });
+  if (!valid || signal?.aborted) return;
+  const digest = protocolDigest(bytes);
+  await writeFile(candidate, digest, { flag: 'wx', mode: 0o400 });
+  await rename(candidate, join(checkpointDirectory, 'campaign-protocol.sha256'));
+  return digest;
+}
+
+async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal) {
+  while (!signal.aborted) {
+    const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
+    if (bytes && hasCampaign(bytes)) {
+      const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal);
+      if (digest) return digest;
+    }
+    await delay(250, undefined, { signal }).catch(() => {});
+  }
+}
 
 async function withFrozenInventory(output, checkpointDirectory, onActivity, generate) {
   const stop = new AbortController();
@@ -110,13 +147,42 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
   let repairDirectory;
   try {
     if (input.primaryClaimTracking) {
+      await writeCampaignDeadline(checkpointDirectory, deadline - reserve);
       const capabilities = await workers.probeHostedCapabilities(Math.min(55_000, Math.floor(timeoutMs / 5)));
       const receipt = join(checkpointDirectory, capabilityReceiptFile);
       await writeFile(receipt, JSON.stringify(capabilities), { flag: 'wx', mode: 0o400 });
       await copyFile(receipt, join(workspace, capabilityReceiptFile));
     }
-    const inventory = await withFrozenInventory(input.output, checkpointDirectory, onActivity,
-      () => workers.generate({ ...input, checkpointDirectory, deadline: deadline - reserve }));
+    const stop = new AbortController();
+    const frozen = input.primaryClaimTracking
+      ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal)
+        .then(digest => ({ digest }), error => ({ error }))
+      : Promise.resolve({});
+    let inventory;
+    try {
+      inventory = await withFrozenInventory(input.output, checkpointDirectory, onActivity,
+        () => workers.generate({ ...input, checkpointDirectory, deadline: deadline - reserve }));
+    } finally {
+      stop.abort();
+      await frozen;
+    }
+    if (input.primaryClaimTracking) {
+      const { digest, error } = await frozen;
+      if (error) throw error;
+      const bytes = await readAssessmentFileBytes(join(input.output, protocolFile), maxProtocolBytes).catch(() => null);
+      if (digest && (!bytes || protocolDigest(bytes) !== digest)) {
+        throw new Error('The hosted experiment campaign does not match its checkpointed protocol.');
+      }
+      if (!digest && bytes && hasCampaign(bytes)) {
+        const evidence = await readdir(join(input.output, 'evidence/campaigns')).catch(failure => {
+          if (failure.code === 'ENOENT') return [];
+          throw failure;
+        });
+        if (evidence.length || !await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker)) {
+          throw new Error('The hosted experiment campaign must be checkpointed before measuring.');
+        }
+      }
+    }
     const original = await readReport(input.output).catch(() => {
       throw new Error('The Generator did not return a readable report with retained experiment runs.');
     });

@@ -10,8 +10,8 @@
       "description": "Recreate research testbeds, run experiments locally, and view the results on JumpServe.",
       "source": {
         "source": "archive",
-        "url": "https://jumpserve.quaint-lab.org/downloads/jumpserve-plugin-v1.8.3.zip",
-        "sha256": "22f343a5ace1f9ff5dded155b631b78b21fe89b62ca0b25698ee966f979aa494"
+        "url": "https://jumpserve.quaint-lab.org/downloads/jumpserve-plugin-v1.8.4.zip",
+        "sha256": "5c44b21d542cf6564aab058d06b6e0d6f7d7d662c4bb8e268b17e24ed9375614"
       }
     }
   ]

@@ -112,6 +112,18 @@ class Ec2BatchTest(unittest.TestCase):
         self.assertEqual(interface["GroupSet"], [group])
         self.assertEqual(worker["Properties"]["Volumes"], [{"Device": "/dev/sdf", "VolumeId": volume}])
 
+    def test_accelerated_testbed_uses_a_tagged_launch_template_and_private_device(self):
+        resources = batch.template("ssh-ed25519 fixture", "JumpServeExperimentWorkload-SSM", "c8i.large",
+                                   "vol-0123456789abcdef0", "us-east-1a",
+                                   "subnet-0123456789abcdef0", "sg-0123456789abcdef0")["Resources"]
+        launch = resources["AcceleratedWorker"]["Properties"]
+        self.assertEqual(launch["LaunchTemplateData"]["CpuOptions"], {"NestedVirtualization": "enabled"})
+        self.assertIn({"Key": "JumpServeBatchWorker", "Value": "true"}, launch["TagSpecifications"][0]["Tags"])
+        worker = resources["Worker"]["Properties"]
+        self.assertEqual(worker["LaunchTemplate"]["LaunchTemplateId"], {"Ref": "AcceleratedWorker"})
+        self.assertIn("chmod 660 /dev/kvm", worker["UserData"]["Fn::Base64"])
+        self.assertEqual(worker["MetadataOptions"]["HttpPutResponseHopLimit"], 1)
+
     def test_transfer_accepts_only_regular_files_in_the_requested_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             staging = Path(directory)
