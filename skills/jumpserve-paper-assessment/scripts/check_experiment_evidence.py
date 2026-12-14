@@ -17,6 +17,9 @@ DIGEST = re.compile(r"[a-f0-9]{64}")
 REFERENCES = Path(__file__).resolve().parents[1] / "references"
 RUN_TIMESTAMP = re.compile(json.loads((REFERENCES / "assessment.schema.json").read_bytes())
                            ["properties"]["runs"]["items"]["properties"]["started_at"]["pattern"], re.ASCII)
+MAX_RAW_BYTES = 128 * 1024 * 1024
+MAX_OBSERVATION_BYTES = 256_000
+MAX_COLLECTOR_BYTES = 1_000_000
 TRIAL_ENVIRONMENTS = ("linux-guest", "linux-accelerated")
 REDUCERS = {"mean": fmean, "median": median, "min": min, "max": max, "sum": math.fsum,
             "ln-ratio": lambda values: math.log(max(values)) - math.log(min(values)),
@@ -66,7 +69,7 @@ def relative_path(value):
 
 def check_campaign_plan(campaign, claims):
     required = {"input_directory", "inputs", "trials", "measurements"}
-    if not isinstance(campaign, dict) or not required <= set(campaign) <= required | {"quality"}:
+    if not isinstance(campaign, dict) or not required <= set(campaign) <= required | {"quality", "collector", "pilot_trial_ids"}:
         raise ValueError("A campaign needs frozen inputs, trials and measurement definitions.")
     directory, inputs, trials = (campaign[name] for name in ("input_directory", "inputs", "trials"))
     if (not relative_path(directory) or Path(directory).parts[0] == "evidence" or
@@ -85,6 +88,20 @@ def check_campaign_plan(campaign, claims):
                 type(trial["timeout_seconds"]) is not int or not 1 <= trial["timeout_seconds"] <= 172800):
             raise ValueError("Campaign trials need unique IDs, bounded parameters and timeouts in seconds.")
         ids.add(trial["id"])
+    if "collector" in campaign:
+        collector = campaign["collector"]
+        if (not isinstance(collector, dict) or set(collector) != {"sha256", "raw_files", "timeout_seconds"} or
+                not isinstance(collector["sha256"], str) or not DIGEST.fullmatch(collector["sha256"]) or
+                type(collector["timeout_seconds"]) is not int or not 1 <= collector["timeout_seconds"] <= 172800):
+            raise ValueError("Freeze the initial collector digest and its per-trial time limit.")
+        files = collector["raw_files"]
+        if (not isinstance(files, list) or not 1 <= len(files) <= 64 or not all(map(relative_path, files)) or
+                len(files) != len(set(files)) or any(other.startswith(path + "/") for path in files for other in files)):
+            raise ValueError("Declare distinct raw workload output files for the collector.")
+    pilots = campaign.get("pilot_trial_ids")
+    if "pilot_trial_ids" in campaign and (not isinstance(pilots, list) or not pilots or
+            not all(isinstance(trial, str) and trial in ids for trial in pilots) or len(set(pilots)) != len(pilots)):
+        raise ValueError("Pilot IDs must identify distinct trials in the frozen campaign.")
     quality = campaign.get("quality", [])
     if not isinstance(quality, list) or any(
             not isinstance(rule, dict) or not {"field"} < set(rule) <= {"field", "minimum", "maximum"} or
@@ -112,6 +129,24 @@ def check_campaign_plan(campaign, claims):
         if measure["reduction"].endswith("-ratio") and len(selected or ids) < 2:
             raise ValueError("A range ratio requires at least two distinct trials.")
 
+    if pilots and any(not any(item["field"] == measure["field"] and
+            set(pilots).intersection(item.get("trial_ids", ids)) for item in definitions) for measure in definitions):
+        raise ValueError("The pilot trials must exercise every frozen observation field.")
+
+
+def campaign_pilots(campaign):
+    if "pilot_trial_ids" in campaign:
+        return campaign["pilot_trial_ids"]
+    ids = [trial["id"] for trial in campaign["trials"]]
+    chosen = {ids[0]}
+    by_field = {}
+    for measure in campaign["measurements"]:
+        by_field.setdefault(measure["field"], set()).update(measure.get("trial_ids", ids))
+    for usable in by_field.values():
+        if not usable.intersection(chosen):
+            chosen.add(next(trial for trial in ids if trial in usable))
+    return [trial for trial in ids if trial in chosen]
+
 
 def campaign_trial_values(campaign, trial_id, observation):
     if not isinstance(observation, dict):
@@ -129,14 +164,66 @@ def campaign_trial_values(campaign, trial_id, observation):
     return observation
 
 
-def campaign_trial_receipt(root, experiment, trial, protocol_digest):
-    relative = Path("evidence/campaigns") / experiment["id"] / trial["id"]
-    receipt = json.loads(assessment_file(root, relative / "completed.json").read_bytes())
-    return verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, receipt)
+def campaign_path(experiment, trial=None):
+    directory = Path("evidence/campaigns") / experiment["id"]
+    return directory if trial is None else directory / trial["id"]
 
 
-def verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, receipt):
-    relative = Path("evidence/campaigns") / experiment["id"] / trial["id"]
+def retained_file(root, relative, retained=None):
+    candidates = [base / relative for base in (root, retained) if base is not None and
+                  ((base / relative).exists() or (base / relative).is_symlink())]
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        raise ValueError("The same evidence file appears in the active and retained workspaces.")
+    path = candidates[0]
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("Campaign evidence must be regular files inside the assessment workspace.")
+    return path
+
+
+def campaign_collector_failure(root, experiment, version, retained=None):
+    relative = campaign_path(experiment) / "collectors" / version / "failure.json"
+    path = retained_file(root, relative, retained)
+    if path is None:
+        return None
+    failure = json.loads(path.read_bytes())
+    if (not isinstance(failure, dict) or set(failure) != {"trial_id", "reason"} or
+            failure.get("trial_id") not in {trial["id"] for trial in experiment["campaign"]["trials"]} or
+            failure.get("reason") not in ("collector-execution", "collector-output", "collector-changed-observation")):
+        raise ValueError("Invalid collector failure receipt.")
+    return failure
+
+
+def collector_revision(root, experiment, digest, collector, retained=None):
+    if not isinstance(collector, str) or not DIGEST.fullmatch(collector):
+        raise ValueError("A collected campaign comparison needs a collector digest.")
+    path = campaign_path(experiment) / "collectors"
+    original = experiment["campaign"]["collector"]["sha256"]
+    current = collector
+    seen = set()
+    while current is not None:
+        if current in seen or not DIGEST.fullmatch(current):
+            raise ValueError("The campaign collector revision history is invalid.")
+        seen.add(current)
+        receipt = retained_file(root, path / current / "revision.json", retained)
+        program = retained_file(root, path / current / "run.sh", retained)
+        revision = json.loads(receipt.read_bytes()) if receipt is not None else {}
+        if (program is None or not 1 <= program.stat().st_size <= MAX_COLLECTOR_BYTES or
+                not isinstance(revision, dict) or file_digest(program) != current or
+                revision.get("protocol_sha256") != digest or
+                revision.get("collector_sha256") != current or
+                (revision.get("replaces") is None) != (current == original)):
+            raise ValueError("The campaign collector does not match its versioned implementation receipt.")
+        utc_timestamp(revision.get("registered_at"))
+        current = revision["replaces"]
+        if current is not None and (not isinstance(current, str) or not DIGEST.fullmatch(current) or
+                not campaign_collector_failure(root, experiment, current, retained)):
+            raise ValueError("The previous campaign collector needs a retained failure receipt.")
+    return seen
+
+
+def check_trial_identity(receipt, trial, protocol_digest):
     attempt = receipt["attempt"]
     if (receipt["protocol_sha256"] != protocol_digest or receipt["trial_id"] != trial["id"] or
             receipt["parameters"] != trial["parameters"] or receipt["environment"] not in TRIAL_ENVIRONMENTS or
@@ -144,8 +231,53 @@ def verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, rece
             not isinstance(attempt, str) or not re.fullmatch(r"attempt-[a-z0-9_]+", attempt) or
             utc_timestamp(receipt["finished_at"]) < utc_timestamp(receipt["started_at"])):
         raise ValueError("The completed trial receipt does not match the frozen campaign.")
-    raw = assessment_file(root, relative / attempt / "output/observations.json")
-    if not raw.is_relative_to(root / relative / attempt) or raw.stat().st_size > 256_000 or file_digest(raw) != receipt["sha256"]:
+    return attempt
+
+
+def campaign_raw_receipt(root, experiment, trial, digest, retained=None):
+    relative = campaign_path(experiment, trial)
+    path = retained_file(root, relative / "raw.json", retained)
+    if path is None:
+        return None
+    record = json.loads(path.read_bytes())
+    attempt = check_trial_identity(record, trial, digest)
+    files = record.get("raw_sha256")
+    if not isinstance(files, dict) or set(files) != set(experiment["campaign"]["collector"]["raw_files"]):
+        raise ValueError("The raw capture does not contain the frozen collector input files.")
+    sources = {name: retained_file(root, relative / attempt / "output" / name, retained) for name in files}
+    if (any(source is None or not source.stat().st_size for source in sources.values()) or
+            sum(source.stat().st_size for source in sources.values()) > MAX_RAW_BYTES or
+            any(file_digest(source) != files[name] for name, source in sources.items())):
+        raise ValueError("A raw workload capture differs from its saved digest or size limit.")
+    return record, sources
+
+
+def campaign_trial_receipt(root, experiment, trial, protocol_digest, collector=None, retained=None):
+    relative = campaign_path(experiment, trial)
+    if "collector" in experiment["campaign"]:
+        if collector is None:
+            raise ValueError("A campaign collection needs one versioned collector for all its trials.")
+        relative = relative / "collections" / collector
+    receipt_path = retained_file(root, relative / "completed.json", retained)
+    if receipt_path is None:
+        raise ValueError("The campaign is missing a completed trial receipt.")
+    receipt = json.loads(receipt_path.read_bytes())
+    return verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, receipt, collector, retained)
+
+
+def verify_campaign_trial_receipt(root, experiment, trial, protocol_digest, receipt, collector=None, retained=None):
+    relative = campaign_path(experiment, trial)
+    attempt = check_trial_identity(receipt, trial, protocol_digest)
+    if collector is not None:
+        raw_record = campaign_raw_receipt(root, experiment, trial, protocol_digest, retained)
+        if (raw_record is None or {key: receipt.get(key) for key in raw_record[0] if key != "attempt"} != {
+                key: value for key, value in raw_record[0].items() if key != "attempt"} or
+                receipt.get("collector_sha256") != collector or
+                utc_timestamp(receipt.get("collected_at")) < utc_timestamp(receipt["finished_at"])):
+            raise ValueError("The collected trial does not match its raw workload capture and collector.")
+        relative = relative / "collections" / collector
+    raw = retained_file(root, relative / attempt / "output/observations.json", retained)
+    if raw is None or not 1 <= raw.stat().st_size <= MAX_OBSERVATION_BYTES or file_digest(raw) != receipt["sha256"]:
         raise ValueError("The completed trial observation differs from the saved bytes.")
     return receipt, campaign_trial_values(experiment["campaign"], trial["id"], json.loads(raw.read_bytes()))
 
@@ -164,12 +296,36 @@ def campaign_results(experiment, values):
     return results
 
 
-def check_campaign_comparison(root, experiment, digest, run, comparable, frozen_at):
-    recorded = {trial["id"]: campaign_trial_receipt(root, experiment, trial, digest)
+def preserves_collected_values(root, experiment, trial, digest, values, ancestors, retained=None):
+    fields = {measure["field"] for measure in experiment["campaign"]["measurements"]
+              if trial["id"] in measure.get("trial_ids", [trial["id"]])}
+    fields.update(condition["field"] for condition in experiment["campaign"].get("quality", []))
+    for ancestor in sorted(ancestors):
+        path = campaign_path(experiment, trial) / "collections" / ancestor / "completed.json"
+        if retained_file(root, path, retained):
+            _, previous = campaign_trial_receipt(root, experiment, trial, digest, ancestor, retained)
+            if any(previous[field] != values[field] for field in fields):
+                return False
+    return True
+
+
+def check_campaign_comparison(root, experiment, digest, run, comparable, frozen_at, collector=None):
+    ancestors = set()
+    if "collector" in experiment["campaign"]:
+        ancestors = collector_revision(root, experiment, digest, collector) - {collector}
+    elif collector is not None:
+        raise ValueError("Only a campaign with a frozen collector can report a collector revision.")
+    recorded = {trial["id"]: campaign_trial_receipt(root, experiment, trial, digest, collector)
                 for trial in experiment["campaign"]["trials"]}
     if (len({(receipt["environment"], receipt["worker_image"]) for receipt, _ in recorded.values()}) != 1 or
             any(utc_timestamp(receipt["started_at"]) < utc_timestamp(frozen_at) for receipt, _ in recorded.values())):
         raise ValueError("Comparable campaign trials need a consistent testbed and a frozen protocol.")
+    if collector is not None and utc_timestamp(run["started_at"]) != min(
+            utc_timestamp(receipt["started_at"]) for receipt, _ in recorded.values()):
+        raise ValueError("The collected run start must match its first raw workload capture.")
+    if ancestors and any(not preserves_collected_values(root, experiment, trial, digest,
+            recorded[trial["id"]][1], ancestors) for trial in experiment["campaign"]["trials"]):
+        raise ValueError("The repaired collector changes previously eligible observations.")
     expected = {(m["claim_id"], m["metric"], m["units"]): m["observed_value"]
                 for m in campaign_results(experiment, {key: row[1] for key, row in recorded.items()})}
     selected = [m for m in run["measurements"] if m["claim_id"] in comparable]
@@ -292,7 +448,10 @@ def check_run(bundle_path, run, paper_digest, protocol=None):
             raise ValueError("Run measurements must match an experiment and its claims in the frozen protocol.")
         if experiment["mode"] == "replay":
             raise ValueError("Archive replay cannot be recorded as a fresh run.")
-        if comparable and "campaign" in experiment:
+        campaign = experiment.get("campaign", {})
+        if "collector" in campaign:
+            check_campaign_comparison(root, experiment, digest, run, measured, frozen["frozen_at"], receipt.get("collector_sha256"))
+        elif comparable and campaign:
             check_campaign_comparison(root, experiment, digest, run, comparable, frozen["frozen_at"])
     elif "protocol_sha256" in receipt:
         raise ValueError("The linked frozen protocol file is missing.")

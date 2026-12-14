@@ -3,7 +3,7 @@ import type { AssessmentBundle } from "./jumpserve-assessment-bundle.ts";
 type Claim = AssessmentBundle["claims"][number];
 export type PrimaryClaim = Pick<Claim, "id" | "page" | "claim" | "criterion"> & { scope: string };
 const modes = ["original", "independent", "scoped", "replay"] as const;
-const statuses = ["eligible", "partial", "blocked", "ruled_out"] as const;
+const statuses = ["eligible", "partial", "qualification", "blocked", "ruled_out"] as const;
 type Attempt = { mode: typeof modes[number]; status: typeof statuses[number]; detail: string; run_ids: string[] };
 type Coverage = { id: string; design: string; attempts: Attempt[]; blocker: string | null };
 
@@ -118,7 +118,7 @@ export function preparePrimaryClaimCoverage(inventory: PrimaryClaim[], input: un
     for (const attempt of record.attempts) {
       const fresh = attempt.mode === "original" || attempt.mode === "independent";
       const canLink = attempt.mode !== "replay" && (attempt.status === "eligible" || attempt.status === "partial");
-      if ((!canLink && attempt.run_ids.length) ||
+      if ((!canLink && attempt.run_ids.length) || (attempt.mode === "replay" && attempt.status === "qualification") ||
           (attempt.status === "eligible" && (!fresh || !attempt.run_ids.length)) ||
           attempt.run_ids.some(runId => !runs.get(runId)?.measurements.some(m => m.claim_id === claim.id))) {
         throw new PrimaryClaimError(`Claim ${claim.id} coverage references ineligible or unrelated measurement runs.`);
@@ -130,4 +130,16 @@ export function preparePrimaryClaimCoverage(inventory: PrimaryClaim[], input: un
     }
     return { ...record, outcome: finding.outcome };
   });
+}
+
+
+export function summarizePrimaryClaimCoverage(coverage: ReturnType<typeof preparePrimaryClaimCoverage>) {
+  const counts = { full_scope: 0, scoped: 0, qualification_only: 0, blocked: 0 };
+  for (const claim of coverage) {
+    if (claim.attempts.some(attempt => attempt.status === "eligible")) counts.full_scope++;
+    else if (claim.attempts.some(attempt => attempt.status === "partial" && attempt.run_ids.length)) counts.scoped++;
+    else if (claim.attempts.some(attempt => attempt.status === "qualification")) counts.qualification_only++;
+    else counts.blocked++;
+  }
+  return { primary_claims: coverage.length, ...counts };
 }

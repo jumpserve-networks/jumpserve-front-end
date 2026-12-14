@@ -15,13 +15,13 @@ from tempfile import TemporaryDirectory, mkdtemp
 import time
 
 from check_experiment_evidence import (
-    TRIAL_ENVIRONMENTS, campaign_results, campaign_trial_receipt, check_protocol,
-    file_digest, utc_timestamp, verify_campaign_trial_receipt,
+    MAX_OBSERVATION_BYTES, TRIAL_ENVIRONMENTS, campaign_collector_failure, campaign_path, campaign_pilots, campaign_raw_receipt,
+    campaign_results, campaign_trial_receipt, check_protocol, file_digest, retained_file, utc_timestamp, verify_campaign_trial_receipt,
 )
+from campaign_collection import collect_trial, register_collector, save_capture
 from claim_preflight import approved_files, planned_acquisitions, read_capabilities, readiness, save_checkpoint
 
 MAX_INPUT_BYTES = 128 * 1024 * 1024
-MAX_OBSERVATION_BYTES = 256_000
 
 
 def timestamp():
@@ -72,11 +72,13 @@ def stage_inputs(root, experiment, snapshot):
         raise ValueError("A frozen campaign input is missing.")
 
 
-def saved_trial(root, experiment, trial, digest):
-    receipt = root / "evidence/campaigns" / experiment["id"] / trial["id"] / "completed.json"
-    if not receipt.exists() and not receipt.is_symlink():
-        return None
-    return campaign_trial_receipt(root, experiment, trial, digest)
+def saved_trial(root, experiment, trial, digest, collector, retained):
+    relative = campaign_path(experiment, trial)
+    if collector:
+        relative = relative / "collections" / collector
+    if retained_file(root, relative / "completed.json", retained):
+        return campaign_trial_receipt(root, experiment, trial, digest, collector, retained)
+    return None
 
 
 def run_trial(root, snapshot, directory, experiment, trial, digest, environment, image):
@@ -92,18 +94,26 @@ def run_trial(root, snapshot, directory, experiment, trial, digest, environment,
     if status:
         save_checkpoint(attempt / "failure.json", {"exit_code": status, "started_at": start, "finished_at": finished})
         return None, "timeout" if status == 124 else "execution"
-    raw = attempt / "output/observations.json"
     if utc_timestamp(finished) < utc_timestamp(start):
         raise ValueError("The trial start and finish timestamps are out of order.")
+    record = {"trial_id": trial["id"], "parameters": trial["parameters"], "protocol_sha256": digest,
+              "started_at": start, "finished_at": finished, "environment": environment, "worker_image": image,
+              "attempt": attempt.name}
+    if "collector" in experiment["campaign"]:
+        try:
+            save_capture(root, experiment, trial, record, attempt / "output")
+        except (OSError, ValueError):
+            save_checkpoint(attempt / "failure.json", {"reason": "raw-capture", "started_at": start, "finished_at": finished})
+            return None, "raw-capture"
+        return record, None
+
+    raw = attempt / "output/observations.json"
     try:
         info = raw.lstat()
         if (not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= MAX_OBSERVATION_BYTES or
                 not raw.resolve(strict=True).is_relative_to(attempt)):
             raise ValueError("The raw observation file is outside the trial or exceeds the size limit.")
-        record = {"trial_id": trial["id"], "parameters": trial["parameters"], "protocol_sha256": digest,
-                  "started_at": start, "finished_at": finished, "environment": environment, "worker_image": image,
-                  "attempt": attempt.name, "sha256": file_digest(raw)}
-        # Check the actual receipt and raw observation before advancing the campaign.
+        record["sha256"] = file_digest(raw)
         checked = verify_campaign_trial_receipt(root, experiment, trial, digest, record)
     except (OSError, TypeError, ValueError):
         save_checkpoint(attempt / "failure.json", {"reason": "observation-check", "started_at": start, "finished_at": finished})
@@ -112,7 +122,7 @@ def run_trial(root, snapshot, directory, experiment, trial, digest, environment,
     return checked, None
 
 
-def run_campaign(root, experiment, digest, environment, image, seconds, retained=None):
+def run_campaign(root, experiment, digest, environment, image, seconds, retained=None, program=None, replaces=None):
     output = root / "evidence/campaigns" / experiment["id"]
     if output.resolve() != output:
         raise ValueError("Campaign evidence directories must be inside the assessment workspace.")
@@ -126,49 +136,82 @@ def run_campaign(root, experiment, digest, environment, image, seconds, retained
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("This campaign is already running.") from None
-        return run_locked(root, output, experiment, digest, environment, image, seconds, retained)
+        collector = (register_collector(root, experiment, digest, program, replaces, retained)
+                     if "collector" in experiment["campaign"] else None)
+        return run_locked(root, output, experiment, digest, environment, image, seconds, retained, collector)
 
 
-def run_locked(root, output, experiment, digest, environment, image, seconds, retained):
+def check_environment(receipt, environment, image):
+    if (receipt["environment"], receipt["worker_image"]) != (environment, image):
+        raise ValueError("Resume on the same qualified testbed and worker image.")
+
+
+def run_locked(root, output, experiment, digest, environment, image, seconds, retained, collector):
     deadline = time.monotonic() + seconds
+    campaign = experiment["campaign"]
+    version = collector[0] if collector else None
     results = {}
+    observed_starts = []
     pending = []
-    for trial in experiment["campaign"]["trials"]:
-        existing = saved_trial(root, experiment, trial, digest)
-        if retained:
-            earlier = saved_trial(retained, experiment, trial, digest)
-            if existing and earlier:
-                raise ValueError("A trial is present in both the retained and active campaign.")
-            existing = existing or earlier
-        if existing:
-            receipt, values = existing
-            if (receipt["environment"], receipt["worker_image"]) != (environment, image):
-                raise ValueError("Resume on the same qualified testbed and worker image.")
-            results[trial["id"]] = values
-        else:
+    for trial in campaign["trials"]:
+        existing = saved_trial(root, experiment, trial, digest, version, retained)
+        if existing is None:
             pending.append(trial)
+        else:
+            receipt, values = existing
+            check_environment(receipt, environment, image)
+            results[trial["id"]] = values
+            observed_starts.append(receipt["started_at"])
+
     errors = {}
-    if pending:
-        with TemporaryDirectory(prefix=".campaign-input-", dir=root) as temporary:
-            snapshot = Path(temporary)
-            source = root if (root / experiment["campaign"]["input_directory"]).exists() else retained
-            if source is None:
-                raise ValueError("Stage the campaign's frozen inputs before running it.")
-            stage_inputs(source, experiment, snapshot)
-            for trial in pending:
-                failure = "insufficient-time"
-                for _ in range(2):
-                    if time.monotonic() + trial["timeout_seconds"] + 2 > deadline:
-                        break
-                    completed, failure = run_trial(root, snapshot, output / trial["id"], experiment, trial, digest, environment, image)
-                    if completed:
-                        results[trial["id"]] = completed[1]
-                        break
-                    if failure == "observation-check":
-                        break
-                if trial["id"] not in results:
-                    errors[trial["id"]] = failure
+    pilots = set(campaign_pilots(campaign))
+    pending.sort(key=lambda trial: trial["id"] not in pilots)
+    stopped = "collector-repair-required" if collector and campaign_collector_failure(root, experiment, version, retained) else None
+    with TemporaryDirectory(prefix=".campaign-input-", dir=root) as temporary:
+        snapshot = Path(temporary)
+        staged = False
+        for trial in pending:
+            trial_id = trial["id"]
+            if stopped:
+                errors[trial_id] = stopped
+                continue
+            relative = output / trial_id
+            captured = campaign_raw_receipt(root, experiment, trial, digest, retained) if collector else None
+            collector_time = campaign["collector"]["timeout_seconds"] + 2 if collector else 0
+            trial_time = 0 if captured else trial["timeout_seconds"] + 2
+            completed = None
+            failure = "insufficient-time"
+            if time.monotonic() + collector_time + trial_time <= deadline:
+                if captured:
+                    check_environment(captured[0], environment, image)
+                    completed = captured[0]
+                else:
+                    if not staged:
+                        source = root if (root / campaign["input_directory"]).exists() else retained
+                        if source is None:
+                            raise ValueError("Stage the campaign's frozen inputs before running it.")
+                        stage_inputs(source, experiment, snapshot)
+                        staged = True
+                    completed, failure = run_trial(root, snapshot, relative, experiment, trial, digest, environment, image)
+                if completed and collector:
+                    if time.monotonic() + collector_time <= deadline:
+                        completed, failure = collect_trial(root, experiment, trial, digest, collector, retained, trial_process)
+                    else:
+                        completed, failure = None, "insufficient-time"
+            if completed:
+                results[trial_id] = completed[1]
+                observed_starts.append(completed[0]["started_at"])
+            else:
+                errors[trial_id] = failure
+                if failure.startswith("collector-"):
+                    stopped = "collector-repair-required"
+                elif trial_id in pilots:
+                    stopped = "awaiting-pilot"
+
     return {"experiment_id": experiment["id"], "environment": environment,
+            **({"collector_sha256": version,
+                "started_at": min(observed_starts, key=utc_timestamp) if observed_starts else None} if collector else {}),
+            "pilot_trial_ids": [trial["id"] for trial in campaign["trials"] if trial["id"] in pilots],
             "completed_trial_ids": list(results), "unresolved": errors,
             "measurements": campaign_results(experiment, results) if not errors else []}
 
@@ -182,6 +225,8 @@ def main():
     parser.add_argument("--materials", type=Path)
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--retained", type=Path, help="Read-only directory containing verified partial campaign outputs.")
+    parser.add_argument("--collector", type=Path, help="Isolated postprocessor script for a campaign with a frozen collector.")
+    parser.add_argument("--replaces-collector", help="Failed collector SHA-256 that this parser revision replaces.")
     parser.add_argument("--budget-seconds", type=int, required=True)
     args = parser.parse_args()
     try:
@@ -203,6 +248,9 @@ def main():
         experiment = next((item for item in protocol["experiments"] if item["id"] == args.experiment_id), None)
         if not experiment or "campaign" not in experiment:
             raise ValueError("The frozen protocol has no campaign for this experiment.")
+        collected = "collector" in experiment["campaign"]
+        if collected != bool(args.collector) or (args.replaces_collector and not collected):
+            raise ValueError("Provide --collector only for a campaign with a frozen collector.")
         plans, _ = planned_acquisitions(protocol)
         plan = next((item for item in plans if experiment["id"] in item["experiment_ids"]), None)
         if not plan or not any(requirement["kind"] in ("check", "measurement") for requirement in plan["requires"]):
@@ -220,7 +268,8 @@ def main():
         budget = args.budget_seconds
         if hosted.is_file():
             budget = min(budget, int(utc_timestamp(json.loads(hosted.read_bytes())["deadline"]).timestamp() - time.time()))
-        print(json.dumps(run_campaign(root, experiment, digest, environment, capabilities["image"], budget, retained)))
+        print(json.dumps(run_campaign(root, experiment, digest, environment, capabilities["image"], budget, retained,
+                                      args.collector, args.replaces_collector)))
     except (OSError, TypeError, KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

@@ -244,6 +244,17 @@ and recomputes the declared reduction. An unfinished comparison retains its
 coverage and the remaining blockers. See the
 [experiment contract](../skills/jumpserve-paper-assessment/references/testbed.md#run-resumable-trial-campaigns).
 
+For comparisons across runs, summarize the validated claim coverage from one or
+more retained Generator directories. Use matching paper digests and frozen
+claims when comparing reruns. The counts distinguish full-scope comparisons,
+scoped measurements, qualification-only attempts and blocked claims.
+
+```sh
+node --import ./scripts/lib/register-typescript.mjs \
+  scripts/summarize-assessment-coverage.mjs path/to/first/generator path/to/second/generator
+```
+
+
 The status page is visible to the uploader. Completion commits the validated
 assessment and Generator result together in Supabase under the original
 assessment ID. Public is selected when the uploader starts an assessment.
