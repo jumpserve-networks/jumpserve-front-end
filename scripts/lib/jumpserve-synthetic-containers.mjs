@@ -14,6 +14,7 @@ const maxOutput = 8 * 1024 * 1024;
 const executorPort = 8745;
 const executorUrl = `ws://127.0.0.1:${executorPort}`;
 const proxyPort = 8746;
+const dependencyMirrorPort = 8747;
 const proxyScript = fileURLToPath(new URL('./jumpserve-synthetic-terminal-proxy.mjs', import.meta.url));
 const isolatedCodexVersion = 'codex-cli 0.171.0';
 const generatorSkill = `/skills/${BATCH_SKILLS.generator}`;
@@ -130,7 +131,8 @@ async function waitForExecutor(name) {
 export function containerCodexSession(role, input, workflowFiles, model) {
   const command = ['codex', '--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules',
     '--skip-git-repo-check', '--color', 'never', '-c', 'shell_environment_policy.inherit="none"',
-    '-c', 'shell_environment_policy.set={HOME="/home/node",PATH="/usr/local/bin:/usr/bin:/bin"}',
+    '-c', 'shell_environment_policy.set.HOME="/home/node"',
+    '-c', 'shell_environment_policy.set.PATH="/usr/local/bin:/usr/bin:/bin"',
     ...(model ? ['--model', model] : [])];
   if (role === 'generator') return { command: [...command, '--yolo'],
     prompt: generatorPrompt({ skillDirectory: generatorSkill, workflow: `${generatorSkill}/${workflowFiles.generator}`,
@@ -138,7 +140,8 @@ export function containerCodexSession(role, input, workflowFiles, model) {
       testbed: 'Keep test traffic inside the isolated worker. The jumpserve-linux-testbed helper runs experiments in an offline Linux guest when kernel capabilities are needed. Public reference data may be read when the paper specifies it.' +
         (input.primaryClaimTracking ? '\nFollow primary-claims.md. Wait for /claim-checkpoint/primary-claims.json before measurements. ' +
           'Use /claim-checkpoint/hosted-capabilities.json and record experiment prerequisites and estimated_seconds in the frozen acquisitions. ' +
-          'Run a representative trial under load and save measured prerequisites before committing to a sweep. Use the environment the claim preflight qualifies. ' +
+          'Keep the protocol as a draft during setup. Use experiment_campaign.py --qualify-launcher --protocol <draft> with the draft digest to validate the real launcher and collection pipeline on the chosen guest. ' +
+          'Fix startup failures in the draft and repeat qualification, then publish the exact qualified bytes as experiment-protocol.json and wait for the hosted checkpoint before measuring. ' +
           'The linux-accelerated profile uses the offline helper with --accelerator kvm. For independent trials, freeze a campaign and run experiment_campaign.py to retain and resume individual trials. ' +
           'For a new repeatable measurement pipeline, freeze the workload and raw capture files, place data normalization in the separate campaign collector, and use the campaign pilot before a sweep. ' +
           'For collector failures, retain raw evidence, repair the separate collector, and resume on a new collector digest within the budget. Keep narrower comparisons and qualification-only attempts separate in claim coverage.' : '') +
@@ -182,6 +185,37 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
       : [...mount(paper, review.paper), ...skills, ...mount(key, review.key), ...mount(artifactDirectory, review.artifactDirectory)];
   }
 
+  function internalAddress(name, network) {
+    const inspected = docker(['inspect', '--format', '{{json .NetworkSettings.Networks}}', name], { timeout: 15_000 });
+    const address = inspected.status === 0 ? JSON.parse(inspected.stdout)[network]?.IPAddress : undefined;
+    if (typeof address !== 'string' || !isIPv4(address)) throw new Error('An isolated worker component has no private IPv4 address.');
+    return address;
+  }
+
+  function startDependencyMirror(name, network) {
+    const created = docker([...containerArgs(name, 'bridge', '/tmp', { create: true }),
+      image, 'node', '/usr/local/lib/jumpserve-dependency-mirror.mjs'], { timeout: 15_000 });
+    if (created.status !== 0) throw new Error('Could not create the isolated dependency mirror.');
+    const connected = docker(['network', 'connect', network, name], { timeout: 15_000 });
+    if (connected.status !== 0) throw new Error('Could not connect the dependency mirror to the private experiment network.');
+    const started = docker(['start', name], { timeout: 15_000 });
+    if (started.status !== 0) throw new Error('Could not start the dependency mirror.');
+    return `http://${internalAddress(name, network)}:${dependencyMirrorPort}`;
+  }
+
+  async function waitForDependencyMirror(executor, url) {
+    const deadline = Date.now() + 10_000;
+    const probe = `fetch(process.argv[1], { signal: AbortSignal.timeout(1_500) })
+      .then(response => { if (response.status !== 204) process.exitCode = 1; })
+      .catch(() => { process.exitCode = 1; });`;
+    do {
+      const ready = docker(['exec', executor, 'node', '--eval', probe, url + '/ready'], { timeout: 2_500 });
+      if (ready.status === 0) return;
+      await delay(200);
+    } while (Date.now() < deadline);
+    throw new Error('The isolated executor could not reach its dependency mirror.');
+  }
+
   async function startExecutor(name, input, workdir, publish = false, isolatedNetwork) {
     const nestedSandbox = input.role === 'verifier';
     const portMapping = `127.0.0.1::${executorPort}`;
@@ -207,6 +241,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
     const { role, output, command, prompt } = input;
     const name = `jumpserve-batch-${randomUUID()}`;
     const isGenerator = role === 'generator';
+    const canStageDependencies = isGenerator && !input.reportOnly;
     const workdir = isGenerator ? '/work' : '/tmp';
     let result;
     let finalMessage;
@@ -236,30 +271,38 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
       }
       const executor = `${name}-executor`;
       const proxyName = `${name}-terminal`;
+      const mirrorName = `${name}-dependencies`;
       const isolatedNetwork = offlineExperiments ? `${name}-internal` : undefined;
       let proxy;
+      let mirrorUrl;
       let messageDirectory;
       try {
         if (isolatedNetwork) {
           const created = docker(['network', 'create', '--internal',
             '--opt', 'com.docker.network.bridge.name=js-assessment', isolatedNetwork], { timeout: 15_000 });
           if (created.status !== 0) throw new Error('Could not create the isolated experiment network.');
+          if (canStageDependencies) {
+            try { mirrorUrl = startDependencyMirror(mirrorName, isolatedNetwork); }
+            catch { console.warn('Public dependency staging could not start. Continuing with installed and supplied tools.'); }
+          }
         }
         await startExecutor(executor, input, workdir, false, isolatedNetwork);
-        let serverUrl = executorUrl;
-        if (isolatedNetwork) {
-          const network = docker(['inspect', '--format', '{{json .NetworkSettings.Networks}}', executor], { timeout: 15_000 });
-          const address = network.status === 0 ? JSON.parse(network.stdout)[isolatedNetwork]?.IPAddress : undefined;
-          if (typeof address !== 'string' || !isIPv4(address)) throw new Error('The isolated executor has no private IPv4 address.');
-          serverUrl = `ws://${address}:${executorPort}`;
+        if (mirrorUrl) {
+          try { await waitForDependencyMirror(executor, mirrorUrl); }
+          catch {
+            console.warn('Public dependency staging is unreachable. Continuing with installed and supplied tools.');
+            mirrorUrl = undefined;
+          }
         }
+        if (canStageDependencies && isolatedNetwork && !mirrorUrl) removeContainer(mirrorName);
+        let serverUrl = isolatedNetwork ? `ws://${internalAddress(executor, isolatedNetwork)}:${executorPort}` : executorUrl;
         if (onTerminal && useChatgpt) {
           proxy = startTerminalProxy(proxyName, executor, image, onTerminal);
           if (await proxy.ready) serverUrl = `ws://127.0.0.1:${proxyPort}`;
           else onTerminal(terminalPrefix + JSON.stringify({ stream: 'notice', text: 'Live terminal capture is unavailable for this stage.\n' }));
         }
 
-        // The executor alone gets case mounts. The client alone gets model auth and, for uploads, internet access.
+        // The executor alone gets case mounts. The client alone gets model auth. The dependency mirror has neither.
         // At the pinned Codex version this URL also removes the local execution environment.
         const observed = useChatgpt && onActivity;
         if (observed && !isGenerator) messageDirectory = await mkdtemp(join(dirname(output), '.codex-message-'));
@@ -268,14 +311,17 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
           // Codex resolves the working directory locally before passing it to the remote environment.
           ...(isGenerator ? ['--tmpfs', '/work:rw,nosuid,nodev,noexec,size=1m'] : []),
           ...(messageDirectory ? mount(messageDirectory, '/last-message', false) : []),
-          '--env', `CODEX_EXEC_SERVER_URL=${serverUrl}`, image, ...command, ...authConfig, '--cd', workdir,
+          '--env', `CODEX_EXEC_SERVER_URL=${serverUrl}`, image, ...command, ...authConfig,
+          ...(mirrorUrl ? ['-c', `shell_environment_policy.set.JUMPSERVE_DEPENDENCY_MIRROR=${JSON.stringify(mirrorUrl)}`] : []),
+          '--cd', workdir,
           ...(observed ? ['--json'] : []),
           ...(messageDirectory ? ['--output-last-message', '/last-message/response'] : []), '-'];
         const expiresAt = input.deadline ?? Date.now() + timeoutMs;
         const remaining = input.deadline === undefined ? timeoutMs : expiresAt - Date.now();
         if (remaining < 1) throw new Error('The assessment deadline elapsed before Codex started.');
         const timedPrompt = isGenerator ? `${prompt}\n` +
-          (isolatedNetwork ? 'Experiment commands have no internet access. Use isolated testbeds and record external prerequisites that could not be met.\n' : '') +
+          (mirrorUrl ? 'Use jumpserve-dependencies apt or fetch to stage public dependencies without requesting approval. Run setup and the selected launcher in the offline guest before freezing campaign inputs. Keep case data and dependency identities in private evidence.\n'
+            : isolatedNetwork && canStageDependencies ? 'Public dependency staging is unavailable. Use installed tools and supplied assets, and record any remaining dependency blockers.\n' : '') +
           `This worker ends the Codex session at ${new Date(expiresAt).toISOString()} (UTC). Check the UTC clock before starting long work. ` +
           'Reserve time to finish, validate, and hand off the bundle before the deadline. ' +
           'Record any acquisition that cannot finish in time and preserve its limitations and available evidence.' : prompt;
@@ -307,6 +353,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
           await Promise.race([proxy.closed, delay(2_000, undefined, { ref: false })]);
         }
         removeContainer(executor);
+        if (canStageDependencies && isolatedNetwork) removeContainer(mirrorName);
         if (isolatedNetwork) docker(['network', 'rm', isolatedNetwork], { timeout: 15_000, stdio: 'ignore' });
         if (messageDirectory) await rm(messageDirectory, { force: true, recursive: true });
       }
@@ -386,7 +433,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
         'Only write corrected jumpserve-assessment.json and primary-claim-coverage.json in /work. Preserve the exact existing runs ' +
         'and measurements. Use the checkpointed claim IDs and criteria. Describe narrower tests in attempt details and keep ' +
         'outcomes unresolved when evidence is insufficient. Do not run experiments or modify analysis inputs.';
-      return run({ ...input, role: 'generator', command, prompt, logName: 'generator-repair.log' });
+      return run({ ...input, role: 'generator', command, prompt, reportOnly: true, logName: 'generator-repair.log' });
     },
     preflight: async input => JSON.parse(await run({ ...input, role: 'preflight', command: ['python3', '-B',
       `${verifierSkill}/scripts/prepare_review.py`, reviewedAssessment, review.key, '--paper', review.paper] })),

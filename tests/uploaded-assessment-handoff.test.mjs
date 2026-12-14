@@ -130,6 +130,45 @@ test('hosted campaigns freeze the exact protocol and can save a blocked prefligh
   });
 });
 
+test('hosted campaign drafts stay editable until the matching launcher qualification is recorded', async t => {
+  const campaign = { input_directory: 'fixture-input', inputs: { 'run.sh': sha256('workload') },
+    trials: [{ id: 'one', parameters: {}, timeout_seconds: 30 }],
+    measurements: [{ claim_id: 'delay', metric: 'throughput', units: 'Mbps', field: 'rate', reduction: 'mean' }] };
+  const { input, output, generate, onActivity, protocol } = await fixture(t, {
+    requires: [{ kind: 'check', id: 'calibration', description: 'Calibrate the sampler.' }],
+  }, campaign);
+  input.requireLauncherQualification = true;
+  const workers = {
+    probeHostedCapabilities: async () => ({ version: 1, image: `sha256:${'a'.repeat(64)}`, profiles: { 'linux-guest': { python3: true } } }),
+    async generate(args) {
+      await generate(args);
+      const checkpoint = join(args.checkpointDirectory, 'campaign-protocol.sha256');
+      const path = join(output, 'experiment-protocol.json');
+      const draft = protocol + '\n';
+      await writeFile(path, draft);
+      const checks = join(output, 'evidence', 'launcher-checks', 'interactive');
+      await mkdir(checks, { recursive: true });
+      await delay(350);
+      await assert.rejects(readFile(checkpoint), { code: 'ENOENT' });
+      await writeFile(path, protocol);
+      const digest = sha256(protocol);
+      await writeJson(checks, sha256(draft) + '.json', { protocol_sha256: sha256(draft), experiment_id: 'interactive', pilot_trial_ids: ['one'] });
+      await delay(350);
+      await assert.rejects(readFile(checkpoint), { code: 'ENOENT' });
+      await writeJson(checks, digest + '.json', { protocol_sha256: digest, experiment_id: 'interactive', pilot_trial_ids: ['one'] });
+      let frozen;
+      for (let retry = 0; !frozen && retry < 40; retry++) {
+        await delay(50);
+        frozen = await readFile(checkpoint, 'utf8').catch(() => null);
+      }
+      assert.equal(frozen, digest);
+    },
+    repairGeneratorReport: () => assert.fail('The draft is valid.'),
+    resumeHostedClaims: () => assert.fail('Input prerequisites are unresolved.'),
+  };
+  await runHostedAssessmentHandoff({ input, evidenceChecker, workers, timeoutMs: 60_000, onActivity });
+});
+
 test('hosted handoff repairs once and rejects changes to the frozen decision rule or existing measurements', async t => {
   for (const change of ['none', 'criterion', 'measurement']) {
     await t.test(change, async t => {

@@ -98,6 +98,18 @@ coverage = 0 if trial["id"] == os.getenv("TEST_FAILED_TRIAL") else 1
     const trace = join(base, 'invocations');
     const env = { ...process.env, PATH: `${base}:${process.env.PATH}`, TEST_TRIAL_LOG: trace };
     const start = ['matched', ...flags, '--budget-seconds', '45'];
+    await json(join(first, 'draft.json'), protocol);
+    const pilot = [...start, '--qualify-launcher', '--protocol', 'draft.json'];
+    const failedPilot = readResult(invoke(first, 'experiment_campaign.py', pilot, { ...env, TEST_FAILED_TRIAL: 'one' }));
+    assert.equal(failedPilot.qualified, false);
+    assert.deepEqual(failedPilot.unresolved, { one: 'observation-check' });
+    const qualified = readResult(invoke(first, 'experiment_campaign.py', pilot, env));
+    assert.equal(qualified.qualified, true);
+    assert.deepEqual(qualified.completed_trial_ids, ['one']);
+    assert.deepEqual(qualified.measurements, []);
+    await assert.rejects(readFile(join(first, 'evidence/campaigns/matched/one/completed.json')), { code: 'ENOENT' });
+    assert.equal(JSON.parse(await readFile(join(first, 'evidence/launcher-checks/matched', digest + '.json'))).protocol_sha256, digest);
+    await rm(trace);
     const partial = readResult(invoke(first, 'experiment_campaign.py', start, { ...env, TEST_FAILED_TRIAL: 'two' }));
     assert.deepEqual(partial.completed_trial_ids, ['one']);
     assert.deepEqual(partial.unresolved, { two: 'observation-check' });

@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -28,16 +29,16 @@ def paths(inputs, output):
     return inputs, output
 
 
-def run(inputs, output, timeout, accelerator):
-    output.mkdir(mode=0o700)
+def boot(inputs, output, timeout, accelerator, disk, writable):
+    root_options = "rw jumpserve.writable=1" if writable else "ro"
     command = [
         "qemu-system-x86_64", "-no-user-config", "-nodefaults",
         "-machine", f"q35,accel={accelerator}", "-cpu", "host" if accelerator == "kvm" else "max",
         "-m", "768", "-smp", "2",
         "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
         "-nic", "none", "-kernel", str(IMAGE / "vmlinuz"), "-initrd", str(IMAGE / "initrd"),
-        "-append", "root=/dev/vda ro console=ttyS0 init=/usr/local/sbin/jumpserve-guest-init",
-        "-drive", f"file={IMAGE / 'root.ext4'},if=virtio,format=raw,readonly=on",
+        "-append", f"root=/dev/vda {root_options} console=ttyS0 init=/usr/local/sbin/jumpserve-guest-init",
+        "-drive", disk,
         "-virtfs", f"local,path={inputs},mount_tag=input,security_model=none,readonly=on",
         "-virtfs", f"local,path={output},mount_tag=output,security_model=none",
     ]
@@ -58,6 +59,24 @@ def run(inputs, output, timeout, accelerator):
     return status
 
 
+def run(inputs, output, timeout, accelerator):
+    output.mkdir(mode=0o700)
+    base = IMAGE / "root.ext4"
+    writable = (inputs / "setup.sh").is_file() or (inputs / "packages").is_dir()
+    if not writable:
+        return boot(inputs, output, timeout, accelerator, f"file={base},if=virtio,format=raw,readonly=on", False)
+    deadline = time.monotonic() + timeout
+    # Only the disposable trial gets a writable disk. The baked guest is the immutable backing image.
+    with tempfile.TemporaryDirectory(prefix=".testbed-disk-", dir=output.parent) as scratch:
+        overlay = Path(scratch) / "root.qcow2"
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw", "-b", str(base), str(overlay), "8G"],
+                       stdin=subprocess.DEVNULL, check=True, timeout=timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired("qemu-system-x86_64", timeout)
+        return boot(inputs, output, remaining, accelerator, f"file={overlay},if=virtio,format=qcow2", True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path, help="staging directory containing run.sh and its inputs")
@@ -71,7 +90,7 @@ def main():
         return run(*paths(args.inputs, args.output), args.timeout, args.accelerator)
     except subprocess.TimeoutExpired:
         parser.exit(124, "The Linux guest exceeded its time limit. See boot.log and saved evidence.\n")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Linux testbed: {error}\n")
 
 

@@ -46,6 +46,42 @@ Keep author measurements and derived replay statistics out of the fresh
 fresh or case-level replication. Use the paper-defined evidence requirements
 when choosing the claim outcome.
 
+## Prepare the hosted experiment environment
+
+Stage public dependencies from the isolated executor with
+`jumpserve-dependencies apt inputs/packages <package> [<package>=<version> ...]`
+or `jumpserve-dependencies fetch <https-url> inputs/<filename> --sha256 <digest>`.
+Debian staging resolves transitive packages from signed Bookworm indexes
+against the guest's installed package inventory. The dependency mirror also
+serves public Python, npm, Go and Rust registries and public GitHub source or
+release archives. Keep the resolver manifest and returned file digests with the
+private protocol evidence. A previously unknown download digest can be
+recorded at staging and must be pinned before measurement. Stage the bytes for
+other ecosystems and custom builds in the same way. Use owner-supplied
+materials when an original dependency requires credentials or a private source.
+
+Put staged Debian packages under `packages/` in the guest inputs. The guest
+installs them on its per-run writable disk before launching the experiment.
+Add `setup.sh` for offline source builds, language environments, or setup that
+needs guest privileges. For example, install staged Python wheels into a guest
+environment with `pip --no-index --find-links`. Declare the interpreter in
+each script's shebang. A launcher using `pipefail` should declare
+`#!/bin/bash` or another compatible interpreter. Scripts without a shebang
+use the guest's POSIX shell. The guest records the interpreter, setup output
+and installed Debian versions privately.
+
+For a hosted campaign, use a draft protocol during setup. Resolve dependencies,
+run the representative preflight checks against its digest, and pass the draft
+to the campaign helper with `--qualify-launcher --protocol experiment-protocol.draft.json`.
+It runs the actual pilot workload and collector through the same testbed, and
+writes the launcher qualification as private evidence. It counts these runs as
+setup. Repair any package, launcher or collector failure and qualify the
+revised draft before writing its exact bytes to `experiment-protocol.json`.
+The hosted worker checkpoints the qualified digest before collecting
+campaign measurements. A new campaign on the same frozen protocol can run
+after its own launcher qualifies. Keep changing software setups and recording
+supported alternatives within the original experiment time limit.
+
 ## Freeze the experiment protocol
 
 In the private assessment directory, write `experiment-protocol.json`. Use the

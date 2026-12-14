@@ -39,10 +39,23 @@ async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker,
   return digest;
 }
 
-async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal) {
+async function hasLauncherQualification(output, bytes) {
+  const digest = protocolDigest(bytes);
+  const protocol = JSON.parse(bytes);
+  const experiments = protocol.experiments.filter(experiment => experiment?.campaign && typeof experiment.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(experiment.id));
+  const qualified = await Promise.all(experiments.map(async experiment => {
+    const receipt = await readPrimaryClaimFile(join(output, 'evidence', 'launcher-checks', experiment.id, `${digest}.json`), 16_384)
+      .catch(() => null);
+    return receipt?.protocol_sha256 === digest && receipt.experiment_id === experiment.id &&
+      Array.isArray(receipt.pilot_trial_ids) && receipt.pilot_trial_ids.length > 0;
+  }));
+  return qualified.some(Boolean);
+}
+
+async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal, requireQualification) {
   while (!signal.aborted) {
     const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
-    if (bytes && hasCampaign(bytes)) {
+    if (bytes && hasCampaign(bytes) && (!requireQualification || await hasLauncherQualification(output, bytes))) {
       const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal);
       if (digest) return digest;
     }
@@ -149,6 +162,9 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
   try {
     if (input.primaryClaimTracking) {
       await writeCampaignDeadline(checkpointDirectory, deadline - reserve);
+      if (input.requireLauncherQualification) {
+        await writeFile(join(checkpointDirectory, 'launcher-qualification-required'), '', { flag: 'wx', mode: 0o400 });
+      }
       const capabilities = await workers.probeHostedCapabilities(Math.min(55_000, Math.floor(timeoutMs / 5)));
       const receipt = join(checkpointDirectory, capabilityReceiptFile);
       await writeFile(receipt, JSON.stringify(capabilities), { flag: 'wx', mode: 0o400 });
@@ -156,7 +172,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
     }
     const stop = new AbortController();
     const frozen = input.primaryClaimTracking
-      ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal)
+      ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal, input.requireLauncherQualification)
         .then(digest => ({ digest }), error => ({ error }))
       : Promise.resolve({});
     let inventory;

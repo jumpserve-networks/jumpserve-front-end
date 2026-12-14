@@ -16,6 +16,7 @@ USER node
 FROM debian:bookworm-slim AS guest
 
 COPY guest-init.sh /usr/local/sbin/jumpserve-guest-init
+COPY guest-launch.py /usr/local/sbin/jumpserve-guest-launch
 RUN mkdir -p /etc/initramfs-tools/conf.d \
     && printf '%s\n' MODULES=list FSTYPE=ext4 RESUME=none COMPRESS=gzip > /etc/initramfs-tools/conf.d/jumpserve \
     && apt-get update \
@@ -27,6 +28,7 @@ RUN mkdir -p /etc/initramfs-tools/conf.d \
     && printf '%s\n' virtio_pci virtio_blk ext4 >> /etc/initramfs-tools/modules \
     && update-initramfs -u -k "$release" \
     && mkdir /artifacts /guest-root \
+    && cp /var/lib/dpkg/status /artifacts/dpkg-status \
     && cp "/boot/$kernel" /artifacts/vmlinuz \
     && cp "/boot/initrd.img-$release" /artifacts/initrd \
     && chmod 755 /usr/local/sbin/jumpserve-guest-init \
@@ -39,9 +41,11 @@ RUN mkdir -p /etc/initramfs-tools/conf.d \
 FROM verifier AS generator
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends qemu-system-x86 \
+    && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=guest /artifacts/ /opt/jumpserve-linux-testbed/
 COPY linux-testbed.py /usr/local/bin/jumpserve-linux-testbed
-RUN chmod 755 /usr/local/bin/jumpserve-linux-testbed
+COPY worker-dependencies.py /usr/local/bin/jumpserve-dependencies
+COPY dependency-mirror.mjs /usr/local/lib/jumpserve-dependency-mirror.mjs
+RUN chmod 755 /usr/local/bin/jumpserve-linux-testbed /usr/local/bin/jumpserve-dependencies
 USER node
