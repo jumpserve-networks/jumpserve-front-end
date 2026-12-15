@@ -740,12 +740,12 @@ test('both assessment lists show active rows and update their link after complet
   assert.equal(screen.queryByText('Running'),null);
 });
 
-test('the in-progress tab refreshes public runs and shows their initiators and owner links', async t => {
+test('the in-progress tab refreshes public runs and links signed-in readers to progress', async t => {
   const anotherId = '3705a384-081d-4d8c-b75d-7e576c149151';
   const paperTitle = 'Measuring the Internet’s Readiness for DNS over IPv6';
   const requested_at = '2026-11-29T12:00:00Z';
   const own = {assessment_id:id, status:'queued', requested_at, initiated_by:'Alex Chen', can_view_progress:true};
-  const another = {assessment_id:anotherId, status:'running', requested_at, initiated_by:'Jordan Patel', can_view_progress:false};
+  const another = {assessment_id:anotherId, status:'running', requested_at, initiated_by:'Jordan Patel', can_view_progress:true};
   let runs = [own, another];
   let poll;
   const schedule = window.setTimeout.bind(window);
@@ -768,8 +768,8 @@ test('the in-progress tab refreshes public runs and shows their initiators and o
   const {rerender} = show({ inProgress: true });
   const rowLink = await screen.findByRole('link', { name: 'networking.pdf' });
   assert.equal(rowLink.getAttribute('href'), '/research-verification/assessment/' + id + '/step/1');
-  await screen.findByText(paperTitle);
-  assert.equal(screen.queryByRole('link', {name:paperTitle}), null);
+  const otherLink = await screen.findByRole('link', {name:paperTitle});
+  assert.equal(otherLink.getAttribute('href'), '/research-verification/assessment/' + anotherId + '/step/1');
   assert.ok(screen.getByRole('row', {name:/networking.pdf.*Queued.*Alex Chen/}));
   assert.ok(screen.getByRole('row', {name:/Measuring.*Running.*Jordan Patel/}));
   assert.equal(screen.queryByText(id), null);

@@ -28,11 +28,14 @@ const replacements={
  '@/lib/paper-work-manager':'export const PaperWorkManager=globalThis.__uploadWorkManagerClass;',
  '@/lib/paper-intake-client':'export const paperIntakeRequest=(...args)=>globalThis.__uploadRequest(...args);',
  '@/lib/supabase/client':'export const createClient=()=>globalThis.__uploadClient;',
- '@/lib/browser-auth':'export async function requireAccessToken(message,owner){if(owner!==globalThis.__uploadPreferences?.userId)throw Error(message);return "test-access-token";}',
+ '@/lib/browser-auth':`
+  export async function requireAccessToken(message,owner){if(owner!==globalThis.__uploadPreferences?.userId)throw Error(message);return "test-access-token";}
+  export async function readBrowserSession(){return {user:{id:globalThis.__uploadPreferences?.userId},access_token:"test-access-token"};}
+ `,
 };
 const hooks=registerHooks({resolve(specifier,context,next){return replacements[specifier]?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(replacements[specifier])}:next(specifier,context);}});
 const {PaperUploadsProvider,usePaperUploads}=await import('../app/components/research-workflow/paper-uploads-provider.tsx');
-const {LocalAssessmentUpload,UploadedAssessmentProgress}=await import('../app/components/research-workflow/local-assessment-upload.tsx');
+const {LocalAssessmentUpload,PublicUploadedAssessmentProgress,UploadedAssessmentProgress}=await import('../app/components/research-workflow/local-assessment-upload.tsx');
 const {AssessmentMaterialsDrawer}=await import('../app/components/research-workflow/assessment-materials-drawer.tsx');
 hooks.deregister();
 let uploads,requests;
@@ -213,7 +216,9 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  let detailError = false;
  let progressReads = 0;
  let titleReads = 0;
- const started = new Date(Date.now() - 30_000).toISOString();
+ const now = Date.now();
+ t.mock.method(Date, 'now', () => now);
+ const started = new Date(now - (274 * 60 + 11) * 1000).toISOString();
  let worker_heartbeat_at;
  let latest_activity;
  t.mock.method(globalThis, 'fetch', async (path, options) => {
@@ -352,12 +357,12 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(progressReads - readsBeforeRunning, 1);
  assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
  const timeline = screen.getByRole('region',{name:'Assessment timeline'});
- assert.match(timeline.textContent, /\d+ seconds elapsed/);
+ assert.ok(await within(timeline).findByText('4 hours 34 minutes 11 seconds elapsed'));
  assert.ok(within(timeline).getByText('48 hours'));
  assert.equal(timeline.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
  assert.equal(timeline.querySelectorAll('time').length, 4);
  assert.ok(within(notice).getByText('Running the Generator'));
- worker_heartbeat_at = new Date(Date.parse(started) + 1000).toISOString();
+ worker_heartbeat_at = new Date(now - 1000).toISOString();
  latest_activity = { kind:'command_started', at:worker_heartbeat_at };
  await act(async () => poll());
  assert.ok(within(timeline).getByText('Fresh'));
@@ -404,6 +409,39 @@ test('a verified PDF has a disabled start and no device handoff when hosted star
  assert.equal(screen.queryByLabelText('assessment prompt'), null);
  assert.equal(screen.getByRole('button',{name:'Start assessment',exact:true}).disabled, true);
  assert.ok(screen.getByRole('link',{name:'Download source PDF'}));
+});
+
+test('a public viewer sees live milestones and opens the completed assessment without uploader controls', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const at = '2026-12-15T12:00:00Z';
+ const viewerId = globalThis.__uploadPreferences.userId;
+ let next = { status: 'running', requested_at: at, started_at: at, finished_at: null, milestones: { generating: at } };
+ let poll;
+ let refreshes = 0;
+ globalThis.__uploadRouter = { refresh: () => { refreshes++; } };
+ const schedule = window.setTimeout.bind(window);
+ t.mock.method(window, 'setTimeout', (fn, delay) => {
+   if (delay === 5000) { poll = fn; return -1; }
+   return schedule(fn, delay);
+ });
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   assert.equal(path, `/research-verification/api/assessment-source?action=progress&assessment_id=${assessmentId}&scope=public`);
+   assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+   return Response.json(next);
+ });
+ render(React.createElement(PublicUploadedAssessmentProgress, {
+   assessmentId, viewerId, initialProgress: { ...next, status: 'queued', started_at: null, milestones: {} }, title: 'Public networking paper',
+ }));
+ assert.ok(screen.getByRole('heading', { name: 'Public networking paper' }));
+ assert.ok(screen.getByText('Queued for a worker'));
+ assert.equal(screen.queryByRole('link', { name: 'Download source PDF' }), null);
+ assert.equal(screen.queryByRole('button', { name: 'Start assessment' }), null);
+ await act(async () => poll());
+ assert.ok(screen.getByText('Running the Generator'));
+ next = { ...next, status: 'completed', finished_at: at };
+ await act(async () => poll());
+ assert.ok(screen.getByText('Assessment complete.'));
+ assert.equal(refreshes, 1);
 });
 
 test('an already verified PDF can start on the hosted queue from Step 1', async t => {

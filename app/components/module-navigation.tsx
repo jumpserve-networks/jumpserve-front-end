@@ -1,22 +1,15 @@
 "use client";
 
-import { EMULATED_MODULE_PATH, PLATFORM_UPDATES_PATH, REAL_WORLD_MODULE_PATH, isModuleSectionActive, type TestModule } from "@/lib/test-modules";
+import { PLATFORM_UPDATES_PATH, isModuleSectionActive, type TestModule } from "@/lib/test-modules";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { ChartNoAxesCombined, FileChartColumn, FlaskConical, Globe2, LayoutDashboard, Menu, MessageSquare, Search, Wrench, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, Menu, Wrench, type LucideIcon } from "lucide-react";
 import { Button, buttonVariants } from "@/app/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 const sectionIcons: Record<string, LucideIcon> = {
-  [`${EMULATED_MODULE_PATH}/test-lookup`]: Search,
-  [`${EMULATED_MODULE_PATH}/aggregate-graphs`]: ChartNoAxesCombined,
-  [`${EMULATED_MODULE_PATH}/benchmarks`]: FlaskConical,
-  [`${EMULATED_MODULE_PATH}/chat`]: MessageSquare,
-  [`${REAL_WORLD_MODULE_PATH}/run-a-test`]: Globe2,
-  [`${REAL_WORLD_MODULE_PATH}/test-results`]: FileChartColumn,
-  [`${REAL_WORLD_MODULE_PATH}/chat`]: MessageSquare,
   [PLATFORM_UPDATES_PATH]: Wrench,
 };
 

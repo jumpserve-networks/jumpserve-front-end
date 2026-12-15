@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { AssessmentDetail } from "@/app/components/research-workflow/assessment-detail";
-import { UploadedAssessmentProgress } from "@/app/components/research-workflow/local-assessment-upload";
+import { PublicUploadedAssessmentProgress, UploadedAssessmentProgress } from "@/app/components/research-workflow/local-assessment-upload";
 import { PaperAssessment } from "@/app/components/research-workflow/paper-assessment";
 import { PaperAssessmentSteps } from "@/app/components/research-workflow/paper-assessment-steps";
 import { PaperReviewPanel } from "@/app/components/research-workflow/paper-review";
@@ -8,7 +8,7 @@ import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/s
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
 import { SkillAssessmentHeader } from "@/app/components/research-workflow/skill-assessment-header";
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
-import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readSharedSkillAssessment, readUploadedAssessmentRun, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readSharedSkillAssessment, readUploadedAssessmentRun, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import type { UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-server";
@@ -32,6 +32,17 @@ async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfR
 }) {
   const path = researchAssessmentPath(assessmentId);
   if (!ownerId && !paper) await requireGoogleUser(researchAssessmentStepPath(assessmentId, "upload"));
+  if (ownerId && !uploadedRun && !paper) {
+    const progress = await readPublicUploadedAssessmentProgress(assessmentId).catch(() => null);
+    if (progress) {
+      const title = await readPublicInProgressPaperTitle(assessmentId).catch(() => null);
+      return <main className={`${assessmentPageWidth} space-y-7 py-8`} data-testid="assessment-detail">
+        <meta name="robots" content="noindex, nofollow" />
+        <PublicUploadedAssessmentProgress key={`${ownerId}:${assessmentId}`} assessmentId={assessmentId}
+          viewerId={ownerId} initialProgress={progress} title={title?.title} />
+      </main>;
+    }
+  }
   const source = ownerId && !uploadedRun && !paper ? await readLocalAssessmentSource(ownerId, assessmentId).catch(() => undefined) : null;
   const unavailable = uploadedRun === undefined || source === undefined;
   const paperHeader = paper && { title: paper.title, authors: paper.authors, domain: paper.domain, url: paper.url };

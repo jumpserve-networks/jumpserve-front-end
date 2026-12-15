@@ -5,8 +5,8 @@ import { useEffect, useRef, useState, useTransition, type FormEvent } from "reac
 import { WorkerHeartbeatStatus } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
-import { requireAccessToken } from "@/lib/browser-auth";
-import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
+import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
@@ -280,20 +280,77 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   </>;
 }
 
-function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAssessmentRunProgress; status: UploadedAssessmentStatus }) {
-  const active = status === "queued" || status === "running";
-  const [now, setNow] = useState(Date.now);
+export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initialProgress, title }: {
+  assessmentId: string;
+  viewerId: string;
+  initialProgress: UploadedAssessmentRunProgress;
+  title?: string | null;
+}) {
+  const router = useRouter();
+  const [progress, setProgress] = useState<UploadedAssessmentRunProgress | null>(initialProgress);
+  const [unavailable, setUnavailable] = useState(false);
+  const active = progress?.status === "queued" || progress?.status === "running";
+
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function refresh() {
+      if (!document.hidden) {
+        try {
+          const session = await readBrowserSession();
+          signal.throwIfAborted();
+          const next = session?.user.id === viewerId
+            ? await fetchUploadedAssessmentProgress(assessmentId, session.access_token, signal, "public") : null;
+          if (signal.aborted) return;
+          setProgress(next);
+          setUnavailable(false);
+          if (!next || next.status === "failed") return;
+          if (next.status === "completed") {
+            router.refresh();
+            return;
+          }
+        } catch {
+          if (!signal.aborted) setUnavailable(true);
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(refresh, 5000);
+    }
+    timer = window.setTimeout(refresh, 5000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [active, assessmentId, router, viewerId]);
+
+  return <>
+    <PaperAssessmentSteps path={researchAssessmentPath(assessmentId)} />
+    <SkillAssessmentHeader paper={{ title: (progress && title) || "Assess a Paper" }} assessmentId={assessmentId} step="upload" chatReady={false} />
+    <section className="content-panel grid max-w-3xl gap-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
+      <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
+      {progress ? <>
+        {progress.status === "completed" ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {progress.status === "failed" ? <p role="alert" className="text-sm text-destructive">{uploadedAssessmentFailureMessage(progress)}</p> : null}
+        <UploadedAssessmentTimeline progress={progress} status={progress.status} />
+        {unavailable ? <p role="status" className="text-sm text-muted-foreground">Updates are temporarily unavailable. Showing the last recorded progress.</p> : null}
+      </> : <p role="status" className="text-sm text-muted-foreground">Assessment progress is no longer available.</p>}
+    </section>
+  </>;
+}
+
+function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAssessmentRunProgress; status: UploadedAssessmentStatus }) {
+  const active = status === "queued" || status === "running";
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const initial = window.setTimeout(tick, 0);
+    const timer = active ? window.setInterval(tick, 1000) : undefined;
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
   }, [active]);
 
   const steps = [{ label: "Queued for a worker", at: progress.requested_at }, ...uploadedAssessmentWorkerSteps(progress)];
-  const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now : NaN;
+  const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now ?? NaN : NaN;
   const elapsed = end - Date.parse(progress.requested_at);
   const activity = progress.latest_activity;
-  const time = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const time = (at: string) => now === null ? "…" : new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
   return <section aria-label="Assessment timeline" className="space-y-3 border-t pt-4">
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">

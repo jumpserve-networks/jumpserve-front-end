@@ -186,11 +186,19 @@ export async function readUploadedAssessmentStatus(owner: string, assessmentId: 
   return (await readUploadedAssessmentRun(owner, assessmentId))?.status ?? null;
 }
 
-export async function readUploadedAssessmentProgress(owner: string, assessmentId: string) {
+export function readUploadedAssessmentProgress(owner: string, assessmentId: string) {
+  return readUploadedAssessmentProgressBy("owner_id", owner, assessmentId);
+}
+
+export function readPublicUploadedAssessmentProgress(assessmentId: string) {
+  return readUploadedAssessmentProgressBy("visibility", "public", assessmentId);
+}
+
+async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility", value: string, assessmentId: string) {
   const db = await serviceDatabase();
   const baseColumns = "status,requested_at,started_at,finished_at,milestones";
   const read = (columns: string) => db.from("research_uploaded_assessment_runs").select(columns)
-    .eq("owner_id", owner).eq("assessment_id", assessmentId).maybeSingle()
+    .eq(column, value).eq("assessment_id", assessmentId).maybeSingle()
     .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null }, { merge: false }>();
   const telemetryColumns = `${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`;
   let response = await read(`${telemetryColumns},max_experiment_minutes`);
@@ -257,7 +265,7 @@ export async function listPublicInProgressAssessments(viewerId?: string): Promis
   return rows.map(({ assessment_id, status, requested_at, owner_id }) => ({
     assessment_id, status, requested_at,
     initiated_by: owner_id ? names.get(owner_id) ?? null : null,
-    can_view_progress: Boolean(viewerId && viewerId === owner_id),
+    can_view_progress: Boolean(viewerId),
   }));
 }
 

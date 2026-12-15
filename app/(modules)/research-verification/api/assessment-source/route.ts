@@ -1,6 +1,6 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readPublicUploadedAssessmentProgress, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { DEFAULT_EXPERIMENT_MINUTES, EXPERIMENT_TIME_ERROR, isAssessmentVisibility, isExperimentMinutes, isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -91,7 +91,9 @@ export async function GET(request: Request) {
         return paper ? Response.json(paper, { headers }) : failure("Private PDF not found.", 404);
       }
       if (action === "progress") {
-        const progress = await readUploadedAssessmentProgress(owner.id, assessmentId);
+        const progress = params.get("scope") === "public"
+          ? await readPublicUploadedAssessmentProgress(assessmentId)
+          : await readUploadedAssessmentProgress(owner.id, assessmentId);
         return progress ? Response.json(progress, { headers }) : failure("Assessment run not found.", 404);
       }
       const status = await readUploadedAssessmentStatus(owner.id, assessmentId);

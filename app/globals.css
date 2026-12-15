@@ -1,14 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@keyframes traffic-flow {
-  to { stroke-dashoffset: -20; }
-}
-
-.traffic-flow {
-  animation: traffic-flow 2s linear infinite;
-}
-
 @keyframes homepage-signal-flow {
   to { stroke-dashoffset: -512; }
 }

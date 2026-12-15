@@ -30,7 +30,7 @@ function AssessmentChat({ assessmentId, step, userId }: AssessmentChatContext) {
     {prompt === null ? <p role="status" className="shrink-0 px-4 pt-3 text-sm text-muted-foreground">
       The suggested prompt is unavailable. You can write your own question.
     </p> : null}
-    <ChatPanel assessment={{ assessmentId, step, userId }} initialMessage={prompt ?? ""} embedded />
+    <ChatPanel assessment={{ assessmentId, step, userId }} initialMessage={prompt ?? ""} />
   </>;
 }
 
