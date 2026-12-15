@@ -64,10 +64,13 @@ export function projectTrainingBatchSteps(value: unknown): TrainingBatchPaper["s
 
 export function formatTrainingBatchDuration(milliseconds: number) {
   const elapsedSeconds = Math.floor(milliseconds / 1000);
-  const minutes = Math.floor(elapsedSeconds / 60);
+  const hours = Math.floor(elapsedSeconds / 3600);
+  const minutes = Math.floor((elapsedSeconds % 3600) / 60);
   const seconds = elapsedSeconds % 60;
+  const minutesText = `${minutes} minute${minutes === 1 ? "" : "s"}`;
   const secondsText = `${seconds} second${seconds === 1 ? "" : "s"}`;
-  return minutes ? `${minutes} minute${minutes === 1 ? "" : "s"} ${secondsText}` : secondsText;
+  if (hours) return `${hours} hour${hours === 1 ? "" : "s"} ${minutesText} ${secondsText}`;
+  return minutes ? `${minutesText} ${secondsText}` : secondsText;
 }
 
 export type TrainingBatchSnapshot = {

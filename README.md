@@ -265,55 +265,21 @@ archives, completed experiment corpora and release-evidence bundles are no
 longer checked into the working tree. Current schema/bootstrap migrations,
 runtime pins and operational policies remain active platform inputs.
 
-## Test modules
+## Research modules
 
-The public home page describes JumpServe and its test modules. Google sign-in at
-`/login` opens the module chooser or resumes a safe requested URL and query
-parameters. Measurement results and comparisons are public. Private research
-workspaces, batch controls, and chat require a verified session.
+Google sign-in at `/login` resumes supported assessment and workspace links.
+Published measurements are public. Private workspaces, batch controls, and
+assessment chat require a verified session.
 
 - **Verify Existing Claims** provides paper assessments and synthetic training
   batches under `/research-verification`.
 - **Develop a New Idea** provides the private planning workspace at
   `/research-ideas`.
-- **Congestion Control Emulated Tests** shows recorded benchmarks, measurements,
-  and comparisons under `/congestion-control-emulated`.
-- **Congestion Control Real World Tests** shows recorded EC2 runs and reports
-  under `/congestion-control-real-world`. The former launch page directs users
-  to local execution. Run details retain recorded lifecycle history, topology,
-  throughput, and time-limited links to available raw measurements.
 
-Cloud benchmark launch and cancellation are retired. The benchmark API and
-Supabase continue serving historical data. Public reads use limited projections.
-Requester identities and raw storage access remain restricted. Keep real-world
-duration-based throughput separate from emulated file completion times.
-[Cloud benchmark retirement](https://github.com/jumpserve-networks/jumpserve-infra/blob/main/docs/cloud-benchmark-retirement-v1.md)
-
-`lib/test-modules.ts` defines module IDs, availability, routes, and navigation.
-Legacy root tool URLs, `/module/{moduleId}`, and `/modules/{moduleId}` redirect to
-the canonical module routes and preserve path suffixes and query parameters.
-Module tools use a desktop sidebar and a mobile navigation drawer. Detail pages
-highlight their parent section.
-
-## Research comparisons
-
-The **LEO Emergency Failover Study** lives at `/leo-emergency-failover`.
-Public results compare published capacity with the initial simulation and a
-separately identified saturation follow-up, with country controls, placement,
-orbital-state, constellation and link-rate charts, raw tables and JSON export.
-Methods and literature pages expose provenance, missing claim coverage and
-source review/access status. Chat reuses `ChatPanel` with the explicit LEO
-module, Google authentication and editable country questions. The backend
-capability check prevents older agents from using another module's tools.
-Apply the LEO migrations and publish its evaluated prompt before deploying the
-matching agent and frontend. [LEO study chat](https://github.com/jumpserve-networks/jumpserve-infra/blob/main/docs/leo-study-chat.md)
-
-Compare Cohorts requires matching complete recorded configurations and gives
-each configuration equal weight. It reports independent parent-run repetition
-counts, exclusions, and exploratory confidence intervals when replication is
-sufficient. The Box Plot view isolates a delay sweep and shows coverage per level.
-See [the analysis contract](docs/research-comparisons.md) for estimands, matching
-rules, missing-data behavior, bootstrap assumptions, and limitations.
+`lib/test-modules.ts` defines module IDs, routes, and navigation. Legacy
+`/module/{moduleId}` and `/modules/{moduleId}` paths for these modules redirect
+to their canonical routes and preserve path suffixes and query parameters.
+The desktop sidebar and mobile navigation drawer highlight the current section.
 
 ## UI components
 
@@ -355,7 +321,7 @@ these content graphics from its default icon sizing. Keep run charts in a
 maximum of two columns so axes and measurements remain readable.
 
 Buttons, inputs, textareas, checkboxes, tables, tabs, selection controls, and
-modal dialogs use the shared components across benchmarks, chat, and explorers.
+modal dialogs use shared components across the research tools.
 `npm run lint` rejects native buttons, selects, textareas, tables, and ordinary
 inputs outside `app/components/ui`; the visually hidden native file picker is
 allowed. Keep custom charts as SVG and use Tailwind for their surrounding layout.
@@ -369,41 +335,20 @@ navigation, dialog focus restoration, and both themes after changing primitives.
 - Browser client: `lib/supabase/client.ts`
 - Server client: `lib/supabase/server.ts`
 
-## Benchmark API
+## Research service endpoints
 
-To load historical emulated and real-world benchmark data, set
-`NEXT_PUBLIC_BENCHMARK_API_URL` in `.env.local` to the deployed benchmark API base
-URL. Use the `BenchmarkApiUrl` stack output or `benchmarkApiUrl` context value from
-`jumpserve-networks/jumpserve-infra`. Omit the `/benchmarks` suffix.
+Set `NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL` to the research API origin.
+`NEXT_PUBLIC_BENCHMARK_API_URL` supplies the AWS Region catalogue for Research
+Ideas and remains a fallback research API origin. Use the base URL without
+`/benchmarks`.
 
-Restart the development server after changing environment variables. For a
-production deployment, set this variable in the build environment and rebuild:
-Next.js embeds `NEXT_PUBLIC_*` values in the browser bundle at build time.
+For AI-assisted planning in Research Ideas, set `NEXT_PUBLIC_AGENT_URL` to the
+full `AgentFunctionUrl` output from `JumpServeAgentStack` in `jumpserve-infra`.
+Assessment chat uses the website's server-side model configuration.
 
-## AI chat
-
-Set `NEXT_PUBLIC_AGENT_URL` in `.env.local` to the full `AgentFunctionUrl` output
-from `JumpServeAgentStack` in `jumpserve-infra`. Use the Lambda Function URL as
-provided, including its trailing slash; do not append `/chat` or `/benchmarks`.
-
-Restart the development server after changing this value. For production, set it
-in the build environment and rebuild so the browser bundle includes the endpoint.
-
-Run the API regression tests with `npm test`. These tests mock API requests.
-
-## Real-world test results
-
-Choose the Congestion Control Real World Tests module, then **Test Results**.
-The workspace at `/congestion-control-real-world/test-results` shares saved EC2 measurements among all
-visitors, with individual throughput/RTT/queue reports, configuration
-matching, independent replication counts, exploratory confidence intervals,
-bookmarkable selections, CSV/JSON exports, and print-to-PDF. It uses
-`NEXT_PUBLIC_BENCHMARK_API_URL`.
-
-See [reporting methods and limitations](docs/real-world-reports.md) for units,
-eligibility, matching, bootstrap assumptions, provenance, and access semantics.
-`npm test` covers comparisons, exports, and navigation. Backend tests cover
-normalization, artifact quality, and authentication boundaries.
+Restart the development server after changing environment variables. Set
+`NEXT_PUBLIC_*` values in the production build environment so Next.js embeds
+the endpoints in the browser bundle.
 
 ## Develop an unpublished research idea
 

@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims } from '${actualStore}';
+    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -342,32 +342,48 @@ test('saved follow-ups expose only the ID and title of an accessible parent', as
   assert.equal(ownerParentQueries, 1);
 });
 
-test('progress exposes only the uploader’s recorded milestones and safe worker telemetry', async t => {
+test('public progress shares only safe telemetry with verified viewers and private runs remain owner-only', async t => {
   mockSupabaseEnvironment(t);
   const requested_at = '2026-11-30T10:00:00Z';
   const started_at = '2026-11-30T10:01:00Z';
   const milestones = { provisioning: '2026-11-30T10:02:00Z', generating: '2026-11-30T10:03:00Z' };
   const worker_heartbeat_at = '2026-11-30T10:04:00Z';
   const latest_activity = { kind: 'command_started', at: '2026-11-30T10:03:50Z' };
-  const get = bearer => source(new Request(origin + '/research-verification/api/assessment-source?action=progress&assessment_id=' + assessmentId, {
-    headers: { Authorization: `Bearer ${bearer}` },
+  const get = (bearer, scope = 'owner', action = 'progress') => source(new Request(
+    `${origin}/research-verification/api/assessment-source?action=${action}&assessment_id=${assessmentId}&scope=${scope}`, {
+    headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
   }));
+  let visibility = 'private';
+  let status = 'running';
   const reads = t.mock.method(globalThis, 'fetch', async input => {
     const url = new URL(input);
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
     assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes');
-    return Response.json(url.searchParams.get('owner_id') === 'eq.' + uploader ? [{
-      status: 'running', requested_at, started_at, finished_at: null, milestones: { ...milestones, private_log: 'discarded' },
+    const publicRead = url.searchParams.get('visibility') === 'eq.public';
+    if (publicRead) assert.equal(url.searchParams.has('owner_id'), false);
+    const allowed = publicRead ? visibility === 'public' : url.searchParams.get('owner_id') === 'eq.' + uploader;
+    return Response.json(allowed ? [{
+      status, requested_at, started_at, finished_at: null, milestones: { ...milestones, private_log: 'discarded' },
       worker_heartbeat_at, worker_activity_kind: latest_activity.kind, worker_activity_at: latest_activity.at, max_experiment_minutes: 2880, raw: 'discarded',
     }] : []);
   });
-  assert.equal((await get('wrong-session')).status, 401);
+  assert.equal((await get(undefined, 'public')).status, 401);
+  assert.equal((await get('wrong-session', 'public')).status, 401);
   assert.equal(reads.mock.callCount(), 0);
   assert.equal((await get('other-access')).status, 404);
+  assert.equal((await get('other-access', 'public')).status, 404);
+  const progress = { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity, max_experiment_minutes: 2880 };
   const response = await get('uploader-access');
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await response.json(), { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity, max_experiment_minutes: 2880 });
+  assert.deepEqual(await response.json(), progress);
+  visibility = 'public';
+  const publicResponse = await get('other-access', 'public');
+  assert.equal(publicResponse.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await publicResponse.json(), progress);
+  assert.equal((await get('other-access', 'public', 'status')).status, 404);
+  status = 'completed';
+  assert.deepEqual(await (await get('other-access', 'public')).json(), { ...progress, status });
 });
 
 test('assessment progress preserves old records when the telemetry columns have yet to be installed', async t => {
@@ -450,7 +466,7 @@ test('the public in-progress endpoint lists public active runs across accounts w
   const result = await get();
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), {assessments});
-  assert.deepEqual(await (await get('other-access')).json(), {assessments:[assessments[0], {...assessments[1],can_view_progress:true}]});
+  assert.deepEqual(await (await get('other-access')).json(), {assessments:assessments.map(row => ({...row,can_view_progress:true}))});
   for (const row of rows.slice(2)) {
     const response = await inProgress(new Request(`${path}&action=title&assessment_id=${row.assessment_id}`));
     assert.equal(response.status, 404);

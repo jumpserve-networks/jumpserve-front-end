@@ -73,7 +73,7 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, pollProgress, loadTi
           const progress = await fetchUploadedAssessmentProgress(assessmentId, token, signal);
           if (signal.aborted) return;
           onProgress(assessmentId, ownerId, progress);
-          if (progress.status === "completed" || progress.status === "failed") return;
+          if (progress?.status === "completed" || progress?.status === "failed") return;
         } catch {
           if (!signal.aborted) onProgress(assessmentId, ownerId, null);
         }

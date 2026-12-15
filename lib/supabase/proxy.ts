@@ -2,9 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { getPostLoginPath } from "@/lib/auth-redirect";
 import { isGoogleAuthenticatedUser } from "@/lib/auth-provider";
-import { EMULATED_MODULE_PATH, REAL_WORLD_MODULE_PATH } from "@/lib/test-modules";
 
-const AUTHENTICATED_PATHS = new Set([`${EMULATED_MODULE_PATH}/chat`, `${REAL_WORLD_MODULE_PATH}/chat`]);
 const AUTH_ERROR_PARAMS = ["error", "error_code", "error_description"];
 
 function getSupabaseConfig() {
@@ -57,7 +55,6 @@ export async function updateSession(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const isAuthenticated = isGoogleAuthenticatedUser(user);
-  const requiresAuthentication = AUTHENTICATED_PATHS.has(pathname);
 
   if (
     isAuthenticated &&
@@ -70,18 +67,6 @@ export async function updateSession(request: NextRequest) {
     });
 
     return copyCookies(response, NextResponse.redirect(destination));
-  }
-
-  if (!isAuthenticated && requiresAuthentication) {
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    loginUrl.search = "";
-    loginUrl.searchParams.set(
-      "next",
-      `${request.nextUrl.pathname}${request.nextUrl.search}`,
-    );
-
-    return copyCookies(response, NextResponse.redirect(loginUrl));
   }
 
   if (isAuthenticated && pathname === "/login") {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getPostLoginPath, getSafeNextPath } from "../lib/auth-redirect.ts";
-import { ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH, EMULATED_TESTS_MODULE, LEGACY_EXACT_MODULE_ROUTES, LEGACY_MODULE_ROUTES, NEW_ASSESSMENT_PATH, PLATFORM_UPDATES_PATH, TEST_MODULES, getTestModule, getTestModuleForPath, isModuleSectionActive } from "../lib/test-modules.ts";
+import { ASSESSMENTS_PATH, MY_ASSESSMENTS_PATH, LEGACY_EXACT_MODULE_ROUTES, LEGACY_MODULE_ROUTES, NEW_ASSESSMENT_PATH, PLATFORM_UPDATES_PATH, TEST_MODULES, getTestModule, getTestModuleForPath, isModuleSectionActive } from "../lib/test-modules.ts";
 
 test("sign-in without a destination returns home", () => {
   for (const next of [null, "", "/", "/login", "/auth/callback?code=expired"]) {
@@ -11,20 +11,18 @@ test("sign-in without a destination returns home", () => {
 
 test("sign-in resumes the requested action or result, with the complete query", () => {
   for (const requested of [
-    "/parent-run/2352?page=3",
-    "/chat?parentRunId=2352",
-    "/test-lookup?page=2&search=cubic%20vs%20bbr&tag=a%26b%3Fc",
-    "/benchmarks/job-123",
-    EMULATED_TESTS_MODULE.href,
+    "/research-verification/assessment/paper-id/step/1?chat=1",
+    "/research-verification/assessments?page=2&search=cubic%20vs%20bbr",
+    NEW_ASSESSMENT_PATH,
   ]) {
     const chooser = new URL(getPostLoginPath(requested), "https://jumpserve.example");
     assert.equal(`${chooser.pathname}${chooser.search}`, requested);
-    assert.equal(getTestModuleForPath(requested), EMULATED_TESTS_MODULE);
+    assert.equal(getTestModuleForPath(requested), getTestModule("research-verification"));
   }
 });
 
 test("re-authenticating from a pending module choice preserves the original destination", () => {
-  const requested = "/parent-run/2352?page=4";
+  const requested = "/research-ideas/ideas/idea-id?view=methods";
   const chooser = getPostLoginPath(requested);
   assert.equal(getPostLoginPath(chooser), chooser);
   assert.equal(getPostLoginPath(`/?${new URLSearchParams({ next: requested })}`), requested);
@@ -44,52 +42,31 @@ test("untrusted redirect targets cannot leave the site or select a module", () =
   assert.equal(getPostLoginPath("/?next=https%3A%2F%2Fexample.com"), "/");
 });
 
-test("all existing tools and result URLs belong to the emulated module", () => {
-  for (const path of ["/test-lookup", "/test-lookup?page=2", "/parent-run/2352", "/aggregate-graphs", "/benchmarks", "/benchmarks/a-job", "/chat?parentRunId=2352"]) {
-    assert.equal(getTestModuleForPath(path)?.id, "congestion-control-emulated");
+test("removed modules and their old tools have no navigation or redirect", () => {
+  for (const id of ["congestion-control-emulated", "congestion-control-real-world", "ipv6-dns-study",
+    "http2-compliance-study", "leo-emergency-failover", "reliable-sketch-study", "propagation-delay-study"]) {
+    assert.equal(getTestModule(id), undefined);
+    for (const prefix of ["", "/module", "/modules"]) {
+      const path = `${prefix}/${id}`;
+      assert.equal(getTestModuleForPath(path), undefined);
+      assert.equal(getTestModuleForPath(`${path}/chat`), undefined);
+      assert.equal(LEGACY_MODULE_ROUTES.some((route) => route.source === path || route.destination === path), false);
+    }
+  }
+  for (const path of ["/test-lookup", "/parent-run/2352", "/aggregate-graphs", "/benchmarks",
+    "/chat?parentRunId=2352", "/real-world", "/real-world-reports/job-id", "/api/parent-runs"]) {
+    assert.equal(getTestModuleForPath(path), undefined);
   }
 });
 
-test("global, unavailable, external and similarly prefixed routes do not inherit emulated tools", () => {
-  for (const path of ["/", "/login", "/api/unrelated", "/benchmarks-other", "/chatty", "/modules/congestion-control-emulated-other", "/modules/cdn", "/module/cdn", "/module/congestion-control-emulated-other", "//example.com/chat", "/chat\\evil", "/chat\nevil"]) {
+test("global, unavailable, external and similarly prefixed URLs have no module", () => {
+  for (const path of ["/", "/login", "/api/unrelated", "/module/cdn", "/modules/cdn",
+    "/research-ideas-other", "//example.com/chat"]) {
     assert.equal(getTestModuleForPath(path), undefined, path);
   }
-  assert.equal(getTestModuleForPath(getSafeNextPath("/benchmarks/../login")), undefined);
+  assert.equal(getTestModuleForPath(getSafeNextPath("/research-ideas/../login")), undefined);
 });
 
-test("real-world tools and results belong to their own available module", () => {
-  const testModule = getTestModule("congestion-control-real-world");
-  assert.equal(testModule.name, "Congestion Control Real World Tests");
-  assert.equal(testModule.status, "available");
-  for (const path of [
-    testModule.href,
-    `${testModule.href}/run-a-test`, `${testModule.href}/run-a-test/job-123`,
-    `${testModule.href}/test-results`, `${testModule.href}/test-results/job-123`,
-    `${testModule.href}/chat?jobId=11111111-1111-4111-8111-111111111111`,
-    `${testModule.href}/real-world/job-123`, `${testModule.href}/real-world-reports/job-123`,
-    "/real-world", "/real-world/job-123", "/real-world-reports", "/real-world-reports/job-123?selected=abc",
-  ]) {
-    assert.equal(getTestModuleForPath(path), testModule);
-    assert.notEqual(getPostLoginPath(path), "/");
-  }
-  assert.equal(getTestModuleForPath("/real-world-other"), undefined);
-  assert.equal(getTestModule("unknown"), undefined);
-  assert.equal(testModule.sections[0].href, `${testModule.href}/run-a-test`);
-  assert.equal(isModuleSectionActive(testModule.sections[0], `${testModule.href}/run-a-test/job-123`), true);
-  assert.equal(isModuleSectionActive(testModule.sections[0], `${testModule.href}/test-results/job-123`), false);
-  assert.equal(testModule.sections[1].href, `${testModule.href}/test-results`);
-  assert.equal(isModuleSectionActive(testModule.sections[1], `${testModule.href}/test-results/job-123`), true);
-  assert.equal(testModule.sections[2].label, "Chat with AI");
-  assert.equal(testModule.sections[2].href, `${testModule.href}/chat`);
-  assert.equal(isModuleSectionActive(testModule.sections[2], `${testModule.href}/chat`), true);
-});
-
-test("navigation highlights the parent tool for detail pages with path boundaries", () => {
-  const lookup = EMULATED_TESTS_MODULE.sections[0];
-  assert.equal(isModuleSectionActive(lookup, `${EMULATED_TESTS_MODULE.href}/parent-run/2352`), true);
-  assert.equal(isModuleSectionActive(lookup, `${EMULATED_TESTS_MODULE.href}/parent-runs`), false);
-  assert.equal(isModuleSectionActive(lookup, `${EMULATED_TESTS_MODULE.href}/chat`), false);
-});
 test("paper assessments have a canonical route with direct legacy aliases", () => {
   const paperModule = getTestModule("research-verification");
   assert.equal(paperModule.sections[1].href, ASSESSMENTS_PATH);
@@ -159,15 +136,10 @@ test("module overviews and every navigation section use their top-level namespac
   }
 });
 
-test("canonical result, launch and chat URLs preserve their module and login destination", () => {
+test("remaining detail and chat URLs preserve their module and login destination", () => {
   for (const [path, id] of [
-    ["/congestion-control-emulated/parent-run/2352?page=3", "congestion-control-emulated"],
-    ["/congestion-control-emulated/chat?parentRunId=2352", "congestion-control-emulated"],
-    ["/congestion-control-emulated/test-lookup?page=2&search=cubic%20vs%20bbr&tag=a%26b%3Fc", "congestion-control-emulated"],
-    ["/congestion-control-emulated/benchmarks/job-123", "congestion-control-emulated"],
-    ["/congestion-control-real-world/run-a-test/job-123", "congestion-control-real-world"],
-    ["/congestion-control-real-world/test-results?selected=a%2Cb", "congestion-control-real-world"],
-    ["/congestion-control-real-world/test-results/job-123", "congestion-control-real-world"],
+    ["/research-verification/assessment/paper-id/step/5?chat=1", "research-verification"],
+    ["/research-ideas/ideas/idea-id?view=methods", "research-ideas"],
   ]) {
     assert.equal(getTestModuleForPath(path)?.id, id);
     assert.equal(getPostLoginPath(path), path);

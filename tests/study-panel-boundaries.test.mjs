@@ -1,10 +1,8 @@
-import './support/dom.mjs';
 import assert from 'node:assert/strict';
-import {afterEach,test} from 'node:test';
+import {test} from 'node:test';
 import {registerHooks} from 'node:module';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {act,cleanup,fireEvent,render,screen} from '@testing-library/react';
 import {JSDOM} from 'jsdom';
 import {RECORD_KINDS} from '../lib/research-workflow.ts';
 globalThis.__panelReact=React;
@@ -14,15 +12,11 @@ const replacements={
  '@/app/components/user-preferences':"export const LocalDateTime=({value})=>globalThis.__panelReact.createElement('time',{},value);",
  './run-gap-experiment':boundary('RunGapExperiment'),
  '@/app/components/research-workflow/comparisons':boundary('NumericalComparisons'),
- './benchmark-form':boundary('BenchmarkForm'),
- './benchmark-status':boundary('BenchmarkStatus'),
- './sign-in-to-run':boundary('SignInToRun'),
 };
 const hooks=registerHooks({resolve(specifier,context,next){return replacements[specifier]?{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(replacements[specifier])}:next(specifier,context);}});
-const {StudyPanel,studyView,STUDY_VIEWS}=await import('../app/components/research-workflow/study-panel.tsx');const {BenchmarkTabs}=await import('../app/components/benchmark-tabs.tsx');
-const {default:BenchmarkError}=await import('../app/(modules)/congestion-control-emulated/benchmarks/[jobId]/error.tsx');const {default:StudyError}=await import('../app/(modules)/propagation-delay-study/error.tsx');const {default:BenchmarkMissing}=await import('../app/(modules)/congestion-control-emulated/benchmarks/[jobId]/not-found.tsx');const {default:BenchmarkLoading}=await import('../app/(modules)/congestion-control-emulated/benchmarks/[jobId]/loading.tsx');const {default:StudyLoading}=await import('../app/(modules)/propagation-delay-study/loading.tsx');hooks.deregister();
-afterEach(cleanup);
-function snapshot(){return{access:'published-snapshot',study:{id:'study',title:'Original paper',scope:'Original bounded scope',study_kind:'paper',origin_module:'propagation-delay-study'},records:Object.fromEntries(RECORD_KINDS.map(kind=>[kind,[]])),coverage:Object.fromEntries(RECORD_KINDS.map(kind=>[kind,0]))};}
+const {StudyPanel,studyView,STUDY_VIEWS}=await import('../app/components/research-workflow/study-panel.tsx');
+hooks.deregister();
+function snapshot(){return{access:'published-snapshot',study:{id:'study',title:'Original paper',scope:'Original bounded scope',study_kind:'paper',origin_module:'research-verification'},records:Object.fromEntries(RECORD_KINDS.map(kind=>[kind,[]])),coverage:Object.fromEntries(RECORD_KINDS.map(kind=>[kind,0]))};}
 const documentOf=element=>new JSDOM(renderToStaticMarkup(element)).window.document;
 test('large snapshots label every visible page limit while keeping complete records available for export',()=>{
  const data=snapshot(),r=data.records;const records=kind=>Array.from({length:101},(_,index)=>({id:kind+'-'+index,created_at:new Date(Date.UTC(2026,10,8)+index*1000).toISOString()}));r.claims=records('claim');r.sources=records('source');r.summaries=records('summary');r.gaps=records('gap').map((row,index)=>({...row,claim_id:r.claims[index].id,status:'open',priority:1}));r.campaigns=[{id:'campaign',title:'Original campaign'}];r.claim_checks=[{id:'check',campaign_id:'campaign'}];
@@ -41,11 +35,4 @@ test('private idea snapshots keep proposed work separate and never offer paper g
 });
 test('an idea claim shows its recorded finding without a paper-claim design action',()=>{
  const data=snapshot();data.study.study_kind='idea';data.records.claims=[{id:'claim',description:'Original idea claim',created_at:'2026-11-08'}];globalThis.__panelCaptures=[];const document=documentOf(React.createElement(StudyPanel,{snapshot:data,view:'results',basePath:'/idea'}));assert.match(document.body.textContent,/Original idea claim/);assert.equal(document.querySelector('a[href*="design-claim"]'),null);
-});
-test('retired benchmark execution keeps public history without cloud launch or cancellation controls',()=>{
- globalThis.__panelCaptures=[];render(React.createElement(BenchmarkTabs));assert.match(document.body.textContent,/Cloud benchmark execution has been retired/);assert.equal(document.querySelector('[data-child="BenchmarkForm"]'),null);assert.equal(document.querySelector('[data-child="SignInToRun"]'),null);const status=globalThis.__panelCaptures.findLast(c=>c.name==='BenchmarkStatus');assert.equal(status.props.canManage,false);
-});
-test('benchmark and study failure boundaries preserve explicit retry and module navigation',async()=>{
- for(const Component of [BenchmarkError,StudyError]){let retries=0;render(React.createElement(Component,{reset:()=>retries++}));assert.ok(screen.getByRole('heading',{level:1}));await act(async()=>fireEvent.click(screen.getByRole('button',{name:/Try again|Retry/})));assert.equal(retries,1);cleanup();}
- for(const Component of [BenchmarkMissing,BenchmarkLoading,StudyLoading]){const document=documentOf(React.createElement(Component));assert.ok(document.body.textContent.length>0);}
 });

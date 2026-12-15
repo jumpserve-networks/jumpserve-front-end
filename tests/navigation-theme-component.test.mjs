@@ -82,7 +82,7 @@ test('module navigation preserves canonical sections and highlights overview det
     cleanup();
   }
   for (const [moduleId, pathname, target] of [
-    ['congestion-control-emulated', '/congestion-control-emulated/parent-run/42', '/congestion-control-emulated/test-lookup'],
+    ['research-ideas', '/research-ideas/studies/study-id', '/research-ideas/test-results'],
     ['research-verification', PLATFORM_UPDATES_PATH + '/skills/generator/published-version', PLATFORM_UPDATES_PATH],
   ]) {
     render(h(ModuleNavigation, {testModule: TEST_MODULES.find(entry => entry.id === moduleId), pathname}));
@@ -122,7 +122,7 @@ test('mobile server render keeps the menu disabled until hydration', () => {
 });
 
 test('app shell keeps global pages and both research pathways connected to header and navigation', () => {
-  for (const [pathname, pathway, label] of [['/', null, 'Site menu'], ['/research-verification/assessments', 'research-verification', 'Module menu'], ['/research-ideas/new-idea', 'research-ideas', 'Module menu'], ['/congestion-control-real-world/test-results', null, 'Module menu']]) {
+  for (const [pathname, pathway, label] of [['/', null, 'Site menu'], ['/research-verification/assessments', 'research-verification', 'Module menu'], ['/research-ideas/new-idea', 'research-ideas', 'Module menu'], ['/propagation-delay-study/test-results', null, 'Site menu'], ['/congestion-control-real-world/test-results', null, 'Site menu']]) {
     globalThis.__navigationUnit.pathname = pathname;
     const view = render(h(AppShell, null, h('h1', null, 'Recorded content')));
     assert.equal(document.querySelector('[data-slot="app-layout"]').getAttribute('data-module-theme'), pathway);

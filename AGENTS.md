@@ -12,8 +12,7 @@ JumpServe supports this work by storing networking measurements with their test
 configurations and run metadata in **Supabase Postgres**. Researchers can query
 the data, compare experiments, and reuse results through the test modules,
 visualizations, reports, and AI tools. Treat persistence in Supabase as a core
-requirement when adding or changing tests and measurements in Congestion Control
-Emulated Tests, Congestion Control Real World Tests, and future modules.
+requirement when adding or changing research tests and measurements.
 
 ## Local assessment architecture
 
@@ -69,29 +68,13 @@ scientific criteria, reset limits or blindly replay uncertain calls to force
 completion. Record the exact remaining blocker and retained evidence. This goal
 does not change the separate requirement for an explicit merge/deployment request.
 
-## Module and benchmark boundaries
+## Module boundaries
 
-The public home page shows JumpServe's overview. A signed-in Google user sees
-the module chooser and can resume a safe requested destination through login.
-Public measurement results and comparisons remain readable without sign-in.
-
-Congestion Control Emulated Tests and Congestion Control Real World Tests expose
-recorded cloud benchmark results. Keep cloud benchmark execution retired.
-The emulated Benchmarks page shows history, and the real-world
-`/congestion-control-real-world/run-a-test` route explains local execution.
-Historical run detail pages display the recorded state and timestamps. Preserve
-the distinction between a recorded status and current activity. Use an explicit
-public read projection and keep requester identities, raw artifacts, and storage
-access private. Keep real-world duration-based throughput separate from emulated
-file completion times. See [the cloud benchmark retirement record](https://github.com/jumpserve-networks/jumpserve-infra/blob/main/docs/cloud-benchmark-retirement-v1.md)
-and [the real-world reporting contract](docs/real-world-reports.md).
-
-Real-world chat lives at `/congestion-control-real-world/chat` and uses the
-explicit `congestion-control-real-world` module identifier. A result link can
-prefill an editable question via `jobId`. The user sends it after Google sign-in.
-Scope saved conversations by user and module. The backend selects that module's
-published prompt and read-only measurement tools and verifies capabilities before
-using them.
+The home page shows the Research Verification and Research Ideas pathways.
+Google sign-in can resume a safe requested destination. Published measurements
+are public. Keep cloud benchmark execution retired and protect private records,
+raw artifacts, and storage access.
+[Cloud benchmark retirement](https://github.com/jumpserve-networks/jumpserve-infra/blob/main/docs/cloud-benchmark-retirement-v1.md)
 
 Define module names, availability, home routes, and tool ownership in
 `lib/test-modules.ts`. All module pages and module-owned Next.js API routes belong
@@ -101,38 +84,6 @@ return paths. Legacy root tool URLs, `/module/{moduleId}`, and
 `/modules/{moduleId}` redirect permanently through `next.config.ts`, preserving
 path suffixes and query parameters. New modules need their own tools and data
 integration before becoming available. Enforce authorization at the API boundary.
-
-The **Propagation Delay Study** module (`propagation-delay-study`) reads the
-`delay_study_*` Supabase relations for the NINeS 2026 reproduction campaign.
-Keep the paper's published values separate from our measurements. Delay parameters
-are round-trip increments; sensitivity is per-flow log2(max/min) across matched
-delay assignments, not a within-trial fairness ratio. Preserve whole-trial paired
-resampling, coverage counts, invalid trials, source versions, and limitations.
-Results, methods, and literature pages are public read-only. The default new-table
-security trigger creates an anonymous-read restriction; dedicated public result
-tables require the explicit policy migration used by this module, with RLS and
-browser write denial retained. Never use a service credential in client code.
-Render interpolated SVG `<title>` content as one string; multiple JSX text
-children cause server/client hydration mismatches. Check completed-study data
-in the browser as well as incomplete states.
-
-The **LEO Emergency Failover Study** (`leo-emergency-failover`) reads the six
-`leo_study_*` relations. Preserve the initial campaign and exploratory saturation
-follow-up separately, along with full configurations, requested/deployed terminal
-counts, source hashes, claim coverage and bibliography access/review status.
-Capacity is idealized simulated downlink in decimal Gbps. Adjacent orbital states
-are not independent replications; min/max ranges are not confidence intervals.
-The predeclared ±5% rule measures numerical agreement, not operational accuracy.
-Keep the paper's published capacities and the Lithuania percentage inconsistency
-explicit. The 2.5-Gbps sensitivity also doubles ISL rates while leaving Ka and
-the baseline constellation unchanged; it is not full Config C. Routing,
-sovereignty, incumbent traffic and physical validation remain uncovered claims.
-Results, methods, literature and JSON exports are public read-only. Chat reuses
-`ChatPanel` with this explicit module, Google authentication, user/module-scoped
-history and a backend capability check. Country links prepare an editable question
-without sending it. Its evaluated prompt lives in the existing prompt tables;
-deploy the migrations and publish that prompt before the module-aware agent and
-frontend. See `jumpserve-infra/docs/leo-study-chat.md` for the release order.
 
 ## Stack
 
@@ -164,15 +115,14 @@ Required in `.env.local`:
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 
-For historical benchmark and real-world result reads, set
-`NEXT_PUBLIC_BENCHMARK_API_URL` to the benchmark API base URL from
-`jumpserve-infra`. Use the base URL without the `/benchmarks` suffix. Set
-`NEXT_PUBLIC_*` values before building for production because Next.js embeds
-them in the browser bundle.
+Use `NEXT_PUBLIC_RESEARCH_WORKFLOW_API_URL` for the research API origin.
+`NEXT_PUBLIC_BENCHMARK_API_URL` remains a fallback for research API reads and
+supplies AWS Regions for the Research Ideas placement editor.
 
-For AI chat, also set `NEXT_PUBLIC_AGENT_URL` to the full `AgentFunctionUrl` output
-from `JumpServeAgentStack` in `jumpserve-infra`. Do not append `/chat`. Restart the
-development server after changing it, and set it before building for production.
+For AI-assisted Research Ideas, set `NEXT_PUBLIC_AGENT_URL` to the
+`AgentFunctionUrl` output from `JumpServeAgentStack` in `jumpserve-infra`.
+Set these public values before building because Next.js embeds them in the
+browser bundle. Restart the development server after changing them.
 
 Do not commit real keys or tokens.
 
@@ -182,9 +132,7 @@ Keep public results on their explicit read projections. Verify Google sessions
 at API boundaries for private data, synthetic batch controls, and AI chat.
 Require the configured owner for batch controls, and use `requireAccessToken`
 when a browser calls a bearer-token API. Derive requester identity from the
-verified session. Keep Supabase RLS enabled. Use `PUBLIC_BENCHMARK_COLUMNS` for
-public benchmark job reads and retain restricted access to private records,
-saved configurations, and chat sessions.
+verified session. Keep Supabase RLS enabled and retain restricted access to private records.
 
 Each `/research-verification/assessment/<id>` page shows the paper header and owner
 wizard. The user removed the Assessment status, Claim progress, assessment-record
@@ -238,8 +186,6 @@ behind CloudFront, Next.js can see the internal origin as `localhost:3000`. Pref
   - Retains a safe requested tool URL until its module is selected.
 - `app/(modules)/[moduleId]/page.tsx`
   - Public module home; unavailable and unknown modules return 404.
-- `app/(modules)/congestion-control-emulated` and `app/(modules)/congestion-control-real-world`
-  - Module pages, detail routes, and the emulated parent-run query endpoint.
 - `app/components/site-header.tsx`
   - Shared identity, authentication, and mobile module-menu trigger.
 - `app/components/app-shell.tsx` and `app/components/module-navigation.tsx`
@@ -253,10 +199,6 @@ behind CloudFront, Next.js can see the internal origin as `localhost:3000`. Pref
     global pages without a sidebar; the header logo links back to the home page.
 - `lib/auth-redirect.ts`
   - Resumes safe action/result deep links directly after login, preserving queries.
-- `app/components/emulated-runs-dashboard.tsx`
-  - Client component.
-  - Run selector + metadata cards.
-  - Renders SVG line charts for selected run.
 - `skills/jumpserve-paper-assessment/`
   - Generator skill, experiment protocol format, and local evidence checks.
 - `app/mcp/route.ts` and `lib/jumpserve-mcp-server.ts`
@@ -270,13 +212,6 @@ behind CloudFront, Next.js can see the internal origin as `localhost:3000`. Pref
   - Browser Supabase client helper.
 - `app/globals.css`
   - Global styles and font family defaults.
-
-## Measurement data
-
-Use the current queries in `lib/emulated-runs-data.ts` and the reporting contract
-in `docs/real-world-reports.md` as references for recorded measurements. The
-`METRICS` definitions in `app/components/emulated-runs-dashboard.tsx` own the
-dashboard's metric names, units, and series.
 
 ## Implementation notes
 
@@ -301,19 +236,15 @@ dashboard's metric names, units, and series.
 - Animations and transitions must behave consistently regardless of the browser
   or operating system motion preference. Do not add `prefers-reduced-motion`
   checks, `motion-safe:`/`motion-reduce:` variants, or preference-based animation
-  suppression. Traffic topology paths animate across all test lifecycle states,
-  including completed tests; only the explicit Pause/Resume control stops or starts
-  them. Keep actual transfer activity and completion status in the status badge.
+  suppression.
 - Preserve `role="img"` on SVG charts inside buttons so shared icon sizing does
-  not shrink them. Use at most two columns for run charts on desktop.
+  not shrink them. Render interpolated SVG `<title>` content as one string
+  to prevent server/client hydration mismatches.
 - Supabase `numeric` / `bigint` values can arrive as strings; convert before chart math.
 - Keep server-side querying in server components where possible.
 - Preserve non-sensitive error messages for easier debugging.
-- Research comparisons must use complete recorded configuration matches and
-  parent runs as the replication unit. Keep units consistent, expose exclusions
-  and sample counts, and never infer paired trials from run order. Follow
-  `docs/research-comparisons.md` when changing estimates or confidence intervals.
-- Prefer adding new metrics in `METRICS` within `app/components/emulated-runs-dashboard.tsx`.
+- Keep measurement units consistent and expose exclusions and sample counts.
+  Preserve the replication unit and pairing specified by each study.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

@@ -32,6 +32,8 @@ const replacements = {
     export function uploadedAssessmentStartsEnabled(){return Boolean(globalThis.__routeState.hostedStarts);}
     export async function assessmentMaterialsAvailable(){return Boolean(globalThis.__routeState.materialsAvailable);}
     export async function readUploadedAssessmentRun(){return globalThis.__routeState.uploadRun??null;}
+    export async function readPublicUploadedAssessmentProgress(id){const s=globalThis.__routeState;s.publicProgressRead=id;return s.publicProgress??null;}
+    export async function readPublicInProgressPaperTitle(id){const s=globalThis.__routeState;s.publicTitleRead=id;return s.publicTitle??null;}
     export async function listSkillInstructionRevisions(){const state=globalThis.__routeState;state.skillHistoryReads=(state.skillHistoryReads??0)+1;if(state.skillHistoryError)throw state.skillHistoryError;return state.skillHistory??[];}
     export async function getSkillInstructions(role,versionId){const state=globalThis.__routeState;state.skillRead={role,versionId};if(state.skillHistoryError)throw state.skillHistoryError;return state.skillRevision??null;}
   `,
@@ -39,20 +41,8 @@ const replacements = {
   '@/app/components/research-workflow/skill-assessment': boundary('SkillAssessment'),
   '@/app/components/auth-button': boundary('AuthButton'),
   '@/app/components/profile-editor': boundary('ProfileEditor'),
-  '@/app/components/benchmark-tabs': boundary('BenchmarkTabs'),
-  '@/app/components/test-lookup-home': boundary('TestLookupHome'),
-  '@/app/components/benchmark-run-status': boundary('BenchmarkRunStatus'),
-  '@/app/components/chat-panel': boundary('ChatPanel'),
-  '@/app/components/real-world-tests': boundary('RealWorldTests'),
-  '@/app/components/real-world-test-detail': boundary('RealWorldTestDetail'),
-  '@/app/components/real-world-reports': boundary('RealWorldReports'),
-  '@/app/components/real-world-report': boundary('RealWorldReport'),
-  '@/app/components/aggregate-graphs-panel': boundary('AggregateGraphsPanel'),
   '@/app/components/platform-updates': boundary('PlatformUpdates'),
   '@/lib/platform-updates-store': 'export async function readPlatform(client,id){globalThis.__routeState.platformReads.push({client,id});return globalThis.__routeState.platform;}',
-  '@/lib/emulated-runs-data': 'export async function fetchAggregateDelayGraphData(){return globalThis.__routeState.studyData;}',
-  ...Object.fromEntries([['delay','getStudyData'],['leo','getLeoData'],['http2','getHttp2Data'],['ipv6','getIPv6Data'],['reliable','getReliableData']].map(([kind,name])=>['@/lib/'+kind+'-study-server',`export async function ${name}(){return globalThis.__routeState.studyData;}`])),
-  ...Object.fromEntries([['delay','StudyDashboard'],['leo','LeoDashboard'],['http2','Http2Dashboard'],['ipv6','IPv6Dashboard'],['reliable','ReliableDashboard']].map(([kind,name])=>['@/app/components/'+kind+'-study/dashboard',boundary(name)])),
   '@/app/components/research-workflow/assessments': boundary('Assessments'),
   '@/app/components/research-workflow/start-synthetic-batch': boundary('StartSyntheticBatch'),
   '@/app/components/research-workflow/training-batch-progress': boundary('TrainingBatchProgress'),
@@ -65,7 +55,7 @@ const replacements = {
   '@/app/components/research-workflow/assessment-detail': boundary('AssessmentDetail'),
   '@/app/components/research-workflow/paper-assessment': "export function PaperAssessment(props){globalThis.__routeState.captures.push({name:'PaperAssessment',props});return globalThis.__routeReact.createElement(globalThis.__routeReact.Fragment,null,props.header,props.children);}",
   '@/app/components/research-workflow/paper-assessment-steps': boundary('PaperAssessmentSteps'),
-  '@/app/components/research-workflow/local-assessment-upload': boundary('AssessmentStartUnavailable')+boundary('LocalAssessmentUpload')+boundary('UploadedAssessmentProgress'),
+  '@/app/components/research-workflow/local-assessment-upload': boundary('AssessmentStartUnavailable')+boundary('LocalAssessmentUpload')+boundary('UploadedAssessmentProgress')+boundary('PublicUploadedAssessmentProgress'),
   '@/app/components/research-workflow/paper-review': boundary('PaperReviewPanel'),
   '@/app/components/research-workflow/claim-designer': boundary('ClaimDesigner'),
   '@/app/components/research-workflow/design-claim': boundary('DesignClaim'),
@@ -78,7 +68,6 @@ const replacements = {
 const hook = registerHooks({resolve(specifier, context, next) {return Object.hasOwn(replacements, specifier) ? {shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(replacements[specifier])} : next(specifier, context);}});
 const paths = {
   home: 'app/page.tsx', module: 'app/(modules)/[moduleId]/page.tsx', login: 'app/login/page.tsx', profile: 'app/profile/page.tsx',
-  lookup: 'app/(modules)/congestion-control-emulated/test-lookup/page.tsx', benchmark: 'app/(modules)/congestion-control-emulated/benchmarks/page.tsx', benchmarkRun: 'app/(modules)/congestion-control-emulated/benchmarks/[jobId]/page.tsx',
   assessments: 'app/(modules)/research-verification/assessments/page.tsx', review: 'app/(modules)/research-verification/assessment/[assessmentId]/page.tsx', newPaper: 'app/(modules)/research-verification/new-assessment/page.tsx',
   reviewStep: 'app/(modules)/research-verification/assessment/[assessmentId]/step/[stepNumber]/page.tsx',
   assessmentChat: 'app/(modules)/research-verification/assessment/[assessmentId]/chat/page.tsx',
@@ -88,16 +77,12 @@ const paths = {
   design: 'app/(modules)/research-verification/experiment-design/[studyId]/page.tsx', designClaim: 'app/(modules)/research-verification/design-claim/[studyId]/[claimId]/page.tsx', workspace: 'app/(modules)/research-verification/workspace/[studyId]/page.tsx', ideaEvidence: 'app/(modules)/research-ideas/workspace/[studyId]/page.tsx',
   newIdea: 'app/(modules)/research-ideas/new-idea/page.tsx', ideas: 'app/(modules)/research-ideas/workspace/page.tsx', idea: 'app/(modules)/research-ideas/ideas/[studyId]/page.tsx', publishedPaper: 'app/(modules)/research-verification/assessments/[assessmentId]/page.tsx', publishedIdea: 'app/(modules)/research-ideas/studies/[studyId]/page.tsx',
   oldAssessments: 'app/(modules)/research-verification/previous-assessments/page.tsx', oldWorkspace: 'app/(modules)/research-verification/workspace/page.tsx', oldNewStudy: 'app/(modules)/research-verification/new-study/page.tsx', oldQueue: 'app/(modules)/research-verification/experiment-queue/page.tsx',
-  emulatedChat: 'app/(modules)/congestion-control-emulated/chat/page.tsx', realWorldChat: 'app/(modules)/congestion-control-real-world/chat/page.tsx', leoChat: 'app/(modules)/leo-emergency-failover/chat/page.tsx', http2Chat: 'app/(modules)/http2-compliance-study/chat/page.tsx', ipv6Chat: 'app/(modules)/ipv6-dns-study/chat/page.tsx', reliableChat: 'app/(modules)/reliable-sketch-study/chat/page.tsx',
-  realLaunch: 'app/(modules)/congestion-control-real-world/run-a-test/page.tsx', realDetail: 'app/(modules)/congestion-control-real-world/run-a-test/[jobId]/page.tsx', realResults: 'app/(modules)/congestion-control-real-world/test-results/page.tsx', realReport: 'app/(modules)/congestion-control-real-world/test-results/[jobId]/page.tsx', aggregate: 'app/(modules)/congestion-control-emulated/aggregate-graphs/page.tsx',
-  delayResults:'app/(modules)/propagation-delay-study/test-results/page.tsx',leoResults:'app/(modules)/leo-emergency-failover/test-results/page.tsx',http2Results:'app/(modules)/http2-compliance-study/test-results/page.tsx',ipv6Results:'app/(modules)/ipv6-dns-study/test-results/page.tsx',reliableResults:'app/(modules)/reliable-sketch-study/test-results/page.tsx',
   platform:'app/(modules)/research-verification/platform-updates/page.tsx',platformDetail:'app/(modules)/research-verification/platform-updates/[id]/page.tsx',legacyStudy:'app/(modules)/research-verification/studies/[studyId]/page.tsx',legacyResults:'app/(modules)/research-verification/test-results/page.tsx',ideaResults:'app/(modules)/research-ideas/test-results/page.tsx',paperMethods:'app/(modules)/research-verification/methods/page.tsx',ideaMethods:'app/(modules)/research-ideas/methods/page.tsx',
   skillRevision:'app/(modules)/research-verification/platform-updates/skills/[role]/[versionId]/page.tsx',
 };
 const pages = {};
 for (const [name, path] of Object.entries(paths)) pages[name] = await import('../' + path);
 const {TEST_MODULES} = await import('../lib/test-modules.ts');
-const {PUBLIC_BENCHMARK_COLUMNS} = await import('../lib/benchmark-progress.ts');
 const {PublicLandingPage} = await import('../app/components/public-landing-page.tsx');
 hook.deregister();
 
@@ -109,7 +94,7 @@ const stepPath = number => `${assessmentPath}/step/${number}`;
 let state, environment;
 beforeEach(() => {
   environment = {...process.env}; process.env.NEXT_PUBLIC_RESEARCH_CATALOG_API_URL = 'https://catalog.example.test';
-  state = {user: null, captures: [], authPaths: [], queries: [], views: [], selectedView: 'protocol', row: null, rowError: null, studyData:null,platformReads:[],platform:{status:'unavailable',reason:'Original unavailable'}};
+  state = {user: null, captures: [], authPaths: [], queries: [], views: [], selectedView: 'protocol', row: null, rowError: null,platformReads:[],platform:{status:'unavailable',reason:'Original unavailable'}};
   state.client = {auth: {getUser: async () => ({data: {user: state.user}})}, from(table) {
     const query = {table}; state.queries.push(query); return {select(columns) {query.columns = columns; return {eq(field, value) {Object.assign(query, {field, value}); return {maybeSingle: async () => ({data: state.row, error: state.rowError})};}};}};
   }};
@@ -239,22 +224,6 @@ test('retired Verifier step links open Experiment Results and drop the Verifier 
   assert.equal(capture('SkillAssessment'), undefined);
 });
 
-test('retired real-world execution keeps local guidance and public result pages',async()=>{
-  let document=await renderPage('realLaunch');assert.equal(capture('RealWorldTests'),undefined);assert.match(document.body.textContent,/Cloud benchmark execution has been retired/);assert.ok(document.querySelector('a[href="/congestion-control-real-world/test-results"]'));assert.equal(state.authPaths.length,0);
-  state.user=google();await renderPage('realLaunch');assert.equal(capture('RealWorldTests'),undefined);
-  state.user=null;await renderPage('realDetail',props({jobId:ID}));assert.equal(capture('RealWorldTestDetail').jobId,ID);
-  await renderPage('realReport',props({jobId:ID}));assert.equal(capture('RealWorldReport').jobId,ID);
-  await renderPage('realResults');assert.ok(capture('RealWorldReports'));assert.deepEqual(state.authPaths,[]);
-});
-
-test('public study result pages distinguish missing registration from recorded data without requiring authentication',async()=>{
-  for(const [name,component] of [['delayResults','StudyDashboard'],['leoResults','LeoDashboard'],['http2Results','Http2Dashboard'],['ipv6Results','IPv6Dashboard'],['reliableResults','ReliableDashboard']]){
-    state.studyData=null;state.captures=[];const missing=await renderPage(name);assert.match(missing.body.textContent,/not been registered|unavailable/);assert.equal(capture(component),undefined);
-    state.studyData={original:'synthetic retained data',zero:0};await renderPage(name);assert.equal(capture(component).data,state.studyData);
-  }
-  await renderPage('aggregate');assert.equal(capture('AggregateGraphsPanel').data,state.studyData);assert.deepEqual(state.authPaths,[]);
-});
-
 test('platform pages authenticate the exact task and keep unavailable data distinct from missing tasks',async()=>{
   await renderPage('platformDetail',props({id:ID}));assert.deepEqual(state.authPaths,['/research-verification/platform-updates/'+ID]);assert.equal(capture('PlatformUpdates').taskId,ID);assert.equal(capture('PlatformUpdates').initial,state.platform);assert.deepEqual(state.platformReads,[{client:state.client,id:ID}]);
   state.platform={status:'available',data:{operator_id:'owner',operator_role:'owner',tasks:[{id:ID}]}};await renderPage('platformDetail',props({id:ID}));assert.equal(capture('PlatformUpdates').initial,state.platform);
@@ -323,34 +292,6 @@ test('research result redirects preserve queries and methods explain frozen evid
   assert.deepEqual(state.authPaths,[]);
 });
 
-test('module chat pages preserve validated result context through sign-in and prepare an editable question', async () => {
-  state.user=google();
-  const cases=[['emulatedChat','congestion-control-emulated','parentRunId','2352','parent test run #2352'],['realWorldChat','congestion-control-real-world','jobId',ID.toUpperCase(),'real-world test '+ID],['leoChat','leo-emergency-failover','country','tonga','Tonga'],['http2Chat','http2-compliance-study','configuration','Apache-2.4.63','Apache-2.4.63'],['ipv6Chat','ipv6-dns-study','configuration','retained_case-1','retained_case-1'],['reliableChat','reliable-sketch-study','configuration','retained_case-1','retained_case-1']];
-  for(const [name,moduleId,field,value,expected] of cases){
-    state.authPaths=[];state.captures=[];await renderPage(name,props({}, {[field]:value}));
-    const normalized=field==='jobId'?value.toLowerCase():value;
-    assert.deepEqual(state.authPaths,['/'+moduleId+'/chat?'+new URLSearchParams({[field]:normalized})]);
-    assert.equal(capture('ChatPanel').userEmail,state.user.email);assert.ok(capture('ChatPanel').initialMessage.includes(expected));
-    assert.equal(capture('ChatPanel').moduleId,name==='emulatedChat'?undefined:moduleId);
-    assert.equal(capture('ChatPanel').autoSend,undefined);
-  }
-});
-
-test('invalid array and missing chat result identifiers cannot become prompt context or login redirects', async () => {
-  state.user=google();
-  const cases=[['emulatedChat','congestion-control-emulated','parentRunId',['0','-1','9007199254740992','1&select=*']],['realWorldChat','congestion-control-real-world','jobId',['not-a-uuid',ID+'&select=*']],['leoChat','leo-emergency-failover','country',['unknown','Tonga']],['http2Chat','http2-compliance-study','configuration',['../private','x'.repeat(101)]],['ipv6Chat','ipv6-dns-study','configuration',['../private','x'.repeat(101)]],['reliableChat','reliable-sketch-study','configuration',['../private','x'.repeat(101)]]];
-  for(const [name,moduleId,field,values] of cases)for(const value of [undefined,['retained'],...values]){
-    state.authPaths=[];state.captures=[];await renderPage(name,props({}, {[field]:value}));
-    assert.deepEqual(state.authPaths,['/'+moduleId+'/chat']);assert.equal(capture('ChatPanel').initialMessage,'');
-  }
-});
-
-test('failed chat authentication stops rendering before any chat or model boundary is reached', async () => {
-  state.authError=new Error('Synthetic sign-in required');
-  for(const name of ['emulatedChat','realWorldChat','leoChat','http2Chat','ipv6Chat','reliableChat'])await assert.rejects(pages[name].default(props()),/sign-in required/);
-  assert.equal(capture('ChatPanel'),undefined);
-});
-
 test('home shows both research pathways and only resumes a safe module deep link for a verified Google user', async () => {
   for (const user of [null, {id: 'email-only', app_metadata: {provider: 'email'}, identities: []}, {...google(), is_anonymous: true}]) {
     state.user = user; const document = await renderPage('home', props({}, {next: '/research-verification/assessment/' + ID}));
@@ -375,7 +316,10 @@ test('module pages expose only available modules and retain canonical tool links
     else assert.match(document.body.textContent, /Test module/);
   }
   assert.deepEqual(await pages.module.generateMetadata(props({moduleId: 'unknown'})), {title: 'Module not found', description: undefined});
-  await assertNotFound(() => pages.module.default(props({moduleId: 'unknown'})));
+  for (const moduleId of ['unknown', 'congestion-control-emulated', 'congestion-control-real-world',
+    'ipv6-dns-study', 'http2-compliance-study', 'leo-emergency-failover', 'reliable-sketch-study', 'propagation-delay-study']) {
+    await assertNotFound(() => pages.module.default(props({moduleId})));
+  }
 });
 
 test('login preserves a plain-text provider error and treats arrays as the first recorded message', async () => {
@@ -568,6 +512,7 @@ test('Step 1 scopes private source and live progress to the signed-in uploader',
  await assert.rejects(pages.reviewStep.default(stepProps(1)), {code:'AUTH_REQUIRED'});
  assert.deepEqual(state.authPaths,[stepPath(1)]);
  assert.equal(state.sourceReads,undefined);
+ assert.equal(state.publicProgressRead,undefined);
 
  state.user=google();
  state.source={sha256:'c'.repeat(64),byte_count:9276};
@@ -589,6 +534,20 @@ test('Step 1 scopes private source and live progress to the signed-in uploader',
  assert.equal(capture('UploadedAssessmentProgress').followUp,true);
  assert.equal(capture('UploadedAssessmentProgress').paper.title,'Saved paper');
  assert.equal(capture('UploadedAssessmentProgress').pdfHref,assessmentPath+'/paper');
+});
+
+test('Step 1 shows a public progress timeline to a signed-in non-uploader', async () => {
+ state.user=google();
+ state.publicProgress={status:'running',requested_at:'2026-12-15T15:00:00Z',started_at:null,finished_at:null,milestones:{}};
+ state.publicTitle={title:'Public networking paper'};
+ await renderPage('reviewStep',stepProps(1));
+ assert.deepEqual(capture('PublicUploadedAssessmentProgress'), {
+  assessmentId:ID, viewerId:state.user.id, initialProgress:state.publicProgress, title:state.publicTitle.title,
+ });
+ assert.equal(state.publicProgressRead,ID);
+ assert.equal(state.publicTitleRead,ID);
+ assert.equal(capture('UploadedAssessmentProgress'),undefined);
+ assert.equal(state.sourceReads,undefined);
 });
 
 test('public completed assessments show Step 1 with results available through the wizard', async () => {
@@ -647,21 +606,4 @@ test('legacy routes preserve ordinary query parameters and queue job identities 
   const cases = [[{}, BASE + '/my-assessments'], [{study: ID}, BASE + '/assessment/' + ID + '#experiment-queue'], [{assessment: ID, job: OTHER, view: 'private'}, BASE + '/assessment/' + ID + '?job=' + OTHER + '#job-' + OTHER], [{sourceAssessment: ID, gap: OTHER, run: ID}, BASE + '/assessment/' + ID + '?gap=' + OTHER + '&run=' + ID + '#experiment-queue']];
   for (const [query, url] of cases) await assert.rejects(pages.oldQueue.default(props({}, query)), {code: 'NEXT_REDIRECT', url});
   for (const query of [{assessment: 'invalid'}, {study: ID, assessment: OTHER}, {assessment: ID, sourceAssessment: OTHER, gap: ID}, {job: ID}, {sourceAssessment: ID}, {gap: OTHER}, {assessment: ID, run: OTHER}, {assessment: ID, view: 'unexpected'}, {assessment: [ID, OTHER]}]) await assertNotFound(() => pages.oldQueue.default(props({}, query)));
-});
-
-test('benchmark pages use an explicit public projection and distinguish invalid missing and failed reads', async () => {
-  for (const [page, expected] of [[undefined, 1], [[], 1], [['3', '9'], 3], ['0', 1], ['invalid', 1], ['2', 2]]) {
-    await renderPage('lookup', props({}, {page})); assert.equal(capture('TestLookupHome').initialPageNumber, expected);
-  }
-  for (const user of [null, google()]) {
-    state.user = user; const document = await renderPage('benchmark'); assert.equal(capture('BenchmarkTabs').userEmail, undefined);
-    assert.equal(document.querySelector('a').getAttribute('href'), '/congestion-control-emulated');
-    state.row = {id: ID, status: 'running', requested_instances: 0}; await renderPage('benchmarkRun', props({jobId: ID}));
-    assert.equal(capture('BenchmarkRunStatus').initialJob, state.row); assert.equal(capture('BenchmarkRunStatus').canManage, false);
-    assert.deepEqual(state.queries.at(-1), {table: 'benchmark_jobs', columns: PUBLIC_BENCHMARK_COLUMNS, field: 'id', value: ID});
-    assert.doesNotMatch(PUBLIC_BENCHMARK_COLUMNS, /requester_email/);
-  }
-  state.queries.length = 0; await assertNotFound(() => pages.benchmarkRun.default(props({jobId: 'invalid'}))); assert.deepEqual(state.queries, []);
-  state.row = null; await assertNotFound(() => pages.benchmarkRun.default(props({jobId: ID})));
-  state.rowError = {message: 'Private SQL diagnostic'}; await assert.rejects(pages.benchmarkRun.default(props({jobId: ID})), /^Error: Unable to load benchmark status\. Please try again\.$/);
 });

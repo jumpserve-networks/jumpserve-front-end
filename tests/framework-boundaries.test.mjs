@@ -45,8 +45,9 @@ test('redirect configuration puts personal catalogue aliases before broad namesp
   }
   assert.ok(redirects.some(value => value.source === '/experiment-queue/:path*' && value.destination === '/research-verification/experiment-queue/:path*'));
   assert.ok(redirects.some(value => value.source === '/platform-updates/:path*' && value.destination === '/research-verification/platform-updates/:path*'));
-  assert.ok(redirects.some(value => value.source === '/benchmarks/:path*' && value.destination === '/congestion-control-emulated/benchmarks/:path*'));
-  assert.ok(redirects.some(value => value.source === '/modules/congestion-control-real-world/:path*' && value.destination === '/congestion-control-real-world/:path*'));
+  assert.ok(!redirects.some(value => value.source === '/benchmarks/:path*' || value.source === '/chat/:path*'));
+  assert.ok(redirects.some(value => value.source === '/modules/research-ideas/:path*' && value.destination === '/research-ideas/:path*'));
+  assert.ok(!redirects.some(value => value.source.includes('/propagation-delay-study')));
 });
 
 test('build revision uses the release commit then explicit local revision then the local fallback', () => {
@@ -67,22 +68,19 @@ test('CSS and lint configuration retain shared UI rules and exclude generated ar
   for (const path of ['/_next/static/chunk.js', '/_next/image', '/favicon.ico', '/source.png', '/mcp', '/oauth/jumpserve/token', '/oauth/jumpserve/register', '/.well-known/oauth-protected-resource/mcp']) assert.equal(matcher.test(path), false);
 });
 
-test('session refresh preserves original request cookies and propagates exact refreshed options to redirects', async () => {
+test('session refresh preserves original request cookies and returns exact refreshed cookie options', async () => {
   state.refreshed = [{name: 'refreshed-session', value: 'synthetic-refreshed-value', options: {httpOnly: true, secure: true, sameSite: 'lax', path: '/'}}];
-  const input = request('/congestion-control-real-world/chat?jobId=original-job'); const response = await proxy(input);
-  assert.equal(response.status, 307); const location = new URL(response.headers.get('location')); assert.equal(location.pathname, '/login'); assert.equal(location.searchParams.get('next'), '/congestion-control-real-world/chat?jobId=original-job');
+  const input = request('/research-verification/assessments'); const response = await proxy(input);
+  assert.equal(response.headers.get('location'), null);
   assert.equal(state.originalCookies.find(cookie => cookie.name === 'original-session').value, 'retained'); assert.equal(input.cookies.get('refreshed-session').value, 'synthetic-refreshed-value');
   const cookie = response.cookies.get('refreshed-session'); assert.equal(cookie.value, 'synthetic-refreshed-value'); assert.equal(cookie.httpOnly, true); assert.equal(cookie.secure, true); assert.equal(cookie.sameSite, 'lax');
   assert.equal(state.clients[0].url, 'https://auth.example.test'); assert.equal(state.clients[0].key, 'synthetic-public-key');
 });
 
-test('public pages stay public while both private chat modules retain their exact requested path', async () => {
+test('the proxy leaves public and removed module paths to the router', async () => {
   for (const user of [null, {id: 'email-only', app_metadata: {provider: 'email'}}, {...google(), is_anonymous: true}]) {
     state.user = user;
-    for (const path of ['/congestion-control-emulated/chat', '/congestion-control-real-world/chat']) {
-      const response = await proxy(request(path + '?question=literal')); const location = new URL(response.headers.get('location')); assert.equal(location.pathname, '/login'); assert.equal(location.searchParams.get('next'), path + '?question=literal');
-    }
-    for (const path of ['/', '/research-verification/assessments', '/congestion-control-real-world/test-results', '/api/public-results']) assert.equal((await proxy(request(path))).headers.get('location'), null);
+    for (const path of ['/', '/research-verification/assessments', '/propagation-delay-study/test-results', '/congestion-control-emulated/chat', '/api/public-results']) assert.equal((await proxy(request(path))).headers.get('location'), null);
   }
 });
 
@@ -93,7 +91,7 @@ test('verified Google sessions remove OAuth errors and resume safe login destina
   response = await proxy(request('/login?next=' + encodeURIComponent('/research-verification/assessment/original?job=retained'))); location = new URL(response.headers.get('location'));
   assert.equal(location.pathname, '/research-verification/assessment/original'); assert.equal(location.search, '?job=retained');
   response = await proxy(request('/login?next=' + encodeURIComponent('https://untrusted.example.test'))); assert.equal(new URL(response.headers.get('location')).origin, 'https://jumpserve.quaint-lab.org');
-  assert.equal((await proxy(request('/congestion-control-emulated/chat'))).headers.get('location'), null);
+  assert.equal((await proxy(request('/research-verification/methods'))).headers.get('location'), null);
 });
 
 test('missing Supabase configuration fails before creating a client and server guards verify provider identity', async () => {

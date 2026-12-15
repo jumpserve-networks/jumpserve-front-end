@@ -122,13 +122,15 @@ export function localAssessmentSourcePage(assessmentId: string) {
   return researchAssessmentStepPath(assessmentId, "upload");
 }
 
-export async function fetchUploadedAssessmentProgress(assessmentId: string, token: string, signal: AbortSignal) {
+export async function fetchUploadedAssessmentProgress(assessmentId: string, token: string, signal: AbortSignal, scope: "owner" | "public" = "owner") {
   const query = new URLSearchParams({ action: "progress", assessment_id: assessmentId });
+  if (scope === "public") query.set("scope", "public");
   const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });
+  if (response.status === 401 || response.status === 404) return null;
   const progress: UploadedAssessmentRunProgress = await response.json();
   if (!response.ok || !isUploadedAssessmentStatus(progress?.status) || typeof progress.requested_at !== "string" ||
       !progress.milestones || typeof progress.milestones !== "object" || Array.isArray(progress.milestones)) {
