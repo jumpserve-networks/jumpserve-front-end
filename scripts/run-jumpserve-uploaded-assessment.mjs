@@ -19,6 +19,7 @@ import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
 import { hostedFinalizationFile, prepareTimedHostedAssessment } from './lib/jumpserve-hosted-assessment-handoff.mjs';
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from './lib/jumpserve-uploaded-assessment-recovery.mjs';
+import { archiveAssessmentChatEvidence } from './lib/jumpserve-chat-evidence.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
@@ -284,6 +285,9 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     await flush();
     await results.finishUploadedAssessment(assessmentId, lease, timedBundle, key, coverage);
     console.log(`Saved uploaded assessment ${assessmentId}. Claim coverage ${JSON.stringify(coverageSummary)}.`);
+    await archiveAssessmentChatEvidence({ results, key, assessmentId, bundle: timedBundle, directory: paths.artifactDirectory, signal })
+      .then(count => console.log(`Archived chat evidence for ${count} of ${timedBundle.runs.length} runs in ${assessmentId}.`))
+      .catch(() => console.warn(`Chat evidence archiving was interrupted for ${assessmentId}.`));
   } catch (error) {
     if (directory && !reported.has('validating')) {
       const retained = join(directory, 'ec2-generator', 'retrieved', 'case', hostedFinalizationFile);
@@ -302,9 +306,10 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
 
 async function main() {
   const { values } = parseArgs({ options: {
-    recover: { type: 'string' }, check: { type: 'boolean' }, legacy: { type: 'boolean' },
+    recover: { type: 'string' }, check: { type: 'boolean' }, legacy: { type: 'boolean' }, 'archive-evidence': { type: 'boolean' },
   } });
-  if ((values.check || values.legacy) && !values.recover) throw new Error('Select an assessment to recover.');
+  if ((values.check || values.legacy || values['archive-evidence']) && !values.recover) throw new Error('Select an assessment to recover.');
+  if (values.check && values['archive-evidence']) throw new Error('Select validation or evidence archiving.');
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
@@ -321,8 +326,15 @@ async function main() {
     console.log(`Validated retained evidence for ${assessmentId} (${checked.bundle.runs.length} runs).`);
     if (values.check) return;
     if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
-    await finalizeRetainedUploadedAssessment({ results: privateResultsClient(), key, assessmentId, lease: randomUUID(), ...checked });
-    console.log(`Saved uploaded assessment ${assessmentId} from retained evidence.`);
+    const results = privateResultsClient();
+    if (!values['archive-evidence']) {
+      await finalizeRetainedUploadedAssessment({ results, key, assessmentId, lease: randomUUID(), ...checked });
+      console.log(`Saved uploaded assessment ${assessmentId} from retained evidence.`);
+    }
+    const count = await archiveAssessmentChatEvidence({ results, key, assessmentId, bundle: checked.bundle,
+      directory: checked.evidenceDirectory, signal });
+    console.log(`Archived chat evidence for ${count} of ${checked.bundle.runs.length} runs in ${assessmentId}.`);
+    if (count < checked.bundle.runs.length) process.exitCode = 1;
     return;
   }
   if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');

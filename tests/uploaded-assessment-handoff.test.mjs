@@ -11,6 +11,8 @@ import { hostedFinalizationFile, prepareTimedHostedAssessment, runHostedAssessme
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from '../scripts/lib/jumpserve-uploaded-assessment-recovery.mjs';
 
 import { checkContinuation } from '../scripts/lib/jumpserve-hosted-claim-continuation.mjs';
+import { archiveAssessmentChatEvidence } from '../scripts/lib/jumpserve-chat-evidence.mjs';
+import { parseRunEvidenceWrite } from '../lib/assessment-chat-evidence.ts';
 
 const evidenceChecker = fileURLToPath(new URL('../skills/jumpserve-paper-assessment/scripts/check_experiment_evidence.py', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -309,6 +311,25 @@ test('retained evidence finalizes the same assessment with identical microsecond
   assert.deepEqual(results.recordUploadedPrimaryClaims.mock.calls[0].arguments, [assessmentId, lease, [claim], key]);
   assert.deepEqual(results.finishUploadedAssessment.mock.calls[0].arguments, [assessmentId, lease, validated.bundle, key, validated.coverage]);
   const archive = join(retained, 'generator');
+  const parts = [];
+  const archiver = { async archiveUploadedRunEvidence(id, run, part, access) {
+    assert.equal(id, assessmentId);
+    assert.equal(access, key);
+    parts.push(parseRunEvidenceWrite(run.id, run.artifact_sha256, part));
+  } };
+  assert.equal(await archiveAssessmentChatEvidence({ results: archiver, assessmentId, bundle: validated.bundle, key,
+    directory: archive }), 1);
+  assert.deepEqual(parts.map(part => [part.part, part.data]), [
+    ['observation-0-0', { text: 'bulk,20\n' }],
+    ['index', { status: 'partial', command: 'Measure throughput.', testbed: 'Isolated fixture.',
+      observations: [{ sha256: sha256('bulk,20\n'), pages: 1 }] }],
+  ]);
+  assert.equal(parseRunEvidenceWrite(draft.runs[0].id, draft.runs[0].artifact_sha256, {
+    receipt: JSON.stringify({ command: 'Changed receipt' }), pages: [],
+  }), null);
+  assert.deepEqual(parseRunEvidenceWrite(draft.runs[0].id, draft.runs[0].artifact_sha256, {
+    observation: 0, page: 0, text: 'auth Bearer synthetic-token\nbulk,20\n',
+  }).data, { text: 'auth [redacted]\nbulk,20\n' });
   await writeFile(join(archive, 'experiment-protocol.json'), protocol + '\n');
   await assert.rejects(validateRetainedUploadedAssessment(options), /protocol differs from the worker checkpoint/);
   await writeFile(join(archive, 'experiment-protocol.json'), protocol);

@@ -2,6 +2,7 @@ import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { isAssessmentChatPrompt, type AssessmentChatStep } from "@/lib/assessment-chat";
+import { parseRunEvidenceWrite, runEvidencePage, RUN_EVIDENCE_PAGES_PER_OBJECT, type RunEvidenceIndex } from "@/lib/assessment-chat-evidence";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
@@ -49,6 +50,63 @@ export async function readAssessmentChatPrompt(step: AssessmentChatStep) {
     .select("prompt").eq("step", step).maybeSingle();
   if (error || !isAssessmentChatPrompt(data?.prompt)) throw new Error("JumpServe could not load the assessment chat prompt.");
   return data.prompt;
+}
+
+const runEvidenceObject = (owner: string, assessment: string, digest: string, part: string) =>
+  `assessment-run-evidence/${owner}/${assessment}/${digest}/${part}.json`;
+
+export async function archiveUploadedRunEvidence(assessmentId: string, runId: unknown, digest: unknown, input: unknown) {
+  const record = parseRunEvidenceWrite(runId, digest, input);
+  if (!record) return false;
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_uploaded_assessment_runs")
+    .select("owner_id").eq("assessment_id", assessmentId).eq("status", "completed").maybeSingle();
+  if (error) throw new Error("JumpServe could not identify the completed run.");
+  if (!data) return false;
+  const { data: assessment, error: assessmentError } = await db.from("research_skill_submissions")
+    .select("bundle").eq("id", assessmentId).eq("owner_id", data.owner_id).not("completed_at", "is", null).maybeSingle();
+  if (assessmentError) throw new Error("JumpServe could not match the saved run evidence.");
+  if (!assessment || !prepareAssessmentBundle(assessment.bundle).bundle.runs.some(
+    run => run.id === record.runId && run.artifact_sha256 === record.digest)) return false;
+  const storage = db.storage.from(ASSESSMENT_MATERIALS_BUCKET);
+  const path = runEvidenceObject(data.owner_id, assessmentId, record.digest, record.part);
+  const contents = JSON.stringify(record.data);
+  const saved = await storage.upload(path, Buffer.from(contents), { contentType: "application/octet-stream", upsert: false });
+  if (saved.error) {
+    const existing = await storage.download(path);
+    if (!existing.data || await existing.data.text() !== contents) throw new Error("JumpServe could not archive the run evidence.");
+  }
+  return true;
+}
+
+export async function openAssessmentRunEvidence(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_skill_submissions").select("id")
+    .eq("id", assessmentId).eq("owner_id", owner).is("study_id", null).not("completed_at", "is", null).maybeSingle();
+  if (error || !data) return null;
+  const storage = db.storage.from(ASSESSMENT_MATERIALS_BUCKET);
+  async function read(digest: string, part: string) {
+    const path = runEvidenceObject(owner, assessmentId, digest, part);
+    if (!(await storage.exists(path)).data) return null;
+    const { data } = await storage.download(path);
+    return data && data.size <= 750_000 ? JSON.parse(await data.text()) : null;
+  }
+  return async (digest: string, page: number, observation?: number) => {
+    if (!isPaperSha256(digest)) return null;
+    const index: RunEvidenceIndex | null = await read(digest, "index");
+    if (!index) return null;
+    if (observation === undefined) {
+      return { status: index.status, ...runEvidencePage(JSON.stringify({ command: index.command, testbed: index.testbed,
+        observations: index.observations }), page) };
+    }
+    const entry = index.observations[observation];
+    if (!entry || page >= entry.pages) return null;
+    const object = Math.floor(page / RUN_EVIDENCE_PAGES_PER_OBJECT);
+    const contents = await read(digest, `observation-${observation}-${object}`);
+    if (typeof contents?.text !== "string") return null;
+    return { sha256: entry.sha256, text: runEvidencePage(contents.text, page % RUN_EVIDENCE_PAGES_PER_OBJECT).text,
+      page, next_page: page + 1 < entry.pages ? page + 1 : null };
+  };
 }
 
 export async function listSkillInstructionRevisions() {
