@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { hostedFinalizationFile, runHostedAssessmentHandoff } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
+import { hostedFinalizationFile, prepareTimedHostedAssessment, runHostedAssessmentHandoff } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
 
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from '../scripts/lib/jumpserve-uploaded-assessment-recovery.mjs';
 
@@ -92,6 +92,10 @@ test('hosted handoff reuses the checkpoint and retains scoped coverage without r
   assert.deepEqual(saved.runs, draft.runs);
   assert.deepEqual(await readJson(output, 'primary-claims.json'), [claim]);
   assert.deepEqual(await readJson(output, 'primary-claim-coverage.json'), coverage);
+  const timed = await prepareTimedHostedAssessment(saved, { evidenceChecker, report: join(output, 'jumpserve-assessment.json') });
+  assert.equal(timed.claims[0].execution_time_ms, 4808);
+  assert.equal(timed.wizard.experiments[0].execution_time_ms, 4808);
+  assert.deepEqual(await readJson(output, 'jumpserve-assessment.json'), saved);
 });
 
 test('hosted campaigns freeze the exact protocol and can save a blocked preflight', async t => {
@@ -290,7 +294,9 @@ test('retained evidence finalizes the same assessment with identical microsecond
   await assert.rejects(validateRetainedUploadedAssessment(options), { code: 'ENOENT' });
   await writeJson(retained, hostedFinalizationFile, { inventory: [claim], frozenProtocolSha256: sha256(protocol) });
   const validated = await validateRetainedUploadedAssessment(options);
-  assert.deepEqual(validated.bundle.runs, draft.runs);
+  assert.deepEqual(validated.bundle.runs, [{ ...draft.runs[0], finished_at: '2026-12-12T20:00:05Z' }]);
+  assert.equal(validated.bundle.claims[0].execution_time_ms, 4808);
+  assert.equal(validated.bundle.wizard.experiments[0].execution_time_ms, 4808);
   const results = {
     claimUploadedFinalization: t.mock.fn(async () => true),
     recordUploadedPrimaryClaims: t.mock.fn(async () => true),

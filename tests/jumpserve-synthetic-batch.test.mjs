@@ -8,7 +8,7 @@ import { inventory, inventoryTrainingSet, runSyntheticBatch, sha256, stageBatchG
 import { BATCH_SKILLS, PaperAssessmentError, verifierPrompt } from '../scripts/lib/jumpserve-synthetic-worker-inputs.mjs';
 import { createBatchProgressReporter } from '../scripts/lib/jumpserve-synthetic-progress.mjs';
 import { createEc2Workers } from '../scripts/lib/jumpserve-synthetic-ec2.mjs';
-import { createContainerWorkers } from '../scripts/lib/jumpserve-synthetic-containers.mjs';
+import { containerCodexSession, createContainerWorkers } from '../scripts/lib/jumpserve-synthetic-containers.mjs';
 import { CLI_RESULTS_SCOPE, MCP_TOKEN_PATH } from '../lib/jumpserve-mcp-oauth.ts';
 import { PRIVATE_EVALUATION_RESULTS_API } from '../lib/local-assessment-source.ts';
 
@@ -701,6 +701,17 @@ test('EC2 workers stage separate leases with only the inputs each role needs', a
   for (const name of ['assessment.schema.json', 'shareable-text.json']) {
     await copyFile(new URL(`../skills/${BATCH_SKILLS.generator}/references/${name}`, import.meta.url), join(references, name));
   }
+  const workflows = { generator: 'workflow.md', verifier: 'workflow.md' };
+  const sessionInput = { guidance: lab.guidance.generator, paperSha256: lab.cases[0].paperSha256 };
+  const model = 'gpt-6.3-astra';
+  const reasoning = 'model_reasoning_effort="persistent"';
+  const persistent = containerCodexSession('generator', sessionInput, workflows, null, true).command;
+  assert.ok(persistent.includes('--yolo') && persistent.includes(reasoning));
+  assert.equal(persistent[persistent.indexOf('--model') + 1], model);
+  assert.ok(!containerCodexSession('generator', sessionInput, workflows, null).command.includes(reasoning));
+  const verifier = containerCodexSession('verifier',
+    { guidance: lab.guidance.verifier, rubric: lab.cases[0].rubric }, workflows, null, true).command;
+  assert.ok(verifier.includes('read-only') && !verifier.includes(reasoning));
   await writeFile(join(bin, 'python3'), `#!${process.execPath}
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
@@ -745,6 +756,7 @@ if (job.primaryClaimTracking) {
 }
 const hasAuthorArtifacts = role === 'generator' && require('node:path').basename(require('node:path').dirname(stage)) === 'artifact-case';
 assert.equal(job.authorArtifacts, hasAuthorArtifacts ? true : undefined);
+assert.equal(job.persistentGenerator, hasAuthorArtifacts ? true : undefined);
 assert.equal(existsSync(join(payload, 'lib/jumpserve-author-artifacts.mjs')), hasAuthorArtifacts);
 assert.equal(existsSync(join(payload, 'case/author-artifacts')), hasAuthorArtifacts);
 if (hasAuthorArtifacts) {
@@ -851,7 +863,7 @@ if (fixture.startsWith('failed-') || readinessFailed) {
     instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: 't3.medium', workerZone: 'us-east-1a',
     workerAuthVolume: 'vol-00000000000000001', workerSubnet: 'subnet-00000000000000001',
     workerSecurityGroup: 'sg-00000000000000001' }, snapshot, workflowFiles: {},
-    timeoutMs: 2880 * 60_000, offlineExperiments: true });
+    timeoutMs: 2880 * 60_000, offlineExperiments: true, persistentGenerator: true });
   await uploaded.generate({ assessmentId, paper, output: uploadedOutput, paperSha256: lab.cases[0].paperSha256,
     guidance: lab.guidance.generator, authorArtifacts, primaryClaimTracking: true });
   assert.deepEqual(await workers.reviewOnInstance({ assessmentId, caseDirectory: artifactCase, paper, key,

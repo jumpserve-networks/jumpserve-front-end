@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs, promisify } from 'node:util';
+import { parseArgs } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, summarizePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
@@ -18,7 +17,7 @@ import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
-import { hostedFinalizationFile } from './lib/jumpserve-hosted-assessment-handoff.mjs';
+import { hostedFinalizationFile, prepareTimedHostedAssessment } from './lib/jumpserve-hosted-assessment-handoff.mjs';
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from './lib/jumpserve-uploaded-assessment-recovery.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
@@ -123,6 +122,10 @@ export function workerSettings(env) {
   const workerSubnet = env.JUMPSERVE_WORKER_SUBNET_ID;
   const workerSecurityGroup = env.JUMPSERVE_WORKER_SECURITY_GROUP_ID;
   const testbed = env.JUMPSERVE_UPLOADED_ASSESSMENT_TESTBED || 'software';
+  const persistentAssessmentId = env.JUMPSERVE_UPLOADED_ASSESSMENT_PERSISTENT_ID?.trim().toLowerCase() || undefined;
+  if (persistentAssessmentId && !isResearchId(persistentAssessmentId)) {
+    throw new Error('Use an assessment UUID for JUMPSERVE_UPLOADED_ASSESSMENT_PERSISTENT_ID.');
+  }
   if (testbed !== 'software' && testbed !== 'accelerated') {
     throw new Error('Set JUMPSERVE_UPLOADED_ASSESSMENT_TESTBED to software or accelerated.');
   }
@@ -131,7 +134,7 @@ export function workerSettings(env) {
       !/^subnet-[a-f0-9]{17}$/.test(workerSubnet ?? '') || !/^sg-[a-f0-9]{17}$/.test(workerSecurityGroup ?? '')) {
     throw new Error('The uploaded-assessment runner requires distinct signed-in volumes and a dedicated worker subnet.');
   }
-  return { volumes, settings: { profile: 'jumpserve-experiment', region: 'us-east-1',
+  return { volumes, persistentAssessmentId, settings: { profile: 'jumpserve-experiment', region: 'us-east-1',
     instanceProfile: 'JumpServeExperimentWorkload-SSM', instanceType: testbed === 'accelerated' ? 'c8i.large' : 't3.medium',
     workerZone, workerSubnet, workerSecurityGroup } };
 }
@@ -209,7 +212,7 @@ export async function stageAssessmentMaterials(materials, source, directory, sig
   return directory;
 }
 
-async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal }) {
+async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal, persistentAssessmentId }) {
   const source = job?.source;
   const assessmentId = source?.assessment_id;
   if (!isResearchId(assessmentId)) throw new Error('Invalid uploaded-assessment claim.');
@@ -247,9 +250,11 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       published: { generator: job.guidance }, roles: ['generator'] });
     const { version_number: versionNumber, ...pinned } = guidance.generator;
     await checkRuntime();
-    console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}.`);
+    const persistentGenerator = assessmentId === persistentAssessmentId;
+    const modelLabel = persistentGenerator ? ' using GPT-6.3 Astra in Persistent mode' : '';
+    console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}${modelLabel}.`);
     const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs: job.max_experiment_minutes * 60_000,
-      model: null, offlineExperiments: true });
+      model: null, offlineExperiments: true, persistentGenerator });
     report('provisioning');
     const target = job.materials?.target;
     const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), {
@@ -272,13 +277,12 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     }
     const coverage = await readPrimaryClaimFile(join(paths.artifactDirectory, primaryCoverageFile));
     const coverageSummary = summarizePrimaryClaimCoverage(preparePrimaryClaimCoverage(inventory, coverage, bundle));
-    await promisify(execFile)('python3', ['-B',
-      evidenceCheckerPath(snapshot),
-      '--require-protocol', join(paths.artifactDirectory, 'jumpserve-assessment.json')], { timeout: 60_000, signal })
+    const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker: evidenceCheckerPath(snapshot),
+      report: join(paths.artifactDirectory, 'jumpserve-assessment.json'), signal })
       .catch(() => { throw new Error('The hosted Generator evidence did not pass protocol validation.'); });
     report('saving');
     await flush();
-    await results.finishUploadedAssessment(assessmentId, lease, bundle, key, coverage);
+    await results.finishUploadedAssessment(assessmentId, lease, timedBundle, key, coverage);
     console.log(`Saved uploaded assessment ${assessmentId}. Claim coverage ${JSON.stringify(coverageSummary)}.`);
   } catch (error) {
     if (directory && !reported.has('validating')) {
@@ -322,14 +326,14 @@ async function main() {
     return;
   }
   if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
-  const { volumes, settings } = workerSettings(process.env);
+  const { volumes, settings, persistentAssessmentId } = workerSettings(process.env);
   const results = privateResultsClient();
   let runtime;
   const checkRuntime = () => runtime ??= Promise.resolve().then(() => inspectEc2Batch(settings));
   const completed = await runUploadedAssessmentPool(volumes, {
     signal,
     claim: lease => results.claimUploadedAssessment(lease, key),
-    run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal,
+    run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal, persistentAssessmentId,
       settings: { ...settings, workerAuthVolume } }),
   });
   if (!completed) process.exitCode = 1;

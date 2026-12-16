@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { parsePrimaryClaimInventory } from '../../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../../lib/jumpserve-assessment-bundle.ts';
 import { isResearchId } from '../../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../../lib/research-paper-upload.ts';
-import { hostedFinalizationFile, prepareHostedAssessmentHandoff } from './jumpserve-hosted-assessment-handoff.mjs';
+import { hostedFinalizationFile, prepareHostedAssessmentHandoff, prepareTimedHostedAssessment } from './jumpserve-hosted-assessment-handoff.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -50,12 +48,11 @@ export async function validateRetainedUploadedAssessment({ runs, assessmentId, e
   try {
     const draft = join(scratch, 'checked-report.json');
     await writeFile(draft, JSON.stringify(bundle), { flag: 'wx', mode: 0o600 });
-    await promisify(execFile)('python3', ['-B', evidenceChecker, '--require-protocol', '--draft', draft, reportPath],
-      { timeout: 60_000, signal });
+    const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker, report: reportPath, draft, signal });
+    return { bundle: timedBundle, inventory, coverage };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
-  return { bundle, inventory, coverage };
 }
 
 export async function finalizeRetainedUploadedAssessment({ results, key, assessmentId, lease, bundle, inventory, coverage }) {

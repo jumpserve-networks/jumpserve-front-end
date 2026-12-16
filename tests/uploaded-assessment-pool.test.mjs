@@ -58,6 +58,11 @@ test('upload workers use the full configured pool and retain single-session comp
   for (const invalid of ['', `${volumes[0]},${volumes[0]}`, `${volumes[0]},bad-slot`]) {
     assert.throws(() => workerSettings({ ...network, JUMPSERVE_WORKER_AUTH_VOLUMES: invalid }), /distinct signed-in volumes/);
   }
+  const settings = { ...network, JUMPSERVE_WORKER_AUTH_VOLUME: volumes[0] };
+  assert.equal(workerSettings(settings).persistentAssessmentId, undefined);
+  const pilotId = '2b03f219-a6b4-433d-ae93-4ce473b84f30';
+  assert.equal(workerSettings({ ...settings, JUMPSERVE_UPLOADED_ASSESSMENT_PERSISTENT_ID: pilotId.toUpperCase() }).persistentAssessmentId, pilotId);
+  assert.throws(() => workerSettings({ ...settings, JUMPSERVE_UPLOADED_ASSESSMENT_PERSISTENT_ID: 'all' }), /assessment UUID/);
 });
 
 test('the idle coordinator checks an empty queue only once per invocation', async t => {

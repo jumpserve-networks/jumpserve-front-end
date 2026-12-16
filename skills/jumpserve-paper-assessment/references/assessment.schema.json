@@ -154,6 +154,11 @@
                 "uniqueItems": true,
                 "items": { "type": "string", "minLength": 1, "maxLength": 40 }
               },
+              "execution_time_ms": {
+                "description": "Recorded wall-clock time across this experiment's measurement runs, merging overlaps.",
+                "type": "integer",
+                "minimum": 0
+              },
               "prerequisites": {
                 "type": "array",
                 "maxItems": 20,
@@ -243,6 +248,11 @@
               "discrepant"
             ]
           },
+          "execution_time_ms": {
+            "description": "Recorded wall-clock time across runs that measured this claim, merging overlaps.",
+            "type": "integer",
+            "minimum": 0
+          },
           "finding": {
             "type": "string",
             "minLength": 1,
@@ -311,6 +321,11 @@
             "maxLength": 2000
           },
           "started_at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{1,6})?Z$"
+          },
+          "finished_at": {
+            "description": "Actual finish time from the run's hashed execution receipt.",
             "type": "string",
             "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{1,6})?Z$"
           },

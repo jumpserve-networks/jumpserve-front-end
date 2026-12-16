@@ -128,12 +128,15 @@ async function waitForExecutor(name) {
   throw new Error('The isolated Codex executor did not become ready.');
 }
 
-export function containerCodexSession(role, input, workflowFiles, model) {
+export function containerCodexSession(role, input, workflowFiles, model, persistentGenerator = false) {
+  const persistent = role === 'generator' && persistentGenerator;
+  const selectedModel = persistent ? 'gpt-6.3-astra' : model;
   const command = ['codex', '--ask-for-approval', 'never', 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules',
     '--skip-git-repo-check', '--color', 'never', '-c', 'shell_environment_policy.inherit="none"',
     '-c', 'shell_environment_policy.set.HOME="/home/node"',
     '-c', 'shell_environment_policy.set.PATH="/usr/local/bin:/usr/bin:/bin"',
-    ...(model ? ['--model', model] : [])];
+    ...(selectedModel ? ['--model', selectedModel] : []),
+    ...(persistent ? ['-c', 'model_reasoning_effort="persistent"'] : [])];
   if (role === 'generator') return { command: [...command, '--yolo'],
     prompt: generatorPrompt({ skillDirectory: generatorSkill, workflow: `${generatorSkill}/${workflowFiles.generator}`,
       paper: '/paper.pdf', paperSha256: input.paperSha256, guidance: input.guidance,
@@ -164,7 +167,7 @@ export function inspectControllerCodex(env) {
 }
 
 export function createContainerWorkers({ image, snapshot, workflowFiles, timeoutMs, apiKey, chatgptAuthDirectory,
-  model, onActivity, onTerminal, offlineExperiments = false, kvmGroup }) {
+  model, persistentGenerator = false, onActivity, onTerminal, offlineExperiments = false, kvmGroup }) {
   if (kvmGroup !== undefined && (!offlineExperiments || !Number.isSafeInteger(kvmGroup) || kvmGroup < 0)) {
     throw new Error('KVM is only available inside an isolated experiment executor.');
   }
@@ -376,7 +379,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
         throw error;
       }
     },
-    generate: input => run({ ...input, role: 'generator', ...containerCodexSession('generator', input, workflowFiles, model) }),
+    generate: input => run({ ...input, role: 'generator', ...containerCodexSession('generator', input, workflowFiles, model, persistentGenerator) }),
     async probeHostedCapabilities(timeout) {
       if (!offlineExperiments) throw new Error('Hosted capability probes require the isolated worker.');
       const name = `jumpserve-probe-${randomUUID()}`;
@@ -410,7 +413,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
       if (!offlineExperiments || !input.checkpointDirectory || !input.retainedOutput) {
         throw new Error('Claim continuation requires the isolated worker and retained experiment workspace.');
       }
-      const { command } = containerCodexSession('generator', input, workflowFiles, model);
+      const { command } = containerCodexSession('generator', input, workflowFiles, model, persistentGenerator);
       const prompt = 'Finish the acquisitions listed in /claim-checkpoint/continuation.json using the specified worker environments. ' +
         'Read the original protocol, receipts and report in /retained-assessment and the original claim inventory in /claim-checkpoint. ' +
         'For a planned campaign, run the campaign helper with --retained /retained-assessment, the same protocol digest, and the assigned budget_seconds. ' +

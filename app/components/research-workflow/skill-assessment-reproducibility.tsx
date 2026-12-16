@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { AssessmentMaterialsDrawer } from "./assessment-materials-drawer";
-import { ClaimFindings, skillClaimOutcomeLabel, skillExperimentHeadingId, skillRunHeadingId, type ExperimentEvidence } from "./skill-assessment-experiments";
+import { ClaimFindings, recordedRunTimeLabel, skillClaimOutcomeLabel, skillExperimentHeadingId, skillRunHeadingId, type ExperimentEvidence } from "./skill-assessment-experiments";
 
 type Claim = AssessmentBundle["claims"][number];
 type Experiment = NonNullable<AssessmentBundle["wizard"]>["experiments"][number];
@@ -216,10 +216,14 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
         </section> : null}
       </div> : null}
       {runs.length ? <ExperimentSummaryTable id="skill-summary-measured" title="Experiments that ran"
-        noteHeading="What would help complete each comparison">
+        noteHeading="What would help complete each comparison"
+        caption={runs.some(run => run.finished_at) ? "A run can contribute time to multiple claims. Overlapping runs count once within each total." : undefined}>
         {measuredExperiments.map(({ experiment, index, linkedRuns }) => <ExperimentSummaryRow key={skillExperimentHeadingId(index)}
           title={experiment.title} href={`#${skillExperimentHeadingId(index)}-title`}
-          detail={`${linkedRuns.length} measurement ${linkedRuns.length === 1 ? "run" : "runs"}`}
+          detail={[
+            `${linkedRuns.length} measurement ${linkedRuns.length === 1 ? "run" : "runs"}`,
+            experiment.execution_time_ms === undefined ? null : recordedRunTimeLabel(experiment.execution_time_ms),
+          ].filter(Boolean).join(" · ")}
           notes={completionNotes(experiment.claim_ids, openClaims, waitingExperiments)} />)}
         {unassigned.map(run => <ExperimentSummaryRow key={skillRunHeadingId(run.id)}
           title={`Run ${run.id}`} href={`#${skillRunHeadingId(run.id)}`} detail="Assessment-level run"

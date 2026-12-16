@@ -303,6 +303,9 @@ relative to the bundle. Include these fields in each receipt.
 Hash the receipt bytes into the matching `runs[].artifact_sha256`. Document
 how each measurement derives from the saved observations. Use
 `runs[].configuration` for the shareable setup, workload and deviations.
+JumpServe records execution time for hosted assessments from the verified
+receipt timestamps. Each claim receives time from the runs that measured it.
+Overlapping run intervals count once within each experiment or claim total.
 
 ## Check the saved bundle
 

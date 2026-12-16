@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { prepareAssessmentBundle } from '../lib/jumpserve-assessment-bundle.ts';
+import { assessmentExecutionTimes } from '../lib/assessment-execution-time.ts';
 import { CLI_CLIENT_ID, CLI_SCOPE, clientInfo, connectorResource, issueClientId, parseAuthorizationRequest, registeredRedirect, verifierChallenge } from '../lib/jumpserve-mcp-oauth.ts';
 import { serveJumpServeTools } from '../lib/jumpserve-mcp-server.ts';
 import { prepareVerifierResult } from '../lib/jumpserve-verification.ts';
@@ -143,6 +144,38 @@ test('assessment schema preserves zero and missing values and requires matched e
   assert.throws(() => prepareAssessmentBundle(bundle), /require a recorded comparison/);
   bundle.claims[0].outcome = 'inconclusive';
   assert.equal(prepareAssessmentBundle(bundle).bundle.runs[0].measurements[0].paper_value, null);
+});
+
+test('recorded execution time merges overlaps within each experiment and measured claim', () => {
+  const bundle = { ...fixture(), wizard: wizard() };
+  const [experiment] = bundle.wizard.experiments;
+  experiment.id = 'timed-experiment';
+  bundle.claims[0].outcome = 'inconclusive';
+  const run = {
+    id: 'r1', configuration: 'Fixture environment', artifact_sha256: hash,
+    measurements: [{ claim_id: 'c1', metric: 'Counter', units: 'count', paper_value: 0, observed_value: 0 }],
+  };
+  bundle.runs = [
+    { ...run, experiment_id: experiment.id, started_at: '2026-12-15T12:00:00Z', finished_at: '2026-12-15T12:00:10Z' },
+    { ...run, id: 'overlap', experiment_id: experiment.id, started_at: '2026-12-15T12:00:05Z', finished_at: '2026-12-15T12:00:20Z' },
+    { ...run, id: 'later', experiment_id: experiment.id, started_at: '2026-12-15T12:00:30Z', finished_at: '2026-12-15T12:00:40Z' },
+  ];
+  const times = assessmentExecutionTimes(bundle.runs);
+  assert.equal(times.experiments.get(experiment.id), 30_000);
+  const [claim] = bundle.claims;
+  assert.equal(times.claims.get(claim.id), 30_000);
+  assert.equal(times.claims.get('unmeasured'), undefined);
+  claim.execution_time_ms = 30_000;
+  experiment.execution_time_ms = 30_000;
+  assert.deepEqual(prepareAssessmentBundle(bundle).bundle, bundle);
+  claim.execution_time_ms = 35_000;
+  assert.throws(() => prepareAssessmentBundle(bundle), /Claim execution time must match/);
+  claim.execution_time_ms = 30_000;
+  delete bundle.runs[1].finished_at;
+  assert.equal(assessmentExecutionTimes(bundle.runs).claims.get(claim.id), undefined);
+  assert.throws(() => prepareAssessmentBundle(bundle), /Claim execution time must match/);
+  bundle.runs[1].finished_at = '2026-12-15T12:00:04.999999Z';
+  assert.throws(() => prepareAssessmentBundle(bundle), /finish time must be at or after/);
 });
 
 test('assessment bundles support the same 50 MB PDF limit as uploads', () => {
