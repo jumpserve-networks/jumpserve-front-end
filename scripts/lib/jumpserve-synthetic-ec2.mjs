@@ -19,7 +19,7 @@ async function stageHostedAssessmentValidators(payload) {
     'jumpserve-hosted-assessment-handoff.mjs', 'jumpserve-hosted-claim-continuation.mjs']) {
     await copyFile(join(scripts, 'lib', name), join(workerScripts, name));
   }
-  for (const name of ['assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
+  for (const name of ['assessment-execution-time.ts', 'assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
     'paper-detail-dependencies.ts', 'paper-field-limits.ts', 'research-paper-breakdown.ts']) {
     await copyFile(join(scripts, '..', 'lib', name), join(payload, 'lib', name));
   }
@@ -103,7 +103,7 @@ async function executeStage(args, apiKey, terminal, { signal: cancellation, stag
 }
 
 export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs, generatorTimeoutMs = timeoutMs,
-  model, apiKey, openTerminal, offlineExperiments = false }) {
+  model, apiKey, openTerminal, offlineExperiments = false, persistentGenerator = false }) {
   const workerAuth = settings.workerAuthVolume;
   const authMode = workerAuth ? 'worker-chatgpt' : apiKey === undefined ? 'chatgpt' : 'api-key';
   const live = Boolean(openTerminal && workerAuth);
@@ -156,6 +156,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       if (input.primaryClaimTracking) await stageHostedAssessmentValidators(payload);
       await writeFile(join(payload, 'job.json'), JSON.stringify({ role, guidance: input.guidance, model, timeoutMs: stageTimeoutMs, workflowFiles, terminal: live,
         ...(offlineExperiments ? { offlineExperiments: true } : {}),
+        ...(offlineExperiments && workerAuth && persistentGenerator && !isVerifier ? { persistentGenerator: true } : {}),
         ...(offlineExperiments && settings.instanceType === 'c8i.large' ? { acceleratedTestbed: true } : {}),
         ...(input.primaryClaimTracking ? { primaryClaimTracking: true } : {}),
         ...(input.authorArtifacts ? { authorArtifacts: true } : {}),

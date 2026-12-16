@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
+import { assessmentExecutionTimes } from '../../lib/assessment-execution-time.ts';
 import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
@@ -104,6 +105,28 @@ export function prepareHostedAssessmentHandoff({ inventory, report, coverage, pa
   }
   preparePrimaryClaimCoverage(inventory, coverage, bundle);
   return bundle;
+}
+
+export async function prepareTimedHostedAssessment(bundle, { evidenceChecker, report, draft, signal }) {
+  const { stdout } = await runFile('python3', ['-B', evidenceChecker, '--require-protocol', '--run-finish-times',
+    ...(draft ? ['--draft', draft] : []), report], { timeout: 60_000, signal });
+  const finishTimes = JSON.parse(stdout);
+  const runs = bundle.runs.map(run => {
+    if (!Object.hasOwn(finishTimes, run.id) || typeof finishTimes[run.id] !== 'string') {
+      throw new Error('The validated evidence omitted a run finish time.');
+    }
+    return { ...run, finished_at: finishTimes[run.id] };
+  });
+  const timings = assessmentExecutionTimes(runs);
+  const claims = bundle.claims.map(claim => {
+    const duration = timings.claims.get(claim.id);
+    return duration === undefined ? claim : { ...claim, execution_time_ms: duration };
+  });
+  const wizard = bundle.wizard && { ...bundle.wizard, experiments: bundle.wizard.experiments.map(experiment => {
+    const duration = timings.experiments.get(experiment.id);
+    return duration === undefined ? experiment : { ...experiment, execution_time_ms: duration };
+  }) };
+  return prepareAssessmentBundle({ ...bundle, runs, claims, ...(wizard && { wizard }) }).bundle;
 }
 
 class ReportValidationError extends Error {}

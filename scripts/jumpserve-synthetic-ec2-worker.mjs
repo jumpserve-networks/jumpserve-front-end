@@ -39,7 +39,8 @@ async function main() {
   const workers = createContainerWorkers({ image: inspectBatchImage('jumpserve-batch'), snapshot: join(process.cwd(), 'skills'),
     workflowFiles: job.workflowFiles, timeoutMs: job.timeoutMs, apiKey,
     offlineExperiments: job.offlineExperiments === true, kvmGroup,
-    chatgptAuthDirectory: chatgpt ? join(authVolume, 'session') : undefined, model: job.model, onActivity, onTerminal });
+    chatgptAuthDirectory: chatgpt ? join(authVolume, 'session') : undefined, model: job.model,
+    persistentGenerator: chatgpt && job.offlineExperiments === true && job.persistentGenerator === true, onActivity, onTerminal });
 
   let input;
   if (job.role === 'generator') {

@@ -5,6 +5,7 @@ import assessmentSchema from "@/skills/jumpserve-paper-assessment/references/ass
 import shareableText from "@/skills/jumpserve-paper-assessment/references/shareable-text.json" with { type: "json" };
 import { validPaperDependencies } from "@/lib/paper-detail-dependencies";
 import { PAPER_BREAKDOWN_SECTIONS, type PaperBreakdownSection } from "@/lib/research-paper-breakdown";
+import { assessmentExecutionTimes } from "@/lib/assessment-execution-time";
 
 type Outcome = "untested" | "inconclusive" | "reproduced" | "discrepant";
 export type SkillInstructionProvenance =
@@ -29,6 +30,7 @@ export type AssessmentBundle = {
       id?: string;
       title: string;
       claim_ids: string[];
+      execution_time_ms?: number;
       prerequisites: string[];
       setup?: string;
       cleanup?: string;
@@ -37,10 +39,10 @@ export type AssessmentBundle = {
       steps: Array<{ title: string; instructions: string; commands?: string }>;
     }>;
   };
-  claims: Array<{ id: string; page: number; claim: string; criterion: string; outcome: Outcome; finding: string }>;
+  claims: Array<{ id: string; page: number; claim: string; criterion: string; outcome: Outcome; finding: string; execution_time_ms?: number }>;
   methods: Array<{ title: string; procedure: string; commands?: string }>;
   runs: Array<{
-    id: string; experiment_id?: string; configuration: string; started_at: string; artifact_sha256: string;
+    id: string; experiment_id?: string; configuration: string; started_at: string; finished_at?: string; artifact_sha256: string;
     measurements: Array<{ claim_id: string; metric: string; units: string; paper_value: number | null; observed_value: number }>;
   }>;
   limitations: string[];
@@ -84,6 +86,21 @@ export function checkAssessmentText(value: unknown, path = ""): void {
       checkAssessmentText(item, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`);
     }
   }
+}
+
+function orderedRunTimestamp(timestamp: string) {
+  const seconds = timestamp.slice(0, 19);
+  const date = new Date(`${seconds}Z`);
+  if (!timestamp.endsWith("Z") || seconds.startsWith("0000-") ||
+      !Number.isFinite(date.getTime()) || !date.toISOString().startsWith(`${seconds}.`)) {
+    throw new Error("Run timestamps must be valid UTC dates.");
+  }
+  return `${seconds}.${timestamp.slice(20, -1).padEnd(6, "0")}`;
+}
+
+function timingFieldBytes(name: string, value: number | string | undefined) {
+  // The colon and comma add two bytes in objects with other required fields.
+  return value === undefined ? 0 : JSON.stringify(name).length + JSON.stringify(value).length + 2;
 }
 
 export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBundle; hash: string } {
@@ -135,11 +152,9 @@ export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBun
         throw new Error("Every linked run measurement must refer to a claim assigned to its experiment.");
       }
     }
-    const seconds = run.started_at.slice(0, 19);
-    const date = new Date(`${seconds}Z`);
-    if (!run.started_at.endsWith("Z") || seconds.startsWith("0000-") ||
-        !Number.isFinite(date.getTime()) || !date.toISOString().startsWith(`${seconds}.`)) {
-      throw new Error("Run timestamps must be valid UTC dates.");
+    const startedAt = orderedRunTimestamp(run.started_at);
+    if (run.finished_at && orderedRunTimestamp(run.finished_at) < startedAt) {
+      throw new Error("Run finish time must be at or after its start.");
     }
     for (const entry of run.measurements) {
       if (!claims.has(entry.claim_id)) throw new Error("Every measurement must identify a claim in this bundle.");
@@ -153,7 +168,27 @@ export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBun
       throw new Error("Reproduced and discrepant claims require a recorded comparison.");
     }
   }
+  if (input.claims.some(claim => claim.execution_time_ms !== undefined) ||
+      input.wizard?.experiments.some(experiment => experiment.execution_time_ms !== undefined)) {
+    const { claims: claimTimes, experiments: experimentTimes } = assessmentExecutionTimes(input.runs);
+    for (const claim of input.claims) {
+      if (claim.execution_time_ms !== undefined && claim.execution_time_ms !== claimTimes.get(claim.id)) {
+        throw new Error("Claim execution time must match its recorded runs.");
+      }
+    }
+    for (const experiment of input.wizard?.experiments ?? []) {
+      if (experiment.execution_time_ms !== undefined && (!experiment.id || experiment.execution_time_ms !== experimentTimes.get(experiment.id))) {
+        throw new Error("Experiment execution time must match its recorded runs.");
+      }
+    }
+  }
   const json = canonicalJson(input);
-  if (Buffer.byteLength(json) > MAX_BUNDLE_BYTES) throw new Error("The shared bundle exceeds 500 KB.");
+  const bytes = Buffer.byteLength(json);
+  if (bytes > MAX_BUNDLE_BYTES) {
+    const timingBytes = input.runs.reduce((sum, run) => sum + timingFieldBytes("finished_at", run.finished_at), 0) +
+      [...input.claims, ...input.wizard?.experiments ?? []].reduce(
+        (sum, item) => sum + timingFieldBytes("execution_time_ms", item.execution_time_ms), 0);
+    if (bytes - timingBytes > MAX_BUNDLE_BYTES) throw new Error("The shared bundle exceeds 500 KB.");
+  }
   return { bundle: input, hash: createHash("sha256").update(json).digest("hex") };
 }

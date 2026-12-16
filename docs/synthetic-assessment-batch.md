@@ -361,6 +361,13 @@ the timer resumes checking every 15 seconds. The service uses the existing
 single volume setting if no pool is configured. Each EC2 worker has its own
 execution deadline and cleanup lease.
 
+For a one-assessment Persistent mode pilot, set
+`JUMPSERVE_UPLOADED_ASSESSMENT_PERSISTENT_ID` to its UUID in the uploaded
+assessment service environment before starting the upload through the MCP
+smoke-test flow below. Use the same UUID for the upload. The Generator and
+claim continuation use GPT-6.3 Astra with Persistent mode, bounded by the
+assessment's selected execution deadline.
+
 The service takes the training batch lock to protect the shared session pool.
 Uploaded assessments wait during an active training batch, and training start
 reports the coordinator busy while uploaded assessments are running.

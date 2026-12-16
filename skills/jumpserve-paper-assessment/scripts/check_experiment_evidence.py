@@ -409,8 +409,11 @@ def check_run(bundle_path, run, paper_digest, protocol=None):
     if status not in ("completed", "partial"):
         raise ValueError("Expected a completed or partial experiment run.")
     start = receipt["started_at"]
-    if start != run["started_at"] or utc_timestamp(receipt["finished_at"]) < utc_timestamp(start):
+    finish = receipt["finished_at"]
+    if start != run["started_at"] or utc_timestamp(finish) < utc_timestamp(start):
         raise ValueError("Run timestamps do not match the bundle and execution order.")
+    if "finished_at" in run and utc_timestamp(run["finished_at"]) != utc_timestamp(finish):
+        raise ValueError("The bundle finish time differs from the run receipt.")
     for field in ("command", "testbed"):
         if not isinstance(receipt[field], str) or not receipt[field].strip():
             raise ValueError(f"The run receipt needs a {field}.")
@@ -455,7 +458,7 @@ def check_run(bundle_path, run, paper_digest, protocol=None):
             check_campaign_comparison(root, experiment, digest, run, comparable, frozen["frozen_at"])
     elif "protocol_sha256" in receipt:
         raise ValueError("The linked frozen protocol file is missing.")
-    return comparable
+    return comparable, finish
 
 
 def schema_fields(schema):
@@ -492,7 +495,7 @@ def check_shareable_text(bundle):
     visit(bundle, "")
 
 
-def check_bundle(bundle_path, *, shareable=False, require_protocol=False, draft_path=None):
+def check_bundle(bundle_path, *, shareable=False, require_protocol=False, draft_path=None, finish_times=None):
     bundle_path = bundle_path.resolve(strict=True)
     bundle = json.loads((draft_path or bundle_path).read_bytes())
     if shareable:
@@ -515,7 +518,10 @@ def check_bundle(bundle_path, *, shareable=False, require_protocol=False, draft_
         try:
             if run["id"] in ids:
                 raise ValueError("Duplicate run ID.")
-            supported_claims.update(check_run(bundle_path, run, bundle["paper"]["sha256"], protocol))
+            supported, finished_at = check_run(bundle_path, run, bundle["paper"]["sha256"], protocol)
+            supported_claims.update(supported)
+            if finish_times is not None:
+                finish_times[run["id"]] = finished_at
             if shareable:
                 compared_claims.update(measurement["claim_id"] for measurement in run["measurements"]
                                        if measurement.get("paper_value") is not None)
@@ -540,6 +546,7 @@ def main():
     mode.add_argument("--require-protocol", action="store_true", help="Require a frozen protocol beside the assessment bundle.")
     parser.add_argument("--expected-sha256", help="Check the exact frozen bytes in protocol-only mode.")
     parser.add_argument("--draft", type=Path, help="Validate draft report bytes against evidence beside the assessment path.")
+    parser.add_argument("--run-finish-times", action="store_true", help="Print the verified run IDs and finish timestamps as JSON.")
     args = parser.parse_args()
     if args.expected_sha256 is not None and not args.protocol_only:
         parser.error("--expected-sha256 requires --protocol-only.")
@@ -550,10 +557,15 @@ def main():
             _, digest = check_protocol(args.artifact, args.expected_sha256)
             print(digest)
             return
-        count = check_bundle(args.artifact, shareable=True, require_protocol=args.require_protocol, draft_path=args.draft)
+        finish_times = {} if args.run_finish_times else None
+        count = check_bundle(args.artifact, shareable=True, require_protocol=args.require_protocol,
+                             draft_path=args.draft, finish_times=finish_times)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f"{error}\n")
-    print(f"Checked shareable bundle text and verified evidence for {count} experiment runs.")
+    if finish_times is not None:
+        print(json.dumps(finish_times))
+    else:
+        print(f"Checked shareable bundle text and verified evidence for {count} experiment runs.")
 
 
 if __name__ == "__main__":

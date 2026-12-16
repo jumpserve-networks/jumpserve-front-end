@@ -251,15 +251,15 @@ test('Step 5 starts with a concise summary of measured work and unresolved claim
    paper:{title:'Scoped measurements',authors:[],domain:'Networking'},
    summary:full,
    claims:[
-     {id:'paired',claim:'The paired arms have the same throughput.',outcome:'discrepant',finding:'Throughput differed.'},
+     {id:'paired',claim:'The paired arms have the same throughput.',outcome:'discrepant',finding:'Throughput differed.',execution_time_ms:95_000},
      {id:'partial',claim:'The effect holds across all workloads.',outcome:'inconclusive',
        finding:'Only one workload was measured. A complete comparison requires the second workload.'},
      {id:'wan',claim:'The effect holds on all original routes.',outcome:'untested',finding:'The original routes were unavailable.'},
    ],
    methods:[],limitations:[],
-   wizard:{breakdown:[],experiments:[{id:'guest',title:'Guest comparison',claim_ids:['paired','partial'],
+   wizard:{breakdown:[],experiments:[{id:'guest',title:'Guest comparison',claim_ids:['paired','partial'],execution_time_ms:95_000,
      prerequisites:[],steps:[{title:'Record throughput',instructions:'Measure both arms.'}]}]},
-   runs:[{id:'r1',experiment_id:'guest',configuration:'Matched pair',started_at:'2026-11-20T00:00:00Z',artifact_sha256:'a'.repeat(64),
+   runs:[{id:'r1',experiment_id:'guest',configuration:'Matched pair',started_at:'2026-11-20T00:00:00Z',finished_at:'2026-11-20T00:01:35Z',artifact_sha256:'a'.repeat(64),
      measurements:[{claim_id:'paired',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:2},
        {claim_id:'partial',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:1}]}],
  };
@@ -279,6 +279,8 @@ test('Step 5 starts with a concise summary of measured work and unresolved claim
  assert.ok(success.getByText('1 measurement run recorded across 2 claims.'));
  const measured=within(overview.getByRole('region',{name:'Experiments that ran'}));
  assert.equal(document.querySelector(measured.getByRole('link',{name:'Guest comparison'}).hash).tagName,'SUMMARY');
+ assert.ok(measured.getByText('1 measurement run · Recorded run time 1 minute 35 seconds'));
+ assert.ok(screen.getAllByText('paired · Discrepant · Recorded run time 1 minute 35 seconds').length);
  assert.ok(measured.getByText('A complete comparison requires the second workload.'));
  assert.equal(success.getByRole('link',{name:'View experiment results'}).hash,'#skill-results-evidence');
  const gaps=within(overview.getByRole('region',{name:'Discrepancies and open claims'}));

@@ -1,4 +1,6 @@
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
+import { recordedExecutionTime } from "@/lib/assessment-execution-time";
+import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/app/components/ui/table";
 import { ExperimentScript } from "./experiment-script";
 
@@ -47,9 +49,15 @@ export const skillClaimOutcomeLabel = {
 
 export function ClaimFindings({ claims }: { claims: Claim[] }) {
   return <ul className="space-y-2">{claims.map(claim => <li key={claim.id} className="space-y-1">
-    <p className="text-sm font-medium">{claim.id} · {skillClaimOutcomeLabel[claim.outcome]}</p>
+    <p className="text-sm font-medium">{claim.id} · {skillClaimOutcomeLabel[claim.outcome]}
+      {claim.execution_time_ms !== undefined ? ` · ${recordedRunTimeLabel(claim.execution_time_ms)}` : ""}
+    </p>
     <p className="whitespace-pre-wrap text-sm">{claim.finding}</p>
   </li>)}</ul>;
+}
+
+export function recordedRunTimeLabel(duration: number) {
+  return `Recorded run time ${duration > 0 && duration < 1000 ? "<1 second" : formatTrainingBatchDuration(duration)}`;
 }
 
 export function RunMeasurements({ run, claims, linkedByClaim = false }: {
@@ -57,8 +65,10 @@ export function RunMeasurements({ run, claims, linkedByClaim = false }: {
   claims: ReadonlyMap<string, Claim>;
   linkedByClaim?: boolean;
 }) {
+  const duration = recordedExecutionTime([run]);
   return <div id={skillRunHeadingId(run.id)} tabIndex={-1} className="scroll-mt-24 space-y-2 border-t py-3">
     <p className="font-medium">Run {run.id} · {run.started_at}</p>
+    {duration !== undefined ? <p className="text-sm text-muted-foreground">{recordedRunTimeLabel(duration)}</p> : null}
     {linkedByClaim ? <p className="text-xs text-muted-foreground">Matched to this experiment by recorded claim references.</p> : null}
     <p className="whitespace-pre-wrap text-sm">{run.configuration}</p>
     <p className="text-sm text-muted-foreground">Evidence SHA-256 <code className="break-all">{run.artifact_sha256}</code></p>
