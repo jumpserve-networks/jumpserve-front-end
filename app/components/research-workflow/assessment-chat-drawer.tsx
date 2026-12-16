@@ -48,7 +48,7 @@ export function AssessmentChatDrawer({ assessmentId, step, defaultOpen = false }
     <SheetContent side="right" keepMounted={hasOpened} className="gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
       <SheetHeader className="shrink-0 border-b pr-14">
         <SheetTitle>Chat with AI</SheetTitle>
-        <SheetDescription>{step === "upload" ? "Chat uses the saved paper details." : "Chat uses the saved evidence from this step."}</SheetDescription>
+        <SheetDescription>Ask about saved experiments, code, or results. Assessment owners can also ask about archived run evidence.</SheetDescription>
       </SheetHeader>
       {user?.userId ? (hasOpened ? <Suspense fallback={<p role="status" className="p-4 text-muted-foreground">Loading chat…</p>}>
         <AssessmentChat key={user.userId} assessmentId={assessmentId} step={step} userId={user.userId} />

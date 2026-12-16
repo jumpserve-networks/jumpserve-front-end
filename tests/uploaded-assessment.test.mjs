@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims } from '${actualStore}';
+    export { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -61,7 +61,7 @@ const { GET: source, POST: start } = await import('../app/(modules)/research-ver
 const { GET: inProgress } = await import('../app/(modules)/research-verification/api/assessment-source/in-progress/route.ts');
 const { POST: worker } = await import('../app/(modules)/research-verification/api/assessment-results/route.ts');
 const { GET: savedAssessments } = await import('../app/(modules)/research-verification/api/private-assessments/route.ts');
-const { readCompletedSkillAssessment, readUploadedAssessmentRun, readUploadedAssessmentStatus } = await import(actualStore);
+const { openAssessmentRunEvidence, readCompletedSkillAssessment, readUploadedAssessmentRun, readUploadedAssessmentStatus } = await import(actualStore);
 hook.deregister();
 
 const request = (path, input, bearer, coordinatorKey) => new Request(origin + path, {
@@ -542,6 +542,55 @@ test('worker operations require the coordinator key and its scoped CLI session',
   const finish = { action: 'finish_uploaded_assessment', assessment_id: assessmentId, lease_id: leaseId, bundle: {} };
   const response = await post(finish, '1'.repeat(43), key);
   assert.deepEqual(await response.json(), { status: 'saved_private', assessment_id: assessmentId, generator_result_id: assessmentId });
+});
+
+test('run evidence is tied to a completed run and a private owner storage path', async t => {
+  mockSupabaseEnvironment(t);
+  const artifact = 'f'.repeat(64);
+  const bundle = { version: 'jumpserve-assessment-v1', paper: { ...identity, title: 'Fixture', domain: 'Networks', authors: [] },
+    summary: 'Fixture summary.', methods: [], limitations: ['One run ended early.'],
+    claims: [{ id: 'C1', page: 1, claim: 'Queue depth increased.', criterion: 'Measure the new depth.',
+      outcome: 'inconclusive', finding: 'The comparison ended early.' }],
+    runs: [{ id: 'R1', configuration: 'Isolated queue.', started_at: '2026-12-16T01:10:00Z', artifact_sha256: artifact,
+      measurements: [{ claim_id: 'C1', metric: 'Depth', units: 'packets', paper_value: null, observed_value: 1 }] }],
+  };
+  const path = `research-assessment-materials/assessment-run-evidence/${uploader}/${assessmentId}/${artifact}/observation-0-0.json`;
+  let storageWrites = 0;
+  let storageReads = 0;
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname === '/rest/v1/research_uploaded_assessment_runs') {
+      assert.equal(url.searchParams.get('status'), 'eq.completed');
+      return Response.json([{ owner_id: uploader }]);
+    }
+    if (url.pathname === '/rest/v1/research_skill_submissions') {
+      assert.equal(url.searchParams.get('id'), `eq.${assessmentId}`);
+      assert.equal(url.searchParams.get('completed_at'), 'not.is.null');
+      return Response.json(url.searchParams.get('owner_id') === `eq.${uploader}` ? [{ id: assessmentId, bundle }] : []);
+    }
+    if (options.method === 'HEAD') {
+      storageReads++;
+      return new Response(null, { status: 404 });
+    }
+    assert.equal(url.pathname, `/storage/v1/object/${path}`);
+    assert.equal(options.method, 'POST');
+    assert.equal(JSON.parse(Buffer.from(options.body)).text, '0,1\n');
+    storageWrites++;
+    return Response.json({ Key: path });
+  });
+  const body = { action: 'archive_uploaded_run_evidence', assessment_id: assessmentId, run_id: 'R1',
+    artifact_sha256: artifact, evidence: { observation: 0, page: 0, text: '0,1\n' } };
+  const post = (input, token) => worker(request('/research-verification/api/assessment-results', input, token, key));
+  assert.equal((await post(body, '2'.repeat(43))).status, 403);
+  assert.equal((await post({ ...body, artifact_sha256: 'd'.repeat(64) }, '1'.repeat(43))).status, 409);
+  assert.equal(storageWrites, 0);
+  assert.deepEqual(await (await post(body, '1'.repeat(43))).json(), { status: 'archived' });
+  assert.equal(storageWrites, 1);
+  assert.equal(await openAssessmentRunEvidence(owner, assessmentId), null);
+  assert.equal(storageReads, 0);
+  const read = await openAssessmentRunEvidence(uploader, assessmentId);
+  assert.equal(await read(artifact, 0, 0), null);
+  assert.equal(storageReads, 1);
 });
 
 test('only a scoped coordinator with the active lease can record an allowed stage', async t => {

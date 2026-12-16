@@ -395,6 +395,19 @@ and `x-upsert: false`. Call `start_uploaded_assessment` with the same UUID,
 then use `get_uploaded_assessment` to follow it through the database save.
 Each call reuses the same assessment ID.
 
+After the assessment result is saved, the coordinator archives the commands,
+testbed descriptions, and verified text observations referenced by its run
+receipts. The archive uses the private assessment materials bucket. Chat reads
+the archived data in pages for the assessment owner, who can ask about a run by
+its ID. A public assessment gives signed-in chat users access to its saved
+experiment code and measurements. Binary observations have digest entries.
+Common credential patterns and private paths are redacted in archived text.
+
+To index a completed assessment from retained receipts, use
+`node --import ./scripts/lib/register-typescript.mjs scripts/run-jumpserve-uploaded-assessment.mjs --recover <assessment-id> --archive-evidence`
+from the authorized coordinator. The archive validates the original report and
+uses the same assessment ID and recorded run hashes.
+
 To retry a private result save, use the original evidence and
 `database.assessment_id` from `batch.json`. For a Verifier save, use the recorded
 `runtime.verifier_skill_version` and `scorecard.validated.json` when available.

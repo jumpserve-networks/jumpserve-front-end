@@ -16,7 +16,7 @@ const bundle = {
   summary: 'One controlled comparison completed.',
   claims: [{ id: 'C1', page: 2, claim: 'Queue counters change.', criterion: 'Compare matched periods.', outcome: 'inconclusive', finding: 'The fixture ended early.' }],
   methods: [{ title: 'Local comparison', procedure: 'Use matched settings.', commands: 'fixture executable method' }],
-  runs: [{ id: 'R1', experiment_id: 'e1', configuration: 'Fixed interval',
+  runs: [{ id: 'R1', experiment_id: 'e1', configuration: 'Fixed interval', artifact_sha256: 'a'.repeat(64),
     measurements: [{ claim_id: 'C1', metric: 'Counter', units: 'count', observed_value: 0, paper_value: 2 }] }],
   limitations: ['One run ended early.'],
 };
@@ -35,6 +35,13 @@ const replacements = {
     }
     export async function readCompletedSkillAssessment(viewer, id) {
       return viewer === 'owner' && id === '${privateId}' ? { bundle: globalThis.__assessmentChatBundle } : null;
+    }
+    export async function openAssessmentRunEvidence(viewer, id) {
+      if (viewer !== 'owner' || id !== '${publicId}') return null;
+      return (digest, page, observation) => {
+        globalThis.__assessmentEvidenceReads.push({ digest, page, observation });
+        return observation === undefined ? { text: 'Actual queue command and testbed' } : { text: '1,34,2' };
+      };
     }
   `,
   '@/lib/paper-intake-server': `export async function modelClient() {
@@ -59,6 +66,7 @@ const post = (input, token) => POST(new Request('https://jumpserve.example/resea
 let calls;
 beforeEach(() => {
   calls = [];
+  globalThis.__assessmentEvidenceReads = [];
   globalThis.__assessmentChatModel = async (input, options) => {
     calls.push({ input, options });
     return { status: 'completed', output_text: 'Recorded answer' };
@@ -110,7 +118,7 @@ test('the prompt endpoint reads current text for a valid step and requires a Goo
   assert.deepEqual(calls, []);
 });
 
-test('assessment chat grounds each turn in its saved step and omits executable inputs and attachments', async () => {
+test('assessment chat grounds the first turn in its saved step and retrieves detailed evidence on demand', async () => {
   const expected = {
     upload: ['authors', 'source_url'],
     breakdown: ['breakdown', 'claims'],
@@ -121,17 +129,40 @@ test('assessment chat grounds each turn in its saved step and omits executable i
   for (const [step, sections] of Object.entries(expected)) {
     assert.equal((await post({ ...body, step }, 'owner')).status, 200);
     const { input, options } = calls.at(-1);
-    const sent = JSON.parse(input.input);
+    const sent = JSON.parse(input.input[0].content);
     assert.equal(input.store, false);
-    assert.equal(input.tools, undefined);
+    assert.deepEqual(input.tools.map(tool => tool.name), ['read_assessment_evidence']);
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(sent.step, step);
     assert.deepEqual(Object.keys(sent.evidence), sections);
     assert.deepEqual(sent.paper, { title: bundle.paper.title, domain: bundle.paper.domain });
     assert.deepEqual(sent.messages, messages);
-    assert.doesNotMatch(input.input, /fixture executable|pdf_copy|sha256/);
+    assert.doesNotMatch(input.input[0].content, /fixture executable|pdf_copy|sha256/);
     if (step === 'upload') assert.deepEqual(sent.evidence, { authors: bundle.paper.authors, source_url: bundle.paper.url });
     if (step === 'breakdown') assert.deepEqual(sent.evidence.claims.records, bundle.claims);
     if (step === 'results') assert.deepEqual(sent.evidence.runs.records[0].measurements, bundle.runs[0].measurements);
   }
+});
+
+test('chat can inspect saved scripts across accounts and reads actual observations only for the owner', async () => {
+  async function lookup(kind, token, observation = null) {
+    let retrieved;
+    globalThis.__assessmentChatModel = async request => {
+      if (request.input.length === 1) return { status: 'completed', output: [{
+        type: 'function_call', name: 'read_assessment_evidence', call_id: 'lookup', arguments: JSON.stringify({ kind, index: 0, observation, page: 0 }),
+      }] };
+      retrieved = JSON.parse(request.input.at(-1).output);
+      return { status: 'completed', output_text: 'Recorded answer' };
+    };
+    assert.equal((await post({ ...body, assessment_id: publicId }, token)).status, 200);
+    return retrieved;
+  }
+  assert.match((await lookup('experiment', 'other')).text, /fixture executable script/);
+  assert.deepEqual(await lookup('receipt', 'other'), { available: false });
+  assert.match((await lookup('receipt', 'owner')).text, /Actual queue command and testbed/);
+  assert.equal((await lookup('observation', 'owner', 0)).text, '1,34,2');
+  assert.deepEqual(globalThis.__assessmentEvidenceReads, [
+    { digest: 'a'.repeat(64), page: 0, observation: undefined },
+    { digest: 'a'.repeat(64), page: 0, observation: 0 },
+  ]);
 });

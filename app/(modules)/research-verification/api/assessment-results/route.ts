@@ -2,7 +2,7 @@ import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -40,6 +40,21 @@ export async function POST(request: Request) {
   const fields = Object.keys(input).sort().join(",");
   const { action, assessment_id } = input;
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
+
+  if (action === "archive_uploaded_run_evidence") {
+    try {
+      if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
+        return reply({ error: "Coordinator access is required." }, 403);
+      }
+      if (!isResearchId(assessment_id) || fields !== "action,artifact_sha256,assessment_id,evidence,run_id") {
+        return reply({ error: "Invalid run evidence request." }, 400);
+      }
+      const archived = await archiveUploadedRunEvidence(assessment_id, input.run_id, input.artifact_sha256, input.evidence);
+      return archived ? reply({ status: "archived" }) : reply({ error: "The saved run evidence could not be matched." }, 409);
+    } catch {
+      return reply({ error: "JumpServe could not archive the assessment run evidence." }, 503);
+    }
+  }
 
   if (action === "claim_uploaded_assessment" || action === "claim_uploaded_finalization" || action === "finish_uploaded_assessment" ||
       action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||

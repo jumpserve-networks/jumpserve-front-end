@@ -282,6 +282,11 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
     },
     finishUploadedAssessment: (id, leaseId, bundle, key, coverage) => receipt({ action: 'finish_uploaded_assessment',
       assessment_id: id, lease_id: leaseId, bundle, coverage }, 'generator_result_id', key),
+    async archiveUploadedRunEvidence(id, run, evidence, key) {
+      const response = await post({ action: 'archive_uploaded_run_evidence', assessment_id: id, run_id: run.id,
+        artifact_sha256: run.artifact_sha256, evidence }, key);
+      if (response.status !== 'archived') throw new Error('JumpServe did not confirm the archived run evidence.');
+    },
     failUploadedAssessment: (id, leaseId, key) => post({ action: 'fail_uploaded_assessment',
       assessment_id: id, lease_id: leaseId }, key),
     verifier: (id, assessmentJson, scorecard, version) => receipt({ action: 'verifier', assessment_id: id,
