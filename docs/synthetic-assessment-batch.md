@@ -299,8 +299,9 @@ disks and sweeps unused recovery disks after seven days. The private S3
 checkpoint objects expire after 30 days.
 
 Before releasing the coordinator, apply
-`202612180001_jumpserve_assessment_checkpoints.sql` and update the coordinator
-CloudFormation stack. Set `JUMPSERVE_UPLOADED_ASSESSMENT_CHECKPOINT_BUCKET` in
+`202612180001_jumpserve_assessment_checkpoints.sql` and deploy the
+`JumpServeUploadedAssessmentCheckpoints` CloudFormation stack from
+`assessment-checkpoints.json` in `jumpserve-infra`. Set `JUMPSERVE_UPLOADED_ASSESSMENT_CHECKPOINT_BUCKET` in
 `/etc/jumpserve-uploaded-assessment.env` to the
 `UploadedAssessmentCheckpointBucketName` output. Keep this bucket available
 only to the coordinator and authorized operators.
