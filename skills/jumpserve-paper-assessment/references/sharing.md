@@ -45,6 +45,16 @@ same assessment steps. Record the [guidance version](instruction-loading.md) in
   and evidence digests. Keep values extracted from the paper as
   reference values in `paper_value`. Leave `runs` empty if no trial produced
   eligible measurements and use the claim findings to explain coverage.
+  For each experiment or source comparison linked to a discrepant, inconclusive,
+  or untested claim, add a `claim_evidence` entry with that `claim_id` and a
+  `summary` of at most 15 words. In everyday language, identify the check and
+  explain what it showed or what prevented it. Use only recorded evidence and
+  write a separate summary for each linked claim.
+  Keep the full assessment-wide notes in `limitations`. Also write
+  `limitation_summaries` in everyday language, at most 20 words per bullet.
+  Put missing inputs and specific next steps first. For example, “Ask the authors
+  for their test settings, then repeat the comparison.” Explain technical terms
+  in common words and tie each proposed step to a recorded gap.
   Run the [local bundle and evidence checks](testbed.md#check-the-saved-bundle) before saving.
 
 Keep the original PDF and local evidence directory. Raw logs, credentials,

@@ -233,6 +233,35 @@ test('explicit run links resolve unique experiments and require claims assigned 
   assert.throws(() => prepareAssessmentBundle(bundle), /experiment identifiers must be unique/);
 });
 
+test('experiment evidence summaries are part of the saved bundle and limited to fifteen words per linked claim', () => {
+  const bundle = { ...fixture(), wizard: wizard() };
+  const originalHash = prepareAssessmentBundle(bundle).hash;
+  const [experiment] = bundle.wizard.experiments;
+  const entry = { claim_id: 'c1', summary: 'The follow-up compared local speeds with the paper, but still needed two more trial runs.' };
+  experiment.claim_evidence = [entry];
+  const prepared = prepareAssessmentBundle(bundle);
+  assert.deepEqual(prepared.bundle.wizard.experiments[0].claim_evidence, [entry]);
+  assert.notEqual(prepared.hash, originalHash);
+  experiment.claim_evidence = [{ ...entry, summary: `${entry.summary} Extra` }];
+  assert.throws(() => prepareAssessmentBundle(bundle), /\(pattern\)/);
+  for (const evidence of [[entry, entry], [{ ...entry, claim_id: 'other' }]]) {
+    experiment.claim_evidence = evidence;
+    assert.throws(() => prepareAssessmentBundle(bundle), /one evidence summary per linked claim/);
+  }
+});
+
+test('assessment limitation summaries are saved with the original notes and capped at twenty words each', () => {
+  const bundle = fixture();
+  const original = prepareAssessmentBundle(bundle);
+  const summary = 'Ask the authors for the original test settings, then repeat the measurements with the same equipment and the same software.';
+  bundle.limitation_summaries = [summary];
+  const prepared = prepareAssessmentBundle(bundle);
+  assert.deepEqual(prepared.bundle.limitation_summaries, [summary]);
+  assert.notEqual(prepared.hash, original.hash);
+  bundle.limitation_summaries = [`${summary} Extra`];
+  assert.throws(() => prepareAssessmentBundle(bundle), /\(pattern\)/);
+});
+
 test('breakdown substeps retain their own citations and require unique parents in the same section', () => {
   const bundle = { ...fixture(), wizard: wizard() };
   const [original] = bundle.wizard.breakdown;

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { AssessmentMaterialsDrawer } from "./assessment-materials-drawer";
-import { ClaimFindings, recordedRunTimeLabel, skillClaimOutcomeLabel, skillExperimentHeadingId, skillRunHeadingId, type ExperimentEvidence } from "./skill-assessment-experiments";
+import { recordedRunTimeLabel, skillClaimOutcomeLabel, skillExperimentHeadingId, skillRunHeadingId, type ExperimentEvidence } from "./skill-assessment-experiments";
 
 type Claim = AssessmentBundle["claims"][number];
 type Experiment = NonNullable<AssessmentBundle["wizard"]>["experiments"][number];
@@ -10,9 +10,9 @@ export type MaterialsOwner = { ownerId: string; assessmentId: string };
 
 const outcomes = [
   { id: "reproduced", color: "text-success" },
-  { id: "discrepant", color: "text-destructive", reason: "Comparisons disagreed with the paper" },
-  { id: "inconclusive", color: "text-warning", reason: "Evidence was insufficient for a conclusion" },
-  { id: "untested", color: "text-muted-foreground", reason: "Claims remained untested" },
+  { id: "discrepant", color: "text-destructive" },
+  { id: "inconclusive", color: "text-warning" },
+  { id: "untested", color: "text-muted-foreground" },
 ] as const;
 
 function verdict(total: number, reproduced: number, discrepant: number, untested: number) {
@@ -30,6 +30,53 @@ const experimentColumns = "grid sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:ga
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 const followUpLanguage = /\b(?:requir(?:e|es|ed)|need(?:s|ed)?|unavailable|missing|not (?:available|supplied|provided|recorded)|could not [\w-]+)\b/iu;
+const evidenceWordLimit = 15;
+const limitationWordLimit = 20;
+const nextStepVerbs = "ask|collect|compare|confirm|document|get|measure|obtain|provide|record|repeat|request|rerun|run|share|test|use|verify";
+const nextStep = new RegExp(`^(?:${nextStepVerbs})\\b`, "iu");
+const stepAfterSemicolon = new RegExp(`;\\s+(?=(?:${nextStepVerbs})\\b)`, "iu");
+const limitationLanguage = [
+  [/\b(?:author[- ]provided|author) artifacts\b/giu, "files from the authors"],
+  [/\bnetwork topology\b/giu, "network layout"],
+  [/\bworkload traces\b/giu, "records of what was run"],
+  [/\b(?:experimental|testbed) configuration\b/giu, "test settings"],
+  [/\btestbed\b/giu, "test setup"],
+  [/\b(?:raw|underlying) datasets?\b/giu, "original data"],
+  [/\badditional repetitions\b/giu, "more test runs"],
+  [/\bprior to\b/giu, "before"],
+  [/^obtain\b/iu, "Get"],
+] as const;
+
+function words(text: string) {
+  return text.match(/\S+/gu) ?? [];
+}
+
+function legacyLimitationBullets(note: string) {
+  const brief = Array.from(sentences.segment(note)).flatMap(({ segment }) => segment.split(stepAfterSemicolon))
+    .map(text => limitationLanguage.reduce((value, [pattern, wording]) => value.replace(pattern, wording), text.trim())
+      .replace(/^\p{Ll}/u, first => first.toUpperCase())
+      .replace(/([\p{L}\p{N}])$/u, "$1."))
+    .filter(text => text && words(text).length <= limitationWordLimit);
+  const actionable = brief.filter(text => nextStep.test(text) || followUpLanguage.test(text));
+  return actionable.length ? actionable : brief.slice(0, 1);
+}
+
+function AssessmentLimitations({ limitations, summaries }: { limitations: string[]; summaries?: string[] }) {
+  const bullets = summaries ?? limitations.flatMap(legacyLimitationBullets);
+  const showOriginal = bullets.length !== limitations.length || limitations.some((note, index) => note !== bullets[index]);
+  return <details>
+    <summary className={disclosure}>Assessment-wide limitations · {bullets.length || limitations.length}</summary>
+    {bullets.length ? <ul className="list-disc space-y-2 pb-2 pl-5 text-sm">
+      {bullets.map((bullet, index) => <li key={index}>{bullet}</li>)}
+    </ul> : null}
+    {showOriginal ? <details className="ml-5">
+      <summary className={disclosure}>Read the original limitation notes</summary>
+      <div className="space-y-2 pb-2 text-sm text-muted-foreground">
+        {limitations.map((note, index) => <p key={index} className="whitespace-pre-wrap">{note}</p>)}
+      </div>
+    </details> : null}
+  </details>;
+}
 
 function completionNotes(claimIds: string[], openClaims: Map<string, Claim>, waitingExperiments?: Map<string, string[]>) {
   const notes = new Set<string>();
@@ -90,53 +137,90 @@ function unrunNotes(experiment: Experiment, openClaims: Map<string, Claim>) {
   return { notes: prerequisites, noteLabel: prerequisites.length ? "Recorded prerequisites" : undefined };
 }
 
-function ClaimLimitations({ id, reason, claims, experiments, materialsOwner }: {
-  id: Claim["outcome"]; reason: string; claims: Claim[]; experiments: Experiment[]; materialsOwner?: MaterialsOwner;
+function briefFinding(finding: string, limit: number) {
+  const excerpts = Array.from(sentences.segment(finding), item => item.segment.trim())
+    .filter(sentence => sentence && words(sentence).length <= limit);
+  return excerpts.findLast(sentence => followUpLanguage.test(sentence)) ?? excerpts[0];
+}
+
+function measurementSummary(measurements: Run["measurements"]) {
+  if (!measurements.length) return "No measurements saved for this claim.";
+  const comparisons = measurements.filter(measurement => measurement.paper_value !== null);
+  if (!comparisons.length) return "No paper numbers were saved for comparison.";
+  if (comparisons.length < measurements.length) return "Some measurements had no paper numbers for comparison.";
+  if (comparisons.length === 1) {
+    const { observed_value, paper_value, units } = comparisons[0];
+    const observed = units === "count" ? String(observed_value) : `${observed_value} ${units}`;
+    const summary = `Measured ${observed} versus ${paper_value} in the paper.`;
+    return words(summary).length <= 11 ? summary : "Compared one measurement with the paper.";
+  }
+  return `Compared ${comparisons.length} measurements with the paper.`;
+}
+
+function evidenceBullet(title: string, reason: string) {
+  const titleWords = words(title);
+  const available = evidenceWordLimit - words(reason).length;
+  const name = titleWords.slice(0, available).join(" ");
+  const punctuation = titleWords.length > available ? "…" : /[.!?]$/u.test(name) ? "" : ".";
+  return `${name}${punctuation} ${reason}`;
+}
+
+function ClaimLimitations({ id, claims, experiments, byExperiment, unassigned, materialsOwner }: {
+  id: Claim["outcome"]; claims: Claim[]; experiments: Experiment[];
+  byExperiment: ExperimentEvidence["byExperiment"]; unassigned: Run[]; materialsOwner?: MaterialsOwner;
 }) {
-  const claimsById = new Map(claims.map(claim => [claim.id, claim]));
-  const linked = new Set<string>();
-  const groups = experiments.flatMap((experiment, index) => {
-    const findings = experiment.claim_ids.flatMap(id => {
-      const claim = claimsById.get(id);
-      if (!claim) return [];
-      linked.add(id);
-      return [claim];
-    });
-    return findings.length ? [{ experiment, index, findings }] : [];
-  });
-  const unlinked = claims.filter(claim => !linked.has(claim.id));
+  const indexedExperiments = experiments.map((experiment, index) => ({ experiment, index }));
 
   return <details>
-    <summary id={`skill-results-${id}`} className={`${disclosure} scroll-mt-24`}>{reason} · {claims.length} {claims.length === 1 ? "claim" : "claims"}</summary>
-    <div className="space-y-2 border-l pb-2 pl-4">
-      {groups.map(({ experiment, index, findings }) => <details key={skillExperimentHeadingId(index)}>
-        <summary className={disclosure}>{experiment.title}</summary>
-        <div className="space-y-2 border-l py-2 pl-4">
-          <ClaimFindings claims={findings} />
-          <div className="flex flex-wrap items-center gap-3">
-            {materialsOwner ? <AssessmentMaterialsDrawer {...materialsOwner} title={experiment.title}
-              claims={findings.map(({ id, claim }) => ({ id, claim }))} /> : null}
-            <a className="text-sm text-primary underline underline-offset-4" href={`#${skillExperimentHeadingId(index)}`}>
-              View experiment evidence
-            </a>
-          </div>
-        </div>
-      </details>)}
-      {unlinked.length ? <section aria-label="Claims without an experiment link" className="space-y-2 py-2">
-        <p className="text-sm font-medium">Claims without an experiment link</p>
-        <ClaimFindings claims={unlinked} />
-        {materialsOwner ? <AssessmentMaterialsDrawer {...materialsOwner} title="Claims without an experiment link"
-          claims={unlinked.map(({ id, claim }) => ({ id, claim }))} /> : null}
-      </section> : null}
+    <summary className={disclosure}>{claims.length} {skillClaimOutcomeLabel[id].toLowerCase()} {claims.length === 1 ? "claim" : "claims"}</summary>
+    <div id={`skill-results-${id}`} tabIndex={-1} className="scroll-mt-24 divide-y border-l pl-4">
+      {claims.map(claim => {
+        const title = claim.claim || claim.id;
+        const headingId = `skill-result-claim-${claim.id}`;
+        const claimExperiments = indexedExperiments.filter(({ experiment }) => experiment.claim_ids.includes(claim.id));
+        const standaloneRuns = unassigned.flatMap(run => {
+          const measurements = run.measurements.filter(measurement => measurement.claim_id === claim.id);
+          return measurements.length ? [{ run, measurements }] : [];
+        });
+        const groupCount = claimExperiments.length + standaloneRuns.length;
+        const finding = groupCount === 1 ? briefFinding(claim.finding, 11) : undefined;
+        return <section key={claim.id} aria-labelledby={headingId} className="space-y-2 py-3 text-sm">
+          <h4 id={headingId} className="font-medium">{title}</h4>
+          <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+            {claimExperiments.map(({ experiment, index }) => {
+              const target = skillExperimentHeadingId(index);
+              const saved = experiment.claim_evidence?.find(item => item.claim_id === claim.id);
+              const measurements = (byExperiment.get(experiment) ?? []).flatMap(run =>
+                run.measurements.filter(measurement => measurement.claim_id === claim.id));
+              const prerequisite = measurements.length ? undefined : recordedPrerequisites(experiment)
+                .find(note => followUpLanguage.test(note) && words(note).length <= 11);
+              const bullet = saved?.summary ?? evidenceBullet(experiment.title, prerequisite ?? finding ?? measurementSummary(measurements));
+              return <li key={target}><a href={`#${target}`} title={experiment.title} className={resultLink}>{bullet}</a></li>;
+            })}
+            {standaloneRuns.map(({ run, measurements }) => <li key={run.id}>
+              <a href={`#${skillRunHeadingId(run.id)}`} className={resultLink}>
+                {evidenceBullet(`Run ${run.id}`, finding ?? measurementSummary(measurements))}
+              </a>
+            </li>)}
+            {!groupCount ? <li>{briefFinding(claim.finding, evidenceWordLimit) ?? "No separate evidence was saved for this claim."}</li> : null}
+          </ul>
+          <details>
+            <summary className={disclosure}>Read the full finding</summary>
+            <p className="whitespace-pre-wrap">{claim.finding}</p>
+          </details>
+          {materialsOwner ? <AssessmentMaterialsDrawer {...materialsOwner} title={title} claims={[{ id: claim.id, claim: title }]} /> : null}
+        </section>;
+      })}
     </div>
   </details>;
 }
 
-export function SkillReproducibilitySummary({ summary, claims, runs, limitations, experiments, byExperiment, unassigned, materialsOwner }: {
+export function SkillReproducibilitySummary({ summary, claims, runs, limitations, limitationSummaries, experiments, byExperiment, unassigned, materialsOwner }: {
   summary: string;
   claims: Claim[];
   runs: Run[];
   limitations: string[];
+  limitationSummaries?: string[];
   experiments: Experiment[];
   byExperiment: ExperimentEvidence["byExperiment"];
   unassigned: Run[];
@@ -165,7 +249,7 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
   const claimIds = new Set(claims.map(claim => claim.id));
   const measuredClaims = new Set(runs.flatMap(run => run.measurements
     .map(measurement => measurement.claim_id).filter(id => claimIds.has(id)))).size;
-  const gaps = outcomes.flatMap(outcome => "reason" in outcome && claimsByOutcome[outcome.id].length
+  const gaps = outcomes.flatMap(outcome => outcome.id !== "reproduced" && claimsByOutcome[outcome.id].length
     ? [{ ...outcome, claims: claimsByOutcome[outcome.id] }] : []);
   const narrative = summary.trim();
   const brief = narrative.length <= 480 ? narrative : narrative.match(/^[\s\S]{1,479}[.!?](?=\s|$)/u)?.[0];
@@ -183,10 +267,20 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
       </div>
       {claims.length ? <dl aria-label="Recorded claim outcomes"
         className="grid grid-cols-2 gap-x-5 gap-y-3 border-y py-3 text-sm sm:grid-cols-4">
-        {outcomes.map(({ id, color }) => <div key={id} className="flex flex-col">
-          <dt className="order-2 text-muted-foreground">{skillClaimOutcomeLabel[id]}</dt>
-          <dd className={`text-2xl leading-tight font-semibold tabular-nums ${claimsByOutcome[id].length ? color : ""}`}>{claimsByOutcome[id].length}</dd>
-        </div>)}
+        {outcomes.map(({ id, color }) => {
+          const count = claimsByOutcome[id].length;
+          const label = skillClaimOutcomeLabel[id];
+          return <div key={id} className="relative flex flex-col">
+            <dt className="order-2 text-muted-foreground">
+              {id !== "reproduced" && count ? <a href={`#skill-results-${id}`}
+                aria-label={`View ${count} ${label.toLowerCase()} ${count === 1 ? "claim" : "claims"}`}
+                className="rounded-sm underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+                {label}
+              </a> : label}
+            </dt>
+            <dd className={`text-2xl leading-tight font-semibold tabular-nums ${count ? color : ""}`}>{count}</dd>
+          </div>;
+        })}
       </dl> : null}
       {claims.length || runs.length ? <div className={`grid gap-4 ${gaps.length ? "sm:grid-cols-2 sm:gap-6" : ""}`}>
         <section className="min-w-0 space-y-2" aria-labelledby="skill-summary-successes">
@@ -238,14 +332,10 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
     </section>
     {gaps.length || limitations.length ? <section className="space-y-1" aria-labelledby="skill-results-limitations">
       <h3 id="skill-results-limitations" className="font-medium">Limitations and discrepancies</h3>
-      {gaps.map(({ id, reason, claims: group }) => <ClaimLimitations key={id} id={id} reason={reason} claims={group} experiments={experiments}
+      {gaps.map(({ id, claims: group }) => <ClaimLimitations key={id} id={id} claims={group} experiments={experiments}
+        byExperiment={byExperiment} unassigned={unassigned}
         materialsOwner={id === "discrepant" ? undefined : materialsOwner} />)}
-      {limitations.length ? <details>
-        <summary className={disclosure}>Assessment-wide limitations · {limitations.length}</summary>
-        <ul className="list-disc space-y-2 pb-2 pl-5 text-sm">
-          {limitations.map((limitation, index) => <li key={index} className="whitespace-pre-wrap">{limitation}</li>)}
-        </ul>
-      </details> : null}
+      {limitations.length ? <AssessmentLimitations limitations={limitations} summaries={limitationSummaries} /> : null}
     </section> : null}
   </>;
 }
