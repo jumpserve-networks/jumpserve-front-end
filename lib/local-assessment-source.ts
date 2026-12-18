@@ -54,8 +54,16 @@ export type UploadedAssessmentRunProgress = {
   started_at: string | null;
   finished_at: string | null;
   max_experiment_minutes?: number | null;
+  last_checkpoint_saved_at?: string | null;
+  checkpoint_status?: UploadedAssessmentCheckpointStatus | null;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
 } & Partial<UploadedAssessmentTelemetry>;
+
+export type UploadedAssessmentCheckpointStatus = "saved" | "paused" | "recovering";
+
+export function isUploadedAssessmentCheckpointStatus(value: unknown): value is UploadedAssessmentCheckpointStatus {
+  return value === "saved" || value === "paused" || value === "recovering";
+}
 
 export function isUploadedAssessmentActivityKind(value: unknown): value is UploadedAssessmentActivityKind {
   return typeof value === "string" && Object.hasOwn(uploadedAssessmentActivityLabels, value);

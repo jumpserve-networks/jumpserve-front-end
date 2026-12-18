@@ -269,14 +269,42 @@ assessment ID. Public is selected when the uploader starts an assessment.
 Public results appear in the public assessment catalogue after completion.
 Private results are visible to the uploader. The uploaded PDF requires separate
 owner approval for public sharing. Repeating a start with the same assessment
-ID preserves its original visibility. Raw evidence and worker logs stay on
-the private coordinator under `uploaded-assessments/` in its runs directory.
+ID preserves its original visibility. Raw evidence and worker logs are private.
+The coordinator stores retained output under `uploaded-assessments/` in its runs directory.
 `View progress` shows elapsed time and timestamped milestones recorded through
 the active coordinator lease. During Generator execution, the worker sends a
 heartbeat every 30 seconds. A heartbeat is delayed after 90 seconds. Step 1
 and `get_uploaded_assessment` show worker reachability and the latest recorded
 activity separately. Telemetry stores only the latest timestamps and a fixed
 activity code. A failed run retains its last recorded stage and activity.
+
+### Resume uploaded assessments
+
+The uploaded-assessment coordinator copies changed workspace files to a private
+S3 checkpoint bucket as the worker runs. The campaign runner waits for a
+verified checkpoint between trials. The coordinator commits the index after
+the corresponding objects pass checksum verification. Step 1 shows when the
+last checkpoint was saved and when uploads are paused or recovery is underway.
+
+A replacement worker uses the original assessment ID, Generator guidance,
+frozen conditions, and experiment deadline. It verifies existing trial receipts
+before reusing observations and runs the remaining trials. If the final report
+was checkpointed, the coordinator can retry validation and saving without a
+replacement worker. It makes up to three attempts under the same deadline.
+
+The encrypted evidence disk is separate from the Codex session volume.
+It stays available after an interrupted run and can be reattached in its
+original Availability Zone. The coordinator removes successfully finalized
+disks and sweeps unused recovery disks after seven days. The private S3
+checkpoint objects expire after 30 days.
+
+Before releasing the coordinator, apply
+`202612180001_jumpserve_assessment_checkpoints.sql` and deploy the
+`JumpServeUploadedAssessmentCheckpoints` CloudFormation stack from
+`assessment-checkpoints.json` in `jumpserve-infra`. Set `JUMPSERVE_UPLOADED_ASSESSMENT_CHECKPOINT_BUCKET` in
+`/etc/jumpserve-uploaded-assessment.env` to the
+`UploadedAssessmentCheckpointBucketName` output. Keep this bucket available
+only to the coordinator and authorized operators.
 
 ### Retry validation and saving
 

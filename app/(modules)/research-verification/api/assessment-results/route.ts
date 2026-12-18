@@ -2,9 +2,9 @@ import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult } from "@/lib/jumpserve-mcp-store";
+import { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
-import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
+import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentCheckpointStatus, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
@@ -58,7 +58,8 @@ export async function POST(request: Request) {
 
   if (action === "claim_uploaded_assessment" || action === "claim_uploaded_finalization" || action === "finish_uploaded_assessment" ||
       action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||
-      action === "record_uploaded_assessment_telemetry" || action === "record_uploaded_primary_claims") {
+      action === "record_uploaded_assessment_telemetry" || action === "record_uploaded_primary_claims" ||
+      action === "update_uploaded_checkpoint") {
     const { lease_id } = input;
     try {
       if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
@@ -79,7 +80,19 @@ export async function POST(request: Request) {
           input.supports_materials === true && input.supports_primary_claims === true && input.supports_experiment_time === true) {
         return reply({ job: await claimUploadedAssessment(lease_id, true, true, true) });
       }
+      if (action === "claim_uploaded_assessment" &&
+          fields === "action,lease_id,supports_checkpoints,supports_experiment_time,supports_materials,supports_primary_claims" &&
+          input.supports_checkpoints === true && input.supports_experiment_time === true &&
+          input.supports_materials === true && input.supports_primary_claims === true) {
+        return reply({ job: await claimUploadedAssessment(lease_id, true, true, true, true) });
+      }
       if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
+      if (action === "update_uploaded_checkpoint" && fields === "action,assessment_id,at,lease_id,retry,state" &&
+          (input.at === null || (input.state === "saved" && isWorkerTelemetryTimestamp(input.at))) &&
+          (input.state === null || isUploadedAssessmentCheckpointStatus(input.state)) && typeof input.retry === "boolean") {
+        const recorded = await updateUploadedCheckpoint(assessment_id, lease_id, input.at, input.state, input.retry);
+        return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease is unavailable." }, 409);
+      }
       if (action === "claim_uploaded_finalization" && fields === "action,assessment_id,lease_id") {
         return reply({ claimed: await claimUploadedFinalization(assessment_id, lease_id) });
       }

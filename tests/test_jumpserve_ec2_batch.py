@@ -39,6 +39,24 @@ def archive_stream(name, data=b"sample", kind=tarfile.REGTYPE):
 
 
 class Ec2BatchTest(unittest.TestCase):
+    def test_only_uploaded_evidence_survives_worker_termination(self):
+        session = "vol-" + "a" * 17
+        previous = "vol-" + "b" * 17
+        assessment = "ea25695e-54cd-4939-9fb2-74b47c5966f3"
+        settings = ("ssh-ed25519 public-fixture", "JumpServeExperimentWorkload-SSM", "t3.medium", session, "us-east-1a")
+        worker = batch.template(*settings, checkpoint_assessment=assessment)["Resources"]["Worker"]["Properties"]
+        root, evidence = worker["BlockDeviceMappings"]
+        self.assertTrue(root["Ebs"]["DeleteOnTermination"])
+        self.assertTrue(evidence["Ebs"]["Encrypted"])
+        self.assertFalse(evidence["Ebs"]["DeleteOnTermination"])
+        # The deployed worker role allows encrypted launch volumes up to 20 GiB.
+        self.assertEqual(evidence["Ebs"]["VolumeSize"], 20)
+        self.assertEqual(worker["Volumes"], [{"Device": "/dev/sdf", "VolumeId": session}])
+        resumed = batch.template(*settings, checkpoint_assessment=assessment, retained_volume=previous)
+        resumed = resumed["Resources"]["Worker"]["Properties"]
+        self.assertEqual(resumed["BlockDeviceMappings"], [root])
+        self.assertEqual(resumed["Volumes"][1], {"Device": batch.EVIDENCE_DEVICE, "VolumeId": previous})
+
     def test_worker_progress_probe_reads_new_bytes_only_and_keeps_the_exit_status(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)

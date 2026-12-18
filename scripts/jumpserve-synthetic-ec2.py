@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 
@@ -29,6 +30,15 @@ ARCHIVE_LIMIT = 512 * 1024 * 1024
 MAX_FILES = 10_000
 UPLOADED_WORKER_SERVICE = "jumpserve-uploaded-worker"
 ACTIVITY_CHUNK = 512 * 1024
+EVIDENCE_DEVICE = "/dev/sdg"
+EVIDENCE_DISK_GIB = 20
+CHECKPOINT_HELPER = Path(__file__).with_name("jumpserve-assessment-checkpoint.py")
+CHECKPOINT_SPEC = importlib.util.spec_from_file_location("assessment_checkpoint", CHECKPOINT_HELPER)
+checkpoint = importlib.util.module_from_spec(CHECKPOINT_SPEC)
+CHECKPOINT_SPEC.loader.exec_module(checkpoint)
+LEASE_SPEC = importlib.util.spec_from_file_location("assessment_aws_lease", LEASE)
+lease_tool = importlib.util.module_from_spec(LEASE_SPEC)
+LEASE_SPEC.loader.exec_module(lease_tool)
 BOOTSTRAP = """#!/bin/bash
 set -eu
 install -d -m 700 -o ec2-user -g ec2-user /home/ec2-user/.ssh
@@ -53,7 +63,8 @@ touch /run/jumpserve-batch-ready
 """
 
 
-def template(public_key, instance_profile, instance_type, volume=None, zone=None, subnet=None, security_group=None):
+def template(public_key, instance_profile, instance_type, volume=None, zone=None, subnet=None, security_group=None,
+             checkpoint_assessment=None, retained_volume=None):
     """Build a leased SSM worker in its own VPC or the configured training subnet."""
     ref = lambda name: {"Ref": name}
     resources = {
@@ -98,6 +109,16 @@ def template(public_key, instance_profile, instance_type, volume=None, zone=None
     if volume:
         resources["Subnet"]["Properties"]["AvailabilityZone"] = zone
         resources["Worker"]["Properties"]["Volumes"] = [{"Device": "/dev/sdf", "VolumeId": volume}]
+    if checkpoint_assessment:
+        worker = resources["Worker"]["Properties"]
+        worker["Tags"].extend([{"Key": "JumpServeCheckpointWorker", "Value": "true"},
+                               {"Key": "JumpServeAssessment", "Value": checkpoint_assessment}])
+        if retained_volume:
+            worker["Volumes"].append({"Device": EVIDENCE_DEVICE, "VolumeId": retained_volume})
+        else:
+            worker["BlockDeviceMappings"].append({"DeviceName": EVIDENCE_DEVICE, "Ebs": {
+                "Encrypted": True, "VolumeType": "gp3", "VolumeSize": EVIDENCE_DISK_GIB, "DeleteOnTermination": False,
+            }})
     if subnet:
         worker = resources["Worker"]
         worker.pop("DependsOn")
@@ -223,7 +244,7 @@ sys.stdout.buffer.write(json.dumps({'status': status, 'more': len(chunk) > limit
     return status, more, chunk
 
 
-def run_detached_worker(argv, command, activity, remaining):
+def run_detached_worker(argv, command, activity, remaining, save_checkpoint=None):
     """Run on the worker independently of SSH and resume the activity read after disconnects."""
     worker = ("umask 077; touch worker.started || exit 1; "
               f"( {command} ) > worker.activity 2>> worker.log; result=$?; "
@@ -247,12 +268,14 @@ def run_detached_worker(argv, command, activity, remaining):
         raise RuntimeError("Could not start the detached assessment worker.")
 
     offset = 0
+    last_contact = time.monotonic()
     while remaining() > 1:
         try:
             result = capture_worker_activity(argv, offset, min(remaining(), 25))
         except subprocess.TimeoutExpired:
             result = None
         if result is not None:
+            last_contact = time.monotonic()
             status, more, chunk = result
             activity.write(chunk)
             activity.flush()
@@ -261,6 +284,10 @@ def run_detached_worker(argv, command, activity, remaining):
                 continue
             if status is not None:
                 return status
+        elif save_checkpoint and time.monotonic() - last_contact > 120:
+            raise checkpoint.CheckpointError("Lost contact with the checkpointed worker.")
+        if save_checkpoint:
+            save_checkpoint()
         time.sleep(min(remaining(), 15))
     raise RuntimeError("The leased worker expired before the assessment could be collected.")
 
@@ -300,12 +327,209 @@ def ssh_stream_terminal(argv, command, timeout, activity):
                 pending.extend(lines[-1])
 
 
-def report_activity(stage, kind):
+def report_activity(stage, kind, **fields):
     try:
         with (stage / "activity.jsonl").open("a", encoding="utf-8") as log:
-            log.write(json.dumps({"kind": kind, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+            log.write(json.dumps({"kind": kind, "at": datetime.now(timezone.utc).isoformat(), **fields}) + "\n")
     except OSError:
         print("Could not record worker activity.", file=sys.stderr)
+
+
+def coordinator_ec2(region, operation, *arguments):
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID",
+                          "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}}
+    env["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"] = "true"
+    result = subprocess.run(["aws", "--region", region, "--no-cli-pager", "--output", "json", "ec2",
+                             operation, *arguments], capture_output=True, timeout=40, env=env)
+    if result.returncode:
+        raise checkpoint.CheckpointError(f"Evidence disk operation {operation} failed.")
+    return json.loads(result.stdout or "{}")
+
+
+def retire_evidence(region, assessment=None):
+    filters = ["Name=tag:JumpServeCheckpointWorker,Values=true", "Name=status,Values=available"]
+    if assessment:
+        if not checkpoint.UUID.fullmatch(assessment):
+            raise ValueError("A valid assessment ID is required to retire its evidence disk.")
+        filters.append(f"Name=tag:JumpServeAssessment,Values={assessment}")
+    disks = coordinator_ec2(region, "describe-volumes", "--filters", *filters)["Volumes"]
+    for disk in disks:
+        created = datetime.fromisoformat(disk["CreateTime"].replace("Z", "+00:00"))
+        if disk["Encrypted"] and disk["Size"] == EVIDENCE_DISK_GIB and (
+            assessment or datetime.now(timezone.utc) - created > timedelta(days=7)
+        ):
+            coordinator_ec2(region, "delete-volume", "--volume-id", disk["VolumeId"])
+
+
+def previous_evidence_disk(args):
+    filters = ["Name=tag:JumpServeCheckpointWorker,Values=true",
+               f"Name=tag:JumpServeAssessment,Values={args.assessment_id}"]
+    instances = coordinator_ec2(args.region, "describe-instances", "--filters", *filters,
+                               "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down")
+    for reservation in instances["Reservations"]:
+        for worker in reservation["Instances"]:
+            tags = {tag["Key"]: tag["Value"] for tag in worker["Tags"]}
+            arn = tags.get("aws:cloudformation:stack-id", "")
+            stack_id = re.fullmatch(
+                rf"arn:aws:cloudformation:{re.escape(args.region)}:{lease_tool.ACCOUNT}:stack/(JumpServeExperiment-[a-f0-9]{{32}})/[a-f0-9-]{{36}}",
+                arn,
+            )
+            if not stack_id:
+                raise checkpoint.CheckpointError("The previous worker lease could not be verified.")
+            record, = lease_tool.aws(args.profile, args.region, "cloudformation", "describe-stacks", StackName=arn)["Stacks"]
+            lease_tags = {tag["Key"]: tag["Value"] for tag in record["Tags"]}
+            if lease_tags.get("JumpServeAssessment") != args.assessment_id or lease_tags.get("JumpServeLease") != stack_id[1]:
+                raise checkpoint.CheckpointError("The previous worker lease does not belong to this assessment.")
+            stack = {"region": args.region, "name": stack_id[1], "id": arn, "create_attempted": True,
+                     "schedule_attempted": True}
+            lease = {"profile": args.profile, "assessment_id": args.assessment_id, "account": lease_tool.ACCOUNT,
+                     "expires_at": lease_tags["JumpServeExpiresAt"].removesuffix("Z"), "stacks": [stack]}
+            lease_tool.validate_lease(lease)
+            lease_tool.clean_stack(lease, stack)
+    disks = coordinator_ec2(args.region, "describe-volumes", "--filters", *filters,
+                             "Name=status,Values=available", "Name=tag:JumpServeEvidenceReady,Values=true")
+    matching = [disk for disk in disks["Volumes"]
+                if disk["AvailabilityZone"] == args.worker_zone and disk["Encrypted"] and disk["Size"] == EVIDENCE_DISK_GIB]
+    if len(matching) > 1:
+        raise checkpoint.CheckpointError("The previous assessment has multiple recovery disks.")
+    return matching[0]["VolumeId"] if matching else None
+
+
+def mount_evidence(argv, instance, region, retained, stage, remaining):
+    devices = coordinator_ec2(region, "describe-instances", "--instance-ids", instance,
+                             "--query", "Reservations[].Instances[].BlockDeviceMappings[]")
+    disk, = [device["Ebs"]["VolumeId"] for device in devices if device["DeviceName"] == EVIDENCE_DEVICE]
+    if not re.fullmatch(r"vol-[0-9a-f]{17}", disk) or (retained and retained != disk):
+        raise checkpoint.CheckpointError("The worker did not attach the expected evidence disk.")
+    (stage / "evidence-volume").write_text(disk)
+    serial = disk.replace("-", "")
+    device = f"/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_{serial}"
+    format_disk = "" if retained else f"sudo mkfs.ext4 -q {device} && "
+    commands = (
+        f"cd {REMOTE} && "
+        f"for n in {shlex.join([str(n) for n in range(20)])}; do test -b {device} && break; sleep 1; done && "
+        f"test -b {device} && {format_disk}"
+        "mv case case-input && mkdir case && "
+        f"sudo mount -o nodev,nosuid {device} case && sudo chown ec2-user:ec2-user case && "
+        "mkdir -p case/generator case/hosted-checkpoint case/checkpoint-control && "
+        "touch case/paper.pdf && sudo mount --bind case-input/paper.pdf case/paper.pdf && "
+        "sudo mount -o remount,bind,ro case/paper.pdf && "
+        "for name in author-artifacts assessment-materials; do "
+        'if test -d "case-input/$name"; then mkdir -p "case/$name" && '
+        'sudo mount --bind "case-input/$name" "case/$name" && '
+        'sudo mount -o remount,bind,ro "case/$name" || exit 1; fi; done'
+    )
+    if ssh_command(argv, commands, min(50, remaining())):
+        raise checkpoint.CheckpointError("Could not mount the encrypted assessment evidence disk.")
+    if not retained:
+        coordinator_ec2(region, "create-tags", "--resources", disk, "--tags", "Key=JumpServeEvidenceReady,Value=true")
+
+
+class WorkerCheckpoints:
+    def __init__(self, argv, stage, case_dir, config, scratch, remaining):
+        self.argv, self.stage, self.scratch, self.remaining = argv, stage, scratch, remaining
+        self.case = case_dir
+        self.store = checkpoint.Checkpoints(checkpoint.S3(config["bucket"], config["assessment"], config["region"]))
+        self.store.load(scratch)
+        self.baseline = self.store.index["files"]
+        self.next_sync = 0
+        self.paused = False
+
+    def seed(self):
+        if not self.baseline:
+            return
+        self.store.restore(self.case, self.scratch)
+        with process_group(["tar", "-cf", "-", "-C", str(self.case), "."], stdout=subprocess.PIPE) as source:
+            if ssh_command(self.argv, f"cd {REMOTE}/case && tar --skip-old-files -xf -",
+                           min(600, self.remaining()), source=source.stdout):
+                raise checkpoint.CheckpointError("Could not restore verified files to the worker.")
+            if source.wait(timeout=10):
+                raise checkpoint.CheckpointError("Could not read the verified checkpoint for the worker.")
+        shutil.rmtree(self.case)
+
+    def save(self, *, final=False, force=False):
+        now = time.monotonic()
+        if not force and now < self.next_sync:
+            return
+        self.next_sync = now + 20
+        baseline = json.dumps(self.baseline, separators=(",", ":")).encode()
+        try:
+            command = f"cd {REMOTE} && python3 -B assessment-checkpoint.py pack case"
+            with process_group([*self.argv, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL) as child:
+                def interrupt_transfer():
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                timer = threading.Timer(min(300, self.remaining()), interrupt_transfer)
+                timer.start()
+                try:
+                    child.stdin.write(baseline)
+                    child.stdin.close()
+                    transfer = checkpoint.CheckpointParts(child.stdout, self.store.store, self.scratch)
+                    files, requests = checkpoint.verify_transfer(transfer, self.baseline)
+                    if child.wait(timeout=10):
+                        raise checkpoint.CheckpointError("The worker could not export a stable checkpoint.")
+                finally:
+                    timer.cancel()
+                    timer.join()
+            if final and "generator/jumpserve-assessment.json" not in files:
+                raise checkpoint.CheckpointError("The final checkpoint has no assessment report.")
+            changed = self.baseline != files
+            at = self.store.commit(transfer.finish() if changed else [], files, self.scratch, final=final)
+            self.baseline = files
+            if changed or final:
+                report_activity(self.stage, "checkpoint_saved", saved_at=at)
+            if requests and at:
+                for offset in range(0, len(requests), 100):
+                    tokens = shlex.join(requests[offset:offset + 100])
+                    if ssh_command(self.argv, f"cd {REMOTE}/case/checkpoint-control && touch -- {tokens}",
+                                   min(25, self.remaining())):
+                        raise checkpoint.CheckpointError("The worker could not acknowledge its saved checkpoint.")
+            if self.paused:
+                report_activity(self.stage, "checkpoint_saved", saved_at=at)
+                self.paused = False
+        except checkpoint.CheckpointConflict:
+            raise
+        except (checkpoint.CheckpointError, OSError, ValueError, KeyError, tarfile.TarError,
+                subprocess.SubprocessError) as error:
+            bounded = str(error) if isinstance(error, checkpoint.CheckpointError) else "Checkpoint transfer or verification failed."
+            print(bounded, file=sys.stderr)
+            if not self.paused:
+                report_activity(self.stage, "checkpoint_paused")
+                self.paused = True
+            if force:
+                raise checkpoint.CheckpointError(bounded) from None
+
+
+def run_checkpointed_worker(argv, command, stage, instance, remaining):
+    config = json.loads((stage / "checkpoint-config.json").read_bytes())
+    with tempfile.TemporaryDirectory(prefix=".checkpoint-", dir=stage) as directory:
+        scratch = Path(directory)
+        mount_evidence(argv, instance, config["region"], config.get("retained_volume"), stage, remaining)
+        sync = WorkerCheckpoints(argv, stage, scratch / "case", config, scratch, remaining)
+        if not config.get("retained_volume"):
+            sync.seed()
+        try:
+            with (stage / "activity.jsonl").open("ab") as activity:
+                status = run_detached_worker(argv, command, activity, remaining, sync.save)
+        except (checkpoint.CheckpointError, RuntimeError, OSError):
+            with suppress(checkpoint.CheckpointError):
+                sync.save(force=True)
+            raise
+        report_activity(stage, "results_collecting")
+        if ssh_command(argv, f"cd {REMOTE} && "
+                       "for log in worker build; do if test -f \"$log.log\"; then "
+                       'tail -c 65536 -- "$log.log" > "case/hosted-$log.log"; fi; done',
+                       min(20, remaining())):
+            print("Could not retain the private worker diagnostic logs.", file=sys.stderr)
+        sync.save(final=status == 0, force=True)
+        if status:
+            raise checkpoint.CheckpointError("The assessment worker stopped before producing a final result.")
+        retained = stage / "retrieved"
+        retained.mkdir(mode=0o700)
+        sync.store.restore(sync.case, scratch)
+        sync.case.rename(retained / "case")
 
 
 def wait_for_forward(tunnel, port, timeout):
@@ -430,9 +654,19 @@ def worker_driver(stage, role, auth, volume, terminal=False, detached=False):
         try:
             report_activity(stage, "environment_building")
             command = f"cd {REMOTE} && {build} > build.log 2>&1 && node-24 worker.mjs --chatgpt-volume 2> worker.log"
+            durable = (stage / "checkpoint-config.json").is_file()
+            if durable:
+                try:
+                    run_checkpointed_worker(argv, command, stage, instance_id, remaining)
+                except (checkpoint.CheckpointError, OSError, ValueError, RuntimeError, subprocess.SubprocessError,
+                        tarfile.TarError) as error:
+                    reason = str(error) if isinstance(error, checkpoint.CheckpointError) else "The checkpointed worker was interrupted."
+                    (stage / "checkpoint-failure").write_text(reason)
+                    raise checkpoint.CheckpointError(reason) from None
             if detached:
-                with (stage / "activity.jsonl").open("ab") as activity:
-                    status = run_detached_worker(argv, command, activity, remaining)
+                if not durable:
+                    with (stage / "activity.jsonl").open("ab") as activity:
+                        status = run_detached_worker(argv, command, activity, remaining)
             else:
                 try:
                     activity = (stage / "activity.jsonl").open("ab")
@@ -451,6 +685,9 @@ def worker_driver(stage, role, auth, volume, terminal=False, detached=False):
                     ssh_command(argv, stop, min(25, remaining()))
             if ssh_command(argv, "sudo umount /mnt/jumpserve-codex", min(30, remaining())):
                 raise RuntimeError("Could not unmount the Codex credential volume before worker teardown.")
+        if durable:
+            report_activity(stage, "worker_completed")
+            return
     else:
         status = ssh_command(argv, f"cd {REMOTE} && {build} > build.log 2>&1 && node-24 worker.mjs > worker.log 2>&1",
                              remaining(), data=key + b"\n")
@@ -491,6 +728,9 @@ def main():
     driver.add_argument("volume", nargs="?")
     driver.add_argument("--terminal", action="store_true")
     driver.add_argument("--detached", action="store_true")
+    retire = subcommands.add_parser("retire-checkpoint-disks")
+    retire.add_argument("region", choices=("us-east-1",))
+    retire.add_argument("--assessment")
     for action in ("check", "run"):
         command = subcommands.add_parser(action)
         command.add_argument("--profile", required=True)
@@ -509,8 +749,12 @@ def main():
             command.add_argument("--worker-security-group")
             command.add_argument("--terminal", action="store_true")
             command.add_argument("--detached", action="store_true")
+            command.add_argument("--checkpoint-bucket")
     args = parser.parse_args()
     os.umask(0o077)
+    if args.action == "retire-checkpoint-disks":
+        retire_evidence(args.region, args.assessment)
+        return
     if getattr(args, "detached", False) and (args.role != "generator" or args.terminal or
             (args.auth if args.action == "driver" else args.codex_auth) != "worker-chatgpt"):
         raise ValueError("Detached stages require a worker-hosted Generator without a terminal stream.")
@@ -561,9 +805,18 @@ def main():
     identity = stage / "identity"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(identity)], check=True, timeout=15)
     public_key = identity.with_suffix(".pub").read_text().strip()
+    retained = None
+    if args.checkpoint_bucket:
+        if not args.detached or not re.fullmatch(r"[a-z0-9-]{3,63}", args.checkpoint_bucket):
+            raise ValueError("Durable checkpoints require a detached uploaded assessment and a private bucket.")
+        retained = previous_evidence_disk(args)
+        config = {"bucket": args.checkpoint_bucket, "assessment": args.assessment_id, "region": args.region,
+                  "retained_volume": retained}
+        (stage / "checkpoint-config.json").write_text(json.dumps(config))
     (stage / "testbed.json").write_text(json.dumps(template(public_key, args.instance_profile, args.instance_type,
                                                           args.worker_auth_volume, args.worker_zone,
-                                                          args.worker_subnet, args.worker_security_group)))
+                                                          args.worker_subnet, args.worker_security_group,
+                                                          args.assessment_id if args.checkpoint_bucket else None, retained)))
     input_archive(stage / "payload", stage / "input.tar.gz")
     if args.codex_auth == "worker-chatgpt":
         report_activity(stage, "worker_provisioning")

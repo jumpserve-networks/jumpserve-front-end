@@ -27,7 +27,7 @@ function hasCampaign(bytes) {
   }
 }
 
-async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal) {
+async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal, durableCheckpoint) {
   const candidate = join(checkpointDirectory, '.campaign-protocol.json');
   await writeFile(candidate, bytes, { flag: 'wx', mode: 0o400 });
   const valid = await runFile('python3', ['-B', evidenceChecker, '--protocol-only', candidate],
@@ -35,6 +35,10 @@ async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker,
   await rm(candidate, { force: true });
   if (!valid || signal?.aborted) return;
   const digest = protocolDigest(bytes);
+  if (durableCheckpoint) {
+    await writeFile(join(durableCheckpoint, protocolFile), bytes, { flag: 'wx', mode: 0o400, flush: true });
+    await writeFile(join(durableCheckpoint, 'campaign-protocol.sha256'), digest, { flag: 'wx', mode: 0o400, flush: true });
+  }
   await writeFile(candidate, digest, { flag: 'wx', mode: 0o400 });
   await rename(candidate, join(checkpointDirectory, 'campaign-protocol.sha256'));
   return digest;
@@ -53,27 +57,48 @@ async function hasLauncherQualification(output, bytes) {
   return qualified.some(Boolean);
 }
 
-async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal, requireQualification) {
+async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal, requireQualification, durableCheckpoint) {
+  if (durableCheckpoint) {
+    const previous = await readAssessmentFileBytes(join(durableCheckpoint, protocolFile), maxProtocolBytes).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (previous) {
+      const current = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes);
+      if (!previous.equals(current)) throw new Error('The resumed campaign differs from its frozen protocol.');
+      const digest = protocolDigest(previous);
+      await writeFile(join(checkpointDirectory, 'campaign-protocol.sha256'), digest, { flag: 'wx', mode: 0o400 });
+      return digest;
+    }
+  }
   while (!signal.aborted) {
     const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
     if (bytes && hasCampaign(bytes) && (!requireQualification || await hasLauncherQualification(output, bytes))) {
-      const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal);
+      const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal, durableCheckpoint);
       if (digest) return digest;
     }
     await delay(250, undefined, { signal }).catch(() => {});
   }
 }
 
-async function withFrozenInventory(output, checkpointDirectory, onActivity, generate) {
+async function withFrozenInventory(output, checkpointDirectory, onActivity, generate, durableCheckpoint) {
   const stop = new AbortController();
   const freeze = async () => {
+    const retained = durableCheckpoint && join(durableCheckpoint, primaryInventoryFile);
+    const previous = retained && await readPrimaryClaimFile(retained).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
     const path = join(output, primaryInventoryFile);
     while (!stop.signal.aborted) {
-      const inventory = await readPrimaryClaimFile(path).then(parsePrimaryClaimInventory).catch(() => null);
+      const inventory = previous ? parsePrimaryClaimInventory(previous)
+        : await readPrimaryClaimFile(path).then(parsePrimaryClaimInventory).catch(() => null);
       if (inventory) {
         const staged = join(checkpointDirectory, '.inventory');
         const frozen = join(checkpointDirectory, primaryInventoryFile);
         await writeFile(staged, JSON.stringify(inventory), { flag: 'wx', mode: 0o400 });
+        if (durableCheckpoint && !previous) {
+          await writeFile(join(durableCheckpoint, primaryInventoryFile), JSON.stringify(inventory),
+            { flag: 'wx', mode: 0o400, flush: true });
+        }
         await rename(staged, frozen);
         onActivity({ kind: 'primary_claim_inventory', inventory });
         return inventory;
@@ -177,8 +202,8 @@ async function finalize({ original, candidate, checkpointDirectory, inventory, i
 }
 
 export async function runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs, onActivity }) {
-  const deadline = Date.now() + timeoutMs;
-  const reserve = Math.min(5 * 60_000, Math.floor(timeoutMs / 5));
+  const deadline = Math.min(Date.now() + timeoutMs, input.assessmentDeadline ?? Infinity);
+  const reserve = Math.min(5 * 60_000, Math.floor(Math.max(0, deadline - Date.now()) / 5));
   const workspace = dirname(input.output);
   const checkpointDirectory = await mkdtemp(join(workspace, '.claim-checkpoint-'));
   let repairDirectory;
@@ -195,13 +220,27 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
     }
     const stop = new AbortController();
     const frozen = input.primaryClaimTracking
-      ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal, input.requireLauncherQualification)
+      ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal, input.requireLauncherQualification,
+        input.durableCheckpoint)
         .then(digest => ({ digest }), error => ({ error }))
       : Promise.resolve({});
     let inventory;
     try {
+      const retainedReport = input.durableCheckpoint && await readPrimaryClaimFile(join(workspace, hostedFinalizationFile))
+        .catch(error => { if (error.code !== 'ENOENT') throw error; });
       inventory = await withFrozenInventory(input.output, checkpointDirectory, onActivity,
-        () => workers.generate({ ...input, checkpointDirectory, deadline: deadline - reserve }));
+        async () => {
+          if (retainedReport) {
+            const report = join(input.output, reportFile);
+            try {
+              await verifyHostedEvidence(evidenceChecker, deadline, report);
+              return;
+            } catch (error) {
+              if (!(error instanceof ReportValidationError)) throw error;
+            }
+          }
+          await workers.generate({ ...input, checkpointDirectory, deadline: deadline - reserve });
+        }, input.durableCheckpoint);
     } finally {
       stop.abort();
       await frozen;
@@ -220,7 +259,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
           if (failure.code === 'ENOENT') return [];
           throw failure;
         });
-        if (evidence.length || !await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker)) {
+        if (evidence.length || !await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, undefined, input.durableCheckpoint)) {
           throw new Error('The hosted experiment campaign must be checkpointed before measuring.');
         }
         frozenProtocolSha256 = protocolDigest(bytes);
@@ -231,8 +270,19 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
     });
     const { size: paperBytes } = await stat(input.paper);
     if (input.primaryClaimTracking) {
-      await writeFile(join(workspace, hostedFinalizationFile),
-        JSON.stringify({ inventory, frozenProtocolSha256 }), { flag: 'wx', mode: 0o600, flush: true });
+      const checkpoint = { inventory, frozenProtocolSha256 };
+      const filename = join(workspace, hostedFinalizationFile);
+      if (input.durableCheckpoint) {
+        const previous = await readPrimaryClaimFile(filename).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (previous && canonicalJson(previous) !== canonicalJson(checkpoint)) {
+          throw new Error('The assessment finalization record differs from the retained checkpoint.');
+        }
+        if (!previous) await writeFile(filename, JSON.stringify(checkpoint), { flag: 'wx', mode: 0o600, flush: true });
+      } else {
+        await writeFile(filename, JSON.stringify(checkpoint), { flag: 'wx', mode: 0o600, flush: true });
+      }
     }
     const options = { original, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline };
     try {

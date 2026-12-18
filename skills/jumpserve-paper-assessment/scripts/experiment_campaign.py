@@ -13,6 +13,7 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
 import time
+from uuid import uuid4
 
 from check_experiment_evidence import (
     MAX_OBSERVATION_BYTES, TRIAL_ENVIRONMENTS, campaign_collector_failure, campaign_path, campaign_pilots, campaign_raw_receipt,
@@ -22,6 +23,27 @@ from campaign_collection import collect_trial, register_collector, save_capture
 from claim_preflight import approved_files, planned_acquisitions, read_capabilities, readiness, save_checkpoint
 
 MAX_INPUT_BYTES = 128 * 1024 * 1024
+CHECKPOINT_CONTROL = Path("/checkpoint-control")
+CHECKPOINT_WORKSPACE = Path("/work")
+
+
+def wait_for_durable_checkpoint(deadline, *, request=False):
+    """The isolated executor can request a save, while only the coordinator can acknowledge it."""
+    if not CHECKPOINT_CONTROL.is_dir():
+        return True
+    requests = CHECKPOINT_WORKSPACE / ".checkpoint-requests"
+    requests.mkdir(mode=0o700, exist_ok=True)
+    if request:
+        (requests / uuid4().hex).touch(exist_ok=False)
+    for pending in requests.iterdir():
+        if len(pending.name) != 32 or any(char not in "0123456789abcdef" for char in pending.name):
+            continue
+        while not (CHECKPOINT_CONTROL / pending.name).is_file():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.5)
+        pending.unlink(missing_ok=True)
+    return True
 
 
 def timestamp():
@@ -171,6 +193,8 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
     errors = {}
     pending.sort(key=lambda trial: trial["id"] not in pilots)
     stopped = "collector-repair-required" if collector and campaign_collector_failure(root, experiment, version, retained) else None
+    if pending and not stopped and not wait_for_durable_checkpoint(deadline, request=True):
+        stopped = "checkpoint-unavailable"
     with TemporaryDirectory(prefix=".campaign-input-", dir=root) as temporary:
         snapshot = Path(temporary)
         staged = False
@@ -178,6 +202,9 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
             trial_id = trial["id"]
             if stopped:
                 errors[trial_id] = stopped
+                continue
+            if not wait_for_durable_checkpoint(deadline):
+                stopped = errors[trial_id] = "checkpoint-unavailable"
                 continue
             relative = output / trial_id
             captured = campaign_raw_receipt(root, experiment, trial, digest, retained) if collector else None
@@ -197,12 +224,18 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
                         stage_inputs(source, experiment, snapshot)
                         staged = True
                     completed, failure = run_trial(root, snapshot, relative, experiment, trial, digest, environment, image)
+                    if completed and collector and not wait_for_durable_checkpoint(deadline, request=True):
+                        stopped = errors[trial_id] = "checkpoint-unavailable"
+                        continue
                 if completed and collector:
                     if time.monotonic() + collector_time <= deadline:
                         completed, failure = collect_trial(root, experiment, trial, digest, collector, retained, trial_process)
                     else:
                         completed, failure = None, "insufficient-time"
             if completed:
+                if not wait_for_durable_checkpoint(deadline, request=True):
+                    stopped = errors[trial_id] = "checkpoint-unavailable"
+                    continue
                 results[trial_id] = completed[1]
                 observed_starts.append(completed[0]["started_at"])
             else:

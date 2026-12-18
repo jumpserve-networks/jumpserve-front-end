@@ -146,6 +146,7 @@ export function containerCodexSession(role, input, workflowFiles, model, persist
           'Keep the protocol as a draft during setup. Use experiment_campaign.py --qualify-launcher --protocol <draft> with the draft digest to validate the real launcher and collection pipeline on the chosen guest. ' +
           'Fix startup failures in the draft and repeat qualification, then publish the exact qualified bytes as experiment-protocol.json and wait for the hosted checkpoint before measuring. ' +
           'The linux-accelerated profile uses the offline helper with --accelerator kvm. For independent trials, freeze a campaign and run experiment_campaign.py to retain and resume individual trials. ' +
+          (input.durableCheckpoint ? 'Resume from the retained frozen protocol and reuse its trial receipts. When the campaign reports checkpoint-unavailable, preserve the workspace and wait for its evidence to save before starting additional measurements. ' : '') +
           'For a new repeatable measurement pipeline, freeze the workload and raw capture files, place data normalization in the separate campaign collector, and use the campaign pilot before a sweep. ' +
           'For collector failures, retain raw evidence, repair the separate collector, and resume on a new collector digest within the budget. Keep narrower comparisons and qualification-only attempts separate in claim coverage.' : '') +
         (input.authorArtifacts ? '\nApproved research data is staged read-only at /author-artifacts. Check manifest.json for source versions and hashes and follow the staged-artifact workflow before choosing claim comparisons.' : '') +
@@ -179,10 +180,11 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
   ];
 
   function inputsFor({ role, paper, key, artifactDirectory, output, authorArtifacts, assessmentMaterials,
-    checkpointDirectory, retainedOutput }, workdir) {
+    checkpointDirectory, checkpointControl, retainedOutput }, workdir) {
     return role === 'generator' ? [...mount(paper, '/paper.pdf'), ...generatorMount,
       ...(authorArtifacts ? mount(authorArtifacts, '/author-artifacts') : []),
       ...(checkpointDirectory ? mount(checkpointDirectory, '/claim-checkpoint') : []),
+      ...(checkpointControl ? mount(checkpointControl, '/checkpoint-control') : []),
       ...(retainedOutput ? mount(retainedOutput, '/retained-assessment') : []),
       ...(assessmentMaterials ? mount(assessmentMaterials, '/assessment-materials') : []), ...mount(output, workdir, false)]
       : [...mount(paper, review.paper), ...skills, ...mount(key, review.key), ...mount(artifactDirectory, review.artifactDirectory)];

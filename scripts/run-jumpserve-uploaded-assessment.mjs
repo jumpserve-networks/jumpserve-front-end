@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +13,7 @@ import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
 import { readCheckedGeneratorArtifact, sha256, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
-import { createEc2Workers, inspectEc2Batch } from './lib/jumpserve-synthetic-ec2.mjs';
+import { createEc2Workers, inspectEc2Batch, restoreAssessmentCheckpoint, retireAssessmentEvidenceDisks, stageCleanupVerified } from './lib/jumpserve-synthetic-ec2.mjs';
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
@@ -51,9 +51,10 @@ export async function readWorkerProgress(filename) {
   const stages = new Set();
   let worker_heartbeat_at = null;
   let latest_activity = null;
+  let checkpoint;
   for (const line of await workerActivityLines(filename, 32_768)) {
     try {
-      const { kind, at } = JSON.parse(line);
+      const { kind, at, saved_at } = JSON.parse(line);
       if (typeof kind === 'string' && Object.hasOwn(workerMilestones, kind)) stages.add(workerMilestones[kind]);
       if (!isWorkerTelemetryTimestamp(at)) continue;
       if (kind === 'worker_heartbeat' && (!worker_heartbeat_at || Date.parse(at) > Date.parse(worker_heartbeat_at))) {
@@ -62,9 +63,13 @@ export async function readWorkerProgress(filename) {
       if (isUploadedAssessmentActivityKind(kind) && (!latest_activity || Date.parse(at) >= Date.parse(latest_activity.at))) {
         latest_activity = { kind, at };
       }
+      if (kind === 'checkpoint_saved' || kind === 'checkpoint_paused') {
+        checkpoint = { observed: at, state: kind === 'checkpoint_saved' ? 'saved' : 'paused',
+          at: kind === 'checkpoint_saved' && isWorkerTelemetryTimestamp(saved_at) ? saved_at : null };
+      }
     } catch { /* Invalid lines do not carry progress. */ }
   }
-  return { stages: [...stages], worker_heartbeat_at, latest_activity };
+  return { stages: [...stages], worker_heartbeat_at, latest_activity, ...(checkpoint && { checkpoint }) };
 }
 
 export async function readWorkerPrimaryClaims(filename) {
@@ -75,12 +80,13 @@ export async function readWorkerPrimaryClaims(filename) {
   return null;
 }
 
-async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry }, run) {
+async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry, saveCheckpoint }, run) {
   const monitor = new AbortController();
   let inventory;
   let recorded = false;
   let reportedHeartbeat = 0;
   let reportedActivity = 0;
+  let checkpointObserved;
   const read = async () => {
     const progress = await readWorkerProgress(filename).catch(() => null);
     for (const stage of progress?.stages ?? []) report(stage);
@@ -89,6 +95,10 @@ async function withWorkerProgress(filename, { report, saveInventory, saveTelemet
       if (inventory) recorded = await saveInventory(inventory).then(() => true, () => false);
     }
     if (!progress) return;
+    if (progress.checkpoint && progress.checkpoint.observed !== checkpointObserved && saveCheckpoint) {
+      const { observed, ...details } = progress.checkpoint;
+      if (await saveCheckpoint(details).then(() => true, () => false)) checkpointObserved = observed;
+    }
     const heartbeatAt = Date.parse(progress.worker_heartbeat_at);
     const activityAt = Date.parse(progress.latest_activity?.at);
     const worker_heartbeat_at = heartbeatAt > reportedHeartbeat ? progress.worker_heartbeat_at : null;
@@ -213,13 +223,30 @@ export async function stageAssessmentMaterials(materials, source, directory, sig
   return directory;
 }
 
-async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal, persistentAssessmentId }) {
+async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal: shutdown, persistentAssessmentId,
+  checkpointBucket }) {
   const source = job?.source;
   const assessmentId = source?.assessment_id;
   if (!isResearchId(assessmentId)) throw new Error('Invalid uploaded-assessment claim.');
   const reported = new Set();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([shutdown, stop.signal]);
+  const checkpointed = Boolean(checkpointBucket);
+  const deadline = Date.parse(job.experiment_deadline_at);
+  const updateCheckpoint = details => results.updateUploadedCheckpoint(assessmentId, lease, details, key);
+  let lastRenewed = Date.now();
+  const renewLease = async () => {
+    while (!signal.aborted) {
+      await delay(20_000, undefined, { signal }).catch(() => {});
+      if (signal.aborted) break;
+      if (await updateCheckpoint({}).then(() => true, () => false)) lastRenewed = Date.now();
+      else if (Date.now() - lastRenewed > 150_000) stop.abort();
+    }
+  };
+  const keepLease = checkpointed ? renewLease() : Promise.resolve();
   let directory;
   let materialsDirectory;
+  let launchedWorker = false;
   let milestoneWrites = Promise.resolve();
   const report = stage => {
     if (reported.has(stage)) return;
@@ -237,10 +264,29 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     }
     const bytes = await downloadInput(source, '/storage/v1/object/sign/research-paper-uploads/local-assessment-sources/', signal);
     await mkdir(runs, { recursive: true, mode: 0o700 });
-    directory = await mkdtemp(join(runs, `${assessmentId}-`));
+    if (checkpointed) {
+      if (!Number.isFinite(deadline) || !Number.isSafeInteger(job.checkpoint_attempt) || job.checkpoint_attempt < 1) {
+        throw new Error('The resumable assessment has no valid attempt or deadline.');
+      }
+      directory = join(runs, `${assessmentId}-recoverable`);
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      if (job.checkpoint_attempt > 1) {
+        const attempt = await mkdtemp(join(directory, 'previous-attempt-'));
+        await rename(join(directory, 'ec2-generator'), join(attempt, 'ec2-generator')).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+      }
+    } else {
+      directory = await mkdtemp(join(runs, `${assessmentId}-`));
+    }
     const paths = batchCasePaths(directory);
-    await mkdir(paths.artifactDirectory, { mode: 0o700 });
-    await writeFile(paths.paper, bytes, { flag: 'wx', mode: 0o600 });
+    await mkdir(paths.artifactDirectory, { mode: 0o700, recursive: checkpointed });
+    await writeFile(paths.paper, bytes, { flag: checkpointed ? 'w' : 'wx', mode: 0o600 });
+    if (checkpointed && job.checkpoint_attempt > 1) {
+      for (const name of ['author-artifacts', 'assessment-materials', 'skills']) {
+        await rm(join(directory, name), { recursive: true, force: true });
+      }
+    }
     const authorArtifacts = await stageAuthorArtifacts(process.env.JUMPSERVE_AUTHOR_ARTIFACT_DIRECTORY, source.sha256,
       join(directory, 'author-artifacts'), signal);
     materialsDirectory = job.materials ? join(directory, 'assessment-materials') : undefined;
@@ -250,14 +296,38 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const { guidance, workflowFiles } = await stageBatchGuidance({ skillsDirectory, snapshot,
       published: { generator: job.guidance }, roles: ['generator'] });
     const { version_number: versionNumber, ...pinned } = guidance.generator;
+    const target = job.materials?.target;
+    if (checkpointed && job.checkpoint_attempt > 1) {
+      const restored = await restoreAssessmentCheckpoint(checkpointBucket, assessmentId, settings.region,
+        join(directory, 'ec2-generator', 'retrieved', 'case'), { finalOnly: Date.now() < deadline, signal });
+      if (restored) {
+        report('validating');
+        const checked = await validateRetainedUploadedAssessment({ runs, assessmentId, signal,
+          evidenceChecker: evidenceCheckerPath(snapshot) });
+        if (target) assertMaterialsTarget(target, checked.inventory);
+        await results.recordUploadedPrimaryClaims(assessmentId, lease, checked.inventory, key);
+        report('saving');
+        await flush();
+        await results.finishUploadedAssessment(assessmentId, lease, checked.bundle, key, checked.coverage);
+        console.log(`Saved uploaded assessment ${assessmentId} from its durable checkpoint.`);
+        await archiveAssessmentChatEvidence({ results, key, assessmentId, bundle: checked.bundle,
+          directory: checked.evidenceDirectory, signal }).catch(() => {});
+        await retireAssessmentEvidenceDisks(settings.region, assessmentId).catch(() => {});
+        return;
+      }
+      await rm(join(directory, 'ec2-generator'), { recursive: true, force: true });
+      await rm(paths.artifactDirectory, { recursive: true, force: true });
+      await mkdir(paths.artifactDirectory, { mode: 0o700 });
+    }
+    const remaining = checkpointed ? deadline - Date.now() : job.max_experiment_minutes * 60_000;
+    if (remaining <= 0) throw new Error('The original assessment experiment budget is exhausted.');
     await checkRuntime();
     const persistentGenerator = assessmentId === persistentAssessmentId;
     const modelLabel = persistentGenerator ? ' using GPT-6.3 Astra in Persistent mode' : '';
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}${modelLabel}.`);
-    const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs: job.max_experiment_minutes * 60_000,
+    const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs: remaining,
       model: null, offlineExperiments: true, persistentGenerator });
     report('provisioning');
-    const target = job.materials?.target;
     const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), {
       report,
       async saveInventory(claims) {
@@ -265,39 +335,62 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
         await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
       },
       saveTelemetry: telemetry => results.recordUploadedAssessmentTelemetry(assessmentId, lease, telemetry, key),
-    }, () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
+      saveCheckpoint: checkpointed ? updateCheckpoint : undefined,
+    }, () => {
+      launchedWorker = true;
+      return workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
         guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
-        primaryClaimTracking: true }));
+        primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline });
+    });
     report('validating');
-    const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, paths, pinned);
+    const output = checkpointed ? join(directory, 'ec2-generator', 'retrieved', 'case', 'generator') : paths.artifactDirectory;
+    const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, { ...paths, artifactDirectory: output }, pinned);
     const bundle = JSON.parse(artifact);
     if (target) assertMaterialsTarget(target, bundle.claims);
-    const returnedInventory = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(paths.artifactDirectory, primaryInventoryFile)));
+    const returnedInventory = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(output, primaryInventoryFile)));
     if (canonicalJson(inventory) !== canonicalJson(returnedInventory)) {
       throw new Error('The Generator changed its primary claim inventory after checkpointing.');
     }
-    const coverage = await readPrimaryClaimFile(join(paths.artifactDirectory, primaryCoverageFile));
+    const coverage = await readPrimaryClaimFile(join(output, primaryCoverageFile));
     const coverageSummary = summarizePrimaryClaimCoverage(preparePrimaryClaimCoverage(inventory, coverage, bundle));
     const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker: evidenceCheckerPath(snapshot),
-      report: join(paths.artifactDirectory, 'jumpserve-assessment.json'), signal })
+      report: join(output, 'jumpserve-assessment.json'), signal })
       .catch(() => { throw new Error('The hosted Generator evidence did not pass protocol validation.'); });
     report('saving');
     await flush();
     await results.finishUploadedAssessment(assessmentId, lease, timedBundle, key, coverage);
     console.log(`Saved uploaded assessment ${assessmentId}. Claim coverage ${JSON.stringify(coverageSummary)}.`);
-    await archiveAssessmentChatEvidence({ results, key, assessmentId, bundle: timedBundle, directory: paths.artifactDirectory, signal })
+    await archiveAssessmentChatEvidence({ results, key, assessmentId, bundle: timedBundle, directory: output, signal })
       .then(count => console.log(`Archived chat evidence for ${count} of ${timedBundle.runs.length} runs in ${assessmentId}.`))
       .catch(() => console.warn(`Chat evidence archiving was interrupted for ${assessmentId}.`));
+    if (checkpointed) await retireAssessmentEvidenceDisks(settings.region, assessmentId).catch(() => {});
   } catch (error) {
+    stop.abort();
+    await keepLease;
     if (directory && !reported.has('validating')) {
       const retained = join(directory, 'ec2-generator', 'retrieved', 'case', hostedFinalizationFile);
       if (await readPrimaryClaimFile(retained).catch(() => null)) report('validating');
     }
     await flush();
-    await results.failUploadedAssessment(assessmentId, lease, key).catch(() => {});
+    const diagnostic = directory && await readFile(join(directory, 'ec2-generator', 'checkpoint-failure'), 'utf8').catch(() => '');
+    if (diagnostic && /^[a-zA-Z0-9 .()_-]{1,160}$/.test(diagnostic)) {
+      console.error(`Uploaded assessment ${assessmentId}: ${diagnostic}`);
+    }
+    if (checkpointed && !shutdown.aborted && job.checkpoint_attempt < 3) {
+      const retry = await updateCheckpoint({ state: 'recovering', retry: true }).catch(() => null);
+      if (retry?.status === 'recorded' &&
+          (!launchedWorker || await stageCleanupVerified(join(directory, 'ec2-generator'), assessmentId))) {
+        console.warn(`Uploaded assessment ${assessmentId} will resume from retained evidence.`);
+        return;
+      }
+    } else if (!checkpointed || !shutdown.aborted) {
+      await results.failUploadedAssessment(assessmentId, lease, key).catch(() => {});
+    }
     console.error(`Uploaded assessment ${assessmentId} did not complete.`);
     throw error;
   } finally {
+    stop.abort();
+    await keepLease;
     if (materialsDirectory) await rm(materialsDirectory, { recursive: true, force: true }).catch(() => {
       console.warn(`Could not clean up the staged inputs for uploaded assessment ${assessmentId}.`);
     });
@@ -339,13 +432,16 @@ async function main() {
   }
   if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
   const { volumes, settings, persistentAssessmentId } = workerSettings(process.env);
+  const checkpointBucket = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_CHECKPOINT_BUCKET;
+  if (!/^[a-z0-9-]{3,63}$/.test(checkpointBucket ?? '')) throw new Error('Configure the private assessment checkpoint bucket.');
   const results = privateResultsClient();
   let runtime;
   const checkRuntime = () => runtime ??= Promise.resolve().then(() => inspectEc2Batch(settings));
+  await retireAssessmentEvidenceDisks(settings.region).catch(() => {});
   const completed = await runUploadedAssessmentPool(volumes, {
     signal,
-    claim: lease => results.claimUploadedAssessment(lease, key),
-    run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal, persistentAssessmentId,
+    claim: lease => results.claimUploadedAssessment(lease, key, true),
+    run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal, persistentAssessmentId, checkpointBucket,
       settings: { ...settings, workerAuthVolume } }),
   });
   if (!completed) process.exitCode = 1;

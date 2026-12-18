@@ -48,6 +48,14 @@ async function main() {
     if (paperSha256 !== job.paperSha256) throw new Error('The EC2 Generator PDF does not match the staged paper.');
     input = { paper: review.paper, output: review.artifactDirectory, paperSha256, guidance: job.guidance };
     input.primaryClaimTracking = job.primaryClaimTracking === true;
+    if (job.durableCheckpoints) {
+      if (!input.primaryClaimTracking || !Number.isSafeInteger(job.assessmentDeadline)) {
+        throw new Error('Durable checkpoints require a fixed assessment deadline and claim tracking.');
+      }
+      input.checkpointControl = join(review.caseDirectory, 'checkpoint-control');
+      input.durableCheckpoint = join(review.caseDirectory, 'hosted-checkpoint');
+      input.assessmentDeadline = job.assessmentDeadline;
+    }
     if (job.authorArtifacts === true) {
       if (!job.offlineExperiments) throw new Error('Author artifacts require an isolated Generator worker.');
       const { verifyAuthorArtifacts } = await import('./lib/jumpserve-author-artifacts.mjs');
