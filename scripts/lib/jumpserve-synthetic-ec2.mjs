@@ -1,16 +1,33 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { BATCH_SKILLS, batchCasePaths, PaperAssessmentError } from './jumpserve-synthetic-worker-inputs.mjs';
 import { containerCodexSession } from './jumpserve-synthetic-containers.mjs';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const launcher = join(scripts, 'jumpserve-synthetic-ec2.py');
 const require = createRequire(import.meta.url);
+const runFile = promisify(execFile);
+
+export async function restoreAssessmentCheckpoint(bucket, assessment, region, destination, { finalOnly, signal } = {}) {
+  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  await runFile('python3', ['-B', join(scripts, 'jumpserve-assessment-checkpoint.py'), 'restore',
+    bucket, assessment, region, destination, ...(finalOnly ? ['--final-only'] : [])], { signal, timeout: 900_000 });
+  return await stat(destination).then(() => true, error => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+}
+
+export function retireAssessmentEvidenceDisks(region, assessment) {
+  return runFile('python3', ['-B', launcher, 'retire-checkpoint-disks', region,
+    ...(assessment ? ['--assessment', assessment] : [])], { timeout: 60_000 });
+}
 
 async function stageHostedAssessmentValidators(payload) {
   const workerScripts = join(payload, 'scripts', 'lib');
@@ -51,7 +68,7 @@ export function inspectEc2Batch(settings) {
   return JSON.parse(check.stdout);
 }
 
-async function stageCleanupVerified(stageDirectory, assessmentId) {
+export async function stageCleanupVerified(stageDirectory, assessmentId) {
   try {
     // The lease journal is written by the coordinator after AWS cleanup succeeds.
     const lease = JSON.parse(await readFile(join(stageDirectory, 'aws-lease', 'state.json'), 'utf8'));
@@ -148,6 +165,9 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
       }
       await copyFile(join(scripts, 'jumpserve-synthetic-ec2-worker.mjs'), join(payload, 'worker.mjs'));
       await copyFile(join(scripts, 'jumpserve-collect-worker-output.py'), join(payload, 'collect-worker-output.py'));
+      if (input.checkpointBucket) {
+        await copyFile(join(scripts, 'jumpserve-assessment-checkpoint.py'), join(payload, 'assessment-checkpoint.py'));
+      }
       for (const file of ['jumpserve-synthetic-containers.mjs', 'jumpserve-synthetic-worker-inputs.mjs',
         'jumpserve-synthetic-activity.mjs', 'jumpserve-synthetic-activity-schema.json', 'jumpserve-synthetic-terminal-proxy.mjs',
         'jumpserve-primary-claim-file.mjs']) {
@@ -159,6 +179,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         ...(offlineExperiments && workerAuth && persistentGenerator && !isVerifier ? { persistentGenerator: true } : {}),
         ...(offlineExperiments && settings.instanceType === 'c8i.large' ? { acceleratedTestbed: true } : {}),
         ...(input.primaryClaimTracking ? { primaryClaimTracking: true } : {}),
+        ...(input.checkpointBucket ? { assessmentDeadline: input.assessmentDeadline, durableCheckpoints: true } : {}),
         ...(input.authorArtifacts ? { authorArtifacts: true } : {}),
         ...(input.assessmentMaterials ? { assessmentMaterials: true, followUp: input.followUp === true } : {}),
         ...(isVerifier ? { expected: input.expected, rubric: input.rubric } : { paperSha256: input.paperSha256 }) }),
@@ -175,6 +196,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         await executeStage([...awsOptions(settings), '--role', role, '--stage', stageDirectory,
           '--assessment-id', input.assessmentId, '--ttl-minutes', String(leaseMinutes),
           ...(offlineExperiments ? ['--detached'] : []),
+          ...(input.checkpointBucket ? ['--checkpoint-bucket', input.checkpointBucket] : []),
           '--codex-auth', authMode, ...(workerAuth ? ['--worker-auth-volume', workerAuth, '--worker-zone', settings.workerZone] : []),
           ...(settings.workerSubnet ? ['--worker-subnet', settings.workerSubnet, '--worker-security-group', settings.workerSecurityGroup] : []),
           ...(terminal ? ['--terminal'] : [])], apiKey, terminal,
@@ -195,6 +217,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         throw error;
       });
       if (!returnedDirectory?.isDirectory()) throw new PaperAssessmentError(`The ${role} did not return its output directory.`);
+      if (input.checkpointBucket) return;
       const temporary = await mkdtemp(join(caseDirectory, `.${role}-received-`));
       try {
         const complete = join(temporary, 'output');

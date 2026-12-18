@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims } from '${actualStore}';
+    export { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, updateUploadedCheckpoint } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -348,6 +348,7 @@ test('public progress shares only safe telemetry with verified viewers and priva
   const started_at = '2026-11-30T10:01:00Z';
   const milestones = { provisioning: '2026-11-30T10:02:00Z', generating: '2026-11-30T10:03:00Z' };
   const worker_heartbeat_at = '2026-11-30T10:04:00Z';
+  const last_checkpoint_saved_at = '2026-11-30T10:03:45Z';
   const latest_activity = { kind: 'command_started', at: '2026-11-30T10:03:50Z' };
   const get = (bearer, scope = 'owner', action = 'progress') => source(new Request(
     `${origin}/research-verification/api/assessment-source?action=${action}&assessment_id=${assessmentId}&scope=${scope}`, {
@@ -359,13 +360,14 @@ test('public progress shares only safe telemetry with verified viewers and priva
     const url = new URL(input);
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
-    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes');
+    assert.equal(url.searchParams.get('select'), 'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status');
     const publicRead = url.searchParams.get('visibility') === 'eq.public';
     if (publicRead) assert.equal(url.searchParams.has('owner_id'), false);
     const allowed = publicRead ? visibility === 'public' : url.searchParams.get('owner_id') === 'eq.' + uploader;
     return Response.json(allowed ? [{
       status, requested_at, started_at, finished_at: null, milestones: { ...milestones, private_log: 'discarded' },
       worker_heartbeat_at, worker_activity_kind: latest_activity.kind, worker_activity_at: latest_activity.at, max_experiment_minutes: 2880, raw: 'discarded',
+      last_checkpoint_saved_at, checkpoint_status: 'saved', checkpoint_object: 'discarded',
     }] : []);
   });
   assert.equal((await get(undefined, 'public')).status, 401);
@@ -373,7 +375,8 @@ test('public progress shares only safe telemetry with verified viewers and priva
   assert.equal(reads.mock.callCount(), 0);
   assert.equal((await get('other-access')).status, 404);
   assert.equal((await get('other-access', 'public')).status, 404);
-  const progress = { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity, max_experiment_minutes: 2880 };
+  const progress = { status: 'running', requested_at, started_at, finished_at: null, milestones, worker_heartbeat_at, latest_activity,
+    max_experiment_minutes: 2880, last_checkpoint_saved_at, checkpoint_status: 'saved' };
   const response = await get('uploader-access');
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await response.json(), progress);

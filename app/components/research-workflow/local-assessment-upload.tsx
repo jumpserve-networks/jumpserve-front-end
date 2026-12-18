@@ -372,6 +372,22 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
         </li>;
       })}
     </ol>
+    {progress.last_checkpoint_saved_at || progress.checkpoint_status ? <div className="space-y-1">
+      <p className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+        <span className="font-medium">Last checkpoint saved</span>
+        {progress.last_checkpoint_saved_at
+          ? <time className="tabular-nums text-muted-foreground" dateTime={progress.last_checkpoint_saved_at}>
+            {now === null ? "…" : new Date(progress.last_checkpoint_saved_at).toLocaleString()}
+          </time>
+          : <span className="text-muted-foreground">Awaiting the first checkpoint</span>}
+      </p>
+      {progress.checkpoint_status === "paused" ? <p className="text-sm text-muted-foreground">
+        Checkpoint storage is unavailable. The worker will wait before starting another trial.
+      </p> : null}
+      {progress.checkpoint_status === "recovering" ? <p className="text-sm text-muted-foreground">
+        Resuming the assessment from retained evidence.
+      </p> : null}
+    </div> : null}
     {assessmentExpectsWorkerHeartbeat(progress) ? <div>
       <h4 className="text-sm font-medium">Worker heartbeat</h4>
       <WorkerHeartbeatStatus seenAt={progress.worker_heartbeat_at} now={now} />

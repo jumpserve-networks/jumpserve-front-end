@@ -10,7 +10,7 @@ import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepos
 import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, type PrimaryClaim } from "@/lib/assessment-primary-claims";
 import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
-import { DEFAULT_EXPERIMENT_MINUTES, isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus, type UploadedAssessmentTelemetry } from "@/lib/local-assessment-source";
+import { DEFAULT_EXPERIMENT_MINUTES, isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentCheckpointStatus, isWorkerTelemetryTimestamp, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentCheckpointStatus, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus, type UploadedAssessmentTelemetry } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -259,7 +259,10 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
     .eq(column, value).eq("assessment_id", assessmentId).maybeSingle()
     .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null }, { merge: false }>();
   const telemetryColumns = `${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`;
-  let response = await read(`${telemetryColumns},max_experiment_minutes`);
+  let response = await read(`${telemetryColumns},max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status`);
+  if (response.error?.code === "42703") {
+    response = await read(`${telemetryColumns},max_experiment_minutes`);
+  }
   if (response.error?.code === "42703" && /\bmax_experiment_minutes\b/.test(response.error.message)) {
     response = await read(telemetryColumns);
   }
@@ -277,6 +280,8 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   }
   return { status, requested_at, started_at, finished_at, milestones,
     ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
+    ...(isWorkerTelemetryTimestamp(data.last_checkpoint_saved_at) && { last_checkpoint_saved_at: data.last_checkpoint_saved_at }),
+    ...(isUploadedAssessmentCheckpointStatus(data.checkpoint_status) && { checkpoint_status: data.checkpoint_status }),
     worker_heartbeat_at: isWorkerTelemetryTimestamp(worker_heartbeat_at) ? worker_heartbeat_at : null,
     latest_activity: isUploadedAssessmentActivityKind(worker_activity_kind) && isWorkerTelemetryTimestamp(worker_activity_at)
       ? { kind: worker_activity_kind, at: worker_activity_at } : null,
@@ -485,16 +490,29 @@ export async function recordUploadedPrimaryClaims(assessmentId: string, lease: s
   return data === true;
 }
 
-export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false, supportsExperimentTime = false) {
+export async function updateUploadedCheckpoint(assessmentId: string, lease: string, at: string | null,
+  state: UploadedAssessmentCheckpointStatus | null, retry: boolean) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_update_uploaded_checkpoint", {
+    p_assessment: assessmentId, p_lease: lease, p_at: at, p_state: state, p_retry: retry,
+  });
+  if (error) throw new Error("JumpServe could not record the assessment checkpoint.");
+  return data === true;
+}
+
+export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false,
+  supportsExperimentTime = false, supportsCheckpoints = false) {
   const active = await getSkillInstructions("generator");
   if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
   const db = await serviceDatabase();
-  const procedure = supportsExperimentTime ? "research_claim_uploaded_assessment_with_time_limit"
+  const procedure = supportsCheckpoints ? "research_claim_resumable_uploaded_assessment"
+    : supportsExperimentTime ? "research_claim_uploaded_assessment_with_time_limit"
     : supportsPrimaryClaims ? "research_claim_uploaded_assessment_with_claims" : "research_claim_uploaded_assessment";
   const { data, error } = await db.rpc(procedure, {
     p_lease: lease, p_guidance: active.version_id,
     ...(supportsMaterials && !supportsPrimaryClaims && { p_supports_materials: true }),
-  }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string; max_experiment_minutes?: number }, { merge: false }>();
+  }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string;
+    max_experiment_minutes?: number; experiment_deadline_at?: string; checkpoint_attempt?: number }, { merge: false }>();
   if (error) throw new Error("JumpServe could not claim the next assessment.");
   if (!data) return null;
   const [source, guidance] = await Promise.all([
@@ -509,7 +527,8 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
     await failUploadedAssessment(data.assessment_id, lease);
     throw new Error("The claimed assessment is missing a valid experiment time limit.");
   }
-  const job = { source, guidance, ...(supportsExperimentTime && { max_experiment_minutes: data.max_experiment_minutes }) };
+  const job = { source, guidance, ...(supportsExperimentTime && { max_experiment_minutes: data.max_experiment_minutes }),
+    ...(supportsCheckpoints && { experiment_deadline_at: data.experiment_deadline_at, checkpoint_attempt: data.checkpoint_attempt }) };
   if (!supportsMaterials) return job;
   try {
     const run = await storedMaterials(db, data.assessment_id, data.owner_id);
@@ -525,7 +544,8 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
     }))).filter(item => item !== null);
     return { ...job, materials: { ...context, files } };
   } catch (error) {
-    await failUploadedAssessment(data.assessment_id, lease);
+    if (supportsCheckpoints) await updateUploadedCheckpoint(data.assessment_id, lease, null, "recovering", true);
+    else await failUploadedAssessment(data.assessment_id, lease);
     throw error;
   }
 }

@@ -234,23 +234,44 @@ export async function continueHostedClaims({ input, workers, checkpointDirectory
     const validationMs = Math.min(60_000, Math.max(5_000, Math.floor((deadline - Date.now()) / 5)));
     const continuationDeadline = deadline - validationMs;
     const availableSeconds = Math.max(0, Math.floor((continuationDeadline - Date.now() - startupMs) / 1000));
-    const plan = selectHostedAcquisitions(JSON.parse(stdout).acquisitions, report.claims, availableSeconds);
+    const resumePath = input.durableCheckpoint && join(input.durableCheckpoint, 'continuation.json');
+    const previous = resumePath && await readPrimaryClaimFile(resumePath).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    const plan = previous?.plan ?? selectHostedAcquisitions(JSON.parse(stdout).acquisitions, report.claims, availableSeconds);
     decisions = plan.decisions;
-    await recordBlockedClaims(report, originalCoverage, plan, output, checkpointDirectory, prepareReport);
+    if (!previous) await recordBlockedClaims(report, originalCoverage, plan, output, checkpointDirectory, prepareReport);
     if (!plan.selected.length) {
       await writeReceipt({ status: 'no-ready-acquisition', decisions });
       return;
     }
-    await writeFile(join(checkpointDirectory, 'continuation.json'), JSON.stringify(plan.selected), { flag: 'wx', mode: 0o400 });
+    const selected = plan.selected.map(item => item.campaign
+      ? { ...item, budget_seconds: Math.min(item.budget_seconds, availableSeconds) } : item);
+    if (availableSeconds <= 0) {
+      await writeReceipt({ status: 'deadline', decisions });
+      return;
+    }
+    await writeFile(join(checkpointDirectory, 'continuation.json'), JSON.stringify(selected), { flag: 'wx', mode: 0o400 });
     await writeCampaignDeadline(checkpointDirectory, continuationDeadline);
-    candidate = await mkdtemp(join(workspace, '.claim-continuation-'));
+    const startedAt = previous?.startedAt ?? Math.floor(Date.now() / 1000) * 1000;
+    if (previous) {
+      if (!/^\.claim-continuation-[A-Za-z0-9]{6}$/.test(previous.directory)) {
+        throw new Error('The retained continuation workspace is invalid.');
+      }
+      candidate = join(workspace, previous.directory);
+      await mkdir(candidate, { recursive: true, mode: 0o700 });
+    } else {
+      candidate = await mkdtemp(join(workspace, '.claim-continuation-'));
+      if (resumePath) {
+        await writeFile(resumePath, JSON.stringify({ directory: basename(candidate), startedAt, plan }), { flag: 'wx', mode: 0o600 });
+      }
+    }
     stage = 'execution';
-    const startedAt = Math.floor(Date.now() / 1000) * 1000;
     await workers.resumeHostedClaims({ ...input, output: candidate, retainedOutput: output, checkpointDirectory, deadline: continuationDeadline });
     stage = 'validation';
     const coverage = await readPrimaryClaimFile(join(candidate, primaryCoverageFile));
     const bundle = prepareReport(await readPrimaryClaimFile(join(candidate, reportFile), 650_000), coverage);
-    await checkContinuation(report, originalCoverage, bundle, coverage, plan.selected, startedAt, candidate);
+    await checkContinuation(report, originalCoverage, bundle, coverage, selected, startedAt, candidate);
     verified = await mkdtemp(join(workspace, '.continuation-verified-'));
     const limits = { files: 0, bytes: 0 };
     await copyEvidenceTree(output, verified, limits);
@@ -265,7 +286,7 @@ export async function continueHostedClaims({ input, workers, checkpointDirectory
     if (verified) await removeScratch(verified);
     return;
   } finally {
-    if (candidate) await removeScratch(candidate);
+    if (candidate && (!input.durableCheckpoint || verified)) await removeScratch(candidate);
   }
   // The assessment is collected only after this worker exits. Restore the verified original if promotion fails.
   const previous = join(workspace, `${basename(verified)}-original`);
