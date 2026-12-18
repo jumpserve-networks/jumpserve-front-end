@@ -19,6 +19,7 @@ function AssessmentOutline({ wizard, stage, evidence }: {
   stage: Stage;
   evidence?: ExperimentEvidence;
 }) {
+  const isResults = stage === "results";
   return <div className="space-y-5">{PAPER_BREAKDOWN_SECTIONS.map((section, index) => {
     const prefix = String(index + 1);
     const title = `${prefix}. ${section.title}`;
@@ -37,8 +38,8 @@ function AssessmentOutline({ wizard, stage, evidence }: {
         experiments={wizard.experiments} prefix={prefix} sourceCount={nodes.length} stage={stage} evidence={evidence}
       /> : null}
     </>;
-    return <details key={section.id} open={stage === "breakdown" || isExperiment}>
-      <summary id={id} className="cursor-pointer font-semibold">{title}</summary>
+    return <details key={section.id} open={!isResults && (stage === "breakdown" || isExperiment)}>
+      <summary id={id} className={`cursor-pointer font-semibold${isResults ? " text-lg" : ""}`}>{title}</summary>
       <div className="space-y-3 pt-3">{content}</div>
     </details>;
   })}</div>;
@@ -83,8 +84,8 @@ function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "meth
 
 type AssessmentMaterialsProps = { materialsOwner?: MaterialsOwner; materialsReceipt?: MaterialsReceipt; resumedFrom?: string | null };
 
-function ExperimentResults({ summary, claims, runs, limitations, wizard, materialsOwner, materialsReceipt, resumedFrom }: Pick<AssessmentBundle,
-  "summary" | "claims" | "runs" | "limitations" | "wizard"> & AssessmentMaterialsProps) {
+function ExperimentResults({ summary, claims, runs, limitations, limitation_summaries, wizard, materialsOwner, materialsReceipt, resumedFrom }: Pick<AssessmentBundle,
+  "summary" | "claims" | "runs" | "limitations" | "limitation_summaries" | "wizard"> & AssessmentMaterialsProps) {
   const claimsById = new Map(claims.map(claim => [claim.id, claim]));
   const experiments = wizard?.experiments ?? [];
   const { byExperiment, unassigned } = groupExperimentRuns(experiments, runs);
@@ -93,7 +94,7 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard, materia
   return <section className="max-w-5xl space-y-6" aria-labelledby="skill-results">
     <h2 id="skill-results" className="text-lg font-semibold">Experiment Results</h2>
     <SkillReproducibilitySummary summary={summary} claims={claims} runs={runs} limitations={limitations}
-      experiments={experiments} byExperiment={byExperiment} unassigned={unassigned} materialsOwner={materialsOwner} />
+      limitationSummaries={limitation_summaries} experiments={experiments} byExperiment={byExperiment} unassigned={unassigned} materialsOwner={materialsOwner} />
     {resumedFrom ? <Link className="inline-block text-sm text-primary underline underline-offset-4"
       href={researchAssessmentStepPath(resumedFrom, "results")}>View original assessment results</Link> : null}
     {materialsReceipt ? <details className="space-y-2 text-sm">
@@ -124,7 +125,7 @@ function ExperimentResults({ summary, claims, runs, limitations, wizard, materia
 export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen, materialsOwner, materialsReceipt, resumedFrom }: {
   bundle: AssessmentBundle; assessmentId: string; current: Stage; query: Record<string, string | string[] | undefined>; pdfReady?: boolean; chatInitiallyOpen?: boolean;
 } & AssessmentMaterialsProps) {
-  const { paper, claims, methods, wizard, summary, runs, limitations } = bundle;
+  const { paper, claims, methods, wizard, summary, runs, limitations, limitation_summaries } = bundle;
   const path = researchAssessmentPath(assessmentId);
   return <article className="min-w-0 space-y-7 break-words">
     <PaperAssessmentSteps current={current} assessment implementation execution results path={path} suffix={researchSearchSuffix(query)} />
@@ -132,7 +133,8 @@ export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady
       pdfHref={paper.pdf_copy && pdfReady ? `${path}/paper` : undefined} />
     {current === "breakdown" ? <PaperBreakdown claims={claims} wizard={wizard} /> : null}
     {current === "implementation" || current === "execution" ? <ExperimentPlan methods={methods} wizard={wizard} stage={current} /> : null}
-    {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations} wizard={wizard}
+    {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations}
+      limitation_summaries={limitation_summaries} wizard={wizard}
       materialsOwner={materialsOwner} materialsReceipt={materialsReceipt} resumedFrom={resumedFrom} /> : null}
   </article>;
 }

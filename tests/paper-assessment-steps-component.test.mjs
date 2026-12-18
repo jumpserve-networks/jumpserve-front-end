@@ -79,11 +79,11 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('All recorded claims remain untested.'));
  const details=within(screen.getByRole('region',{name:'Limitations and discrepancies'}));
- const untested=details.getByText('Claims remained untested · 1 claim');
+ const untested=details.getByText('1 untested claim',{selector:'summary'});
  fireEvent.click(untested);
  assert.equal(untested.parentElement.open,true);
- assert.ok(details.getByRole('region',{name:'Claims without an experiment link'}));
- assert.ok(details.getByText('Execution was outside scope.'));
+ const claim=within(details.getByRole('region',{name:'One recorded claim.'}));
+ assert.equal(claim.getByRole('listitem').textContent,'Execution was outside scope.');
  const limitations=details.getByText('Assessment-wide limitations · 1');
  fireEvent.click(limitations);
  assert.equal(limitations.parentElement.open,true);
@@ -142,7 +142,7 @@ test('the same experiment branches gain steps, commands and attributable results
  const page=step=>React.createElement(SkillAssessment,{bundle,assessmentId,current:step,query:{}});
  const view=render(page('breakdown'));
  const experiment=name=>within(screen.getByRole('region',{name}));
- function checkOutline(includeExperimentSteps) {
+ function checkOutline(includeExperimentSteps, expectCollapsed = false) {
    for (const [sectionTitle, subsectionTitles] of [
      ['1. Access',['Local shell']],
      ['2. Experiment',['Paper testbed','Calibrate the topology','Baseline',...(includeExperimentSteps ? ['Capture counters'] : [])]],
@@ -151,6 +151,7 @@ test('the same experiment branches gain steps, commands and attributable results
    ]) {
      const summary=screen.getByText(sectionTitle,{exact:true,selector:'summary'});
      const section=summary.parentElement;
+     if (expectCollapsed) assert.equal(section.open,false,`${sectionTitle} starts collapsed`);
      checkDisclosure(summary);
      const wasOpen=section.open;
      if (!wasOpen) fireEvent.click(summary);
@@ -181,9 +182,8 @@ test('the same experiment branches gain steps, commands and attributable results
  assert.equal(screen.queryByRole('table'),null);
 
  view.rerender(page('results'));
- const experimentsSummary=screen.getByText('2. Experiment',{exact:true,selector:'summary'});
- assert.equal(experimentsSummary.parentElement.open,true);
- checkOutline(true);
+ checkOutline(true, true);
+ fireEvent.click(screen.getByText('2. Experiment',{exact:true,selector:'summary'}));
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('The assessment reproduced some of the recorded claims.'));
  assert.ok(overview.getByText('3 measurement runs recorded across 2 claims.'));
@@ -192,17 +192,23 @@ test('the same experiment branches gain steps, commands and attributable results
  assert.equal(measured.getByRole('link',{name:'Run ambiguous'}).hash,'#skill-results-run-ambiguous');
  assert.ok(document.getElementById('skill-results-run-ambiguous'));
  const details=within(screen.getByRole('region',{name:'Limitations and discrepancies'}));
- const reason=details.getByText('Evidence was insufficient for a conclusion · 1 claim');
- assert.equal(overview.getByRole('link',{name:'1 inconclusive claim'}).hash,`#${reason.id}`);
+ const reason=details.getByText('1 inconclusive claim',{selector:'summary'});
+ assert.equal(overview.getByRole('link',{name:'1 inconclusive claim'}).hash,`#${reason.nextElementSibling.id}`);
  assert.equal(reason.parentElement.open,false);
  fireEvent.click(reason);
  assert.equal(reason.parentElement.open,true);
- const experimentReason=within(reason.parentElement).getByText('Follow-up');
- fireEvent.click(experimentReason);
- assert.equal(experimentReason.parentElement.open,true);
- const discussion=within(experimentReason.parentElement);
+ const discussion=within(details.getByRole('region',{name:'shared'}));
+ assert.deepEqual(discussion.getAllByRole('listitem').map(item=>item.textContent),[
+   'Baseline. No measurements saved for this claim.',
+   'Follow-up. No paper numbers were saved for comparison.',
+   'Unassigned comparison. No measurements saved for this claim.',
+   'Run ambiguous. Measured 2 versus 2 in the paper.',
+ ]);
+ const finding=discussion.getByText('Read the full finding',{selector:'summary'});
+ assert.equal(finding.parentElement.open,false);
+ fireEvent.click(finding);
  assert.ok(discussion.getByText('The shared claim remains inconclusive.'));
- const evidenceLink=discussion.getByRole('link',{name:'View experiment evidence'});
+ const evidenceLink=discussion.getByRole('link',{name:/^Follow-up\./});
  const evidenceTarget=document.getElementById(evidenceLink.hash.slice(1));
  assert.equal(evidenceTarget.parentElement.querySelector('summary').textContent.trim(),'2.3 Follow-up');
  assert.ok(evidenceTarget.textContent.includes('The shared claim remains inconclusive.'));
@@ -244,6 +250,33 @@ test('reproducibility summary distinguishes no recorded verdicts from reproducti
  assert.equal(screen.queryByText('Limitations and discrepancies'),null);
 });
 
+test('assessment-wide limitations surface short next steps and retain the full notes on demand',()=>{
+ const original='Only a small test ran. The network topology was unavailable; obtain the author artifacts before rebuilding the testbed.';
+ const longNote='The timing differences between the published measurements and the measurements in this assessment leave several possible explanations open across the tested environments.';
+ const bundle={
+   paper:{title:'Recorded limitations',authors:[],domain:'Networking'},
+   summary:'Recorded observations.',claims:[],methods:[],runs:[],limitations:[original,longNote],
+ };
+ const page=value=>React.createElement(SkillAssessment,{bundle:value,assessmentId:'fixture',current:'results',query:{}});
+ const view=render(page(bundle));
+ const section=()=>screen.getByText(/^Assessment-wide limitations/,{selector:'summary'}).parentElement;
+ fireEvent.click(section().querySelector('summary'));
+ assert.deepEqual(within(section()).getAllByRole('listitem').map(item=>item.textContent),[
+   'The network layout was unavailable.',
+   'Get the files from the authors before rebuilding the test setup.',
+ ]);
+ const notes=within(section()).getByText('Read the original limitation notes',{selector:'summary'});
+ assert.equal(notes.parentElement.open,false);
+ fireEvent.click(notes);
+ assert.ok(within(notes.parentElement).getByText(original));
+ assert.ok(within(notes.parentElement).getByText(longNote));
+
+ const authored='Ask the authors for their test settings, then repeat the comparison.';
+ view.rerender(page({...bundle,limitation_summaries:[authored]}));
+ assert.deepEqual(within(section()).getAllByRole('listitem').map(item=>item.textContent),[authored]);
+ assert.ok(within(section()).getByText('Read the original limitation notes',{selector:'summary'}));
+});
+
 test('Step 5 starts with a concise summary of measured work and unresolved claims',()=>{
  const short='The guest recorded two matched comparisons.';
  const full=short+' '+ 'The complete report describes the scope of each comparison. '.repeat(10).trim();
@@ -258,6 +291,8 @@ test('Step 5 starts with a concise summary of measured work and unresolved claim
    ],
    methods:[],limitations:[],
    wizard:{breakdown:[],experiments:[{id:'guest',title:'Guest comparison',claim_ids:['paired','partial'],execution_time_ms:95_000,
+     claim_evidence:[{claim_id:'paired',summary:'Our speed test came out twice as fast as the paper reported.'},
+       {claim_id:'partial',summary:'The speed test covered only one of the two workloads.'}],
      prerequisites:[],steps:[{title:'Record throughput',instructions:'Measure both arms.'}]}]},
    runs:[{id:'r1',experiment_id:'guest',configuration:'Matched pair',started_at:'2026-11-20T00:00:00Z',finished_at:'2026-11-20T00:01:35Z',artifact_sha256:'a'.repeat(64),
      measurements:[{claim_id:'paired',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:2},
@@ -284,9 +319,19 @@ test('Step 5 starts with a concise summary of measured work and unresolved claim
  assert.ok(measured.getByText('A complete comparison requires the second workload.'));
  assert.equal(success.getByRole('link',{name:'View experiment results'}).hash,'#skill-results-evidence');
  const gaps=within(overview.getByRole('region',{name:'Discrepancies and open claims'}));
- for (const [outcome, label] of [['discrepant','Comparisons disagreed'],['inconclusive','Evidence was insufficient'],['untested','Claims remained untested']]) {
-   const link=gaps.getByRole('link',{name:`1 ${outcome} claim`});
-   assert.ok(document.querySelector(link.hash).textContent.startsWith(label));
+ for (const { id, outcome, claim } of bundle.claims) {
+   const label=`1 ${outcome} claim`;
+   const link=gaps.getByRole('link',{name:label});
+   assert.equal(overview.getByRole('link',{name:`View ${label}`}).hash,link.hash);
+   const target=document.querySelector(link.hash);
+   assert.equal(target.previousElementSibling.textContent,label);
+   fireEvent.click(target.previousElementSibling);
+   const evidence=within(within(target).getByRole('region',{name:claim})).getAllByRole('listitem');
+   assert.equal(evidence.length,1);
+   assert.ok(evidence[0].textContent.trim().split(/\s+/).length<=15);
+   const saved=bundle.wizard.experiments[0].claim_evidence.find(item=>item.claim_id===id);
+   if (saved) assert.equal(evidence[0].textContent,saved.summary);
+   else assert.equal(evidence[0].textContent,'The original routes were unavailable.');
  }
  assert.ok(gaps.getByText('The effect holds on all original routes.'));
 });

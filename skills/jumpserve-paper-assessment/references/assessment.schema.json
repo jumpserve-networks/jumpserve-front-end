@@ -154,6 +154,21 @@
                 "uniqueItems": true,
                 "items": { "type": "string", "minLength": 1, "maxLength": 40 }
               },
+              "claim_evidence": {
+                "description": "Short, plain-language evidence summaries for linked claims with discrepant, inconclusive or untested outcomes.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["claim_id", "summary"],
+                  "properties": {
+                    "claim_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$" },
+                    "summary": { "type": "string", "maxLength": 200, "pattern": "^\\S+(?: +\\S+){0,14}$" }
+                  }
+                }
+              },
               "execution_time_ms": {
                 "description": "Recorded wall-clock time across this experiment's measurement runs, merging overlaps.",
                 "type": "integer",
@@ -388,6 +403,13 @@
       },
       "minItems": 1,
       "maxItems": 20
+    },
+    "limitation_summaries": {
+      "description": "Plain-language bullets covering what is missing or what could help, with at most 20 words each.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": { "type": "string", "maxLength": 240, "pattern": "^\\S+(?: +\\S+){0,19}$" }
     }
   }
 }

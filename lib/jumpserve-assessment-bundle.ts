@@ -30,6 +30,7 @@ export type AssessmentBundle = {
       id?: string;
       title: string;
       claim_ids: string[];
+      claim_evidence?: Array<{ claim_id: string; summary: string }>;
       execution_time_ms?: number;
       prerequisites: string[];
       setup?: string;
@@ -46,6 +47,7 @@ export type AssessmentBundle = {
     measurements: Array<{ claim_id: string; metric: string; units: string; paper_value: number | null; observed_value: number }>;
   }>;
   limitations: string[];
+  limitation_summaries?: string[];
 };
 
 export function assessmentBreakdownSteps(breakdown: AssessmentBreakdownItem[], section: PaperBreakdownSection) {
@@ -136,6 +138,10 @@ export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBun
     }
     if (experiment.claim_ids.some(id => !claims.has(id))) {
       throw new Error("Every wizard experiment must refer to claims in this bundle.");
+    }
+    const evidenceClaims = experiment.claim_evidence?.map(item => item.claim_id) ?? [];
+    if (evidenceClaims.some(id => !experiment.claim_ids.includes(id)) || new Set(evidenceClaims).size !== evidenceClaims.length) {
+      throw new Error("An experiment may have one evidence summary per linked claim.");
     }
     const scripts = experiment.scripts ?? [];
     if (new Set(scripts.map(script => script.path)).size !== scripts.length) {
