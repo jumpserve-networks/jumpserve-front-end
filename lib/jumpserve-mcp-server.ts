@@ -157,7 +157,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
         },
         {
           name: GET_UPLOADED_ASSESSMENT_TOOL,
-          description: "Read progress for a paper uploaded to your account, including recorded stages, worker heartbeat and latest activity when available. The heartbeat reports worker reachability. The activity reports recorded progress. Completed means the Generator result was saved in JumpServe.",
+          description: "Read progress for a paper uploaded to your account, including recorded stages, worker heartbeat and the worker summary when available. The summary reports claim inventory, protocol freeze and campaign trial progress. The heartbeat reports worker reachability. Completed means the Generator result was saved in JumpServe.",
           inputSchema: { type: "object" as const, additionalProperties: false, required: ["assessment_id"], properties: { assessment_id: assessmentIdSchema } },
           annotations: { title: "Read uploaded assessment progress", readOnlyHint: true },
         },

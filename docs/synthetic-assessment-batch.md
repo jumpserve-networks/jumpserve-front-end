@@ -275,8 +275,16 @@ The coordinator stores retained output under `uploaded-assessments/` in its runs
 the active coordinator lease. During Generator execution, the worker sends a
 heartbeat every 30 seconds. A heartbeat is delayed after 90 seconds. Step 1
 and `get_uploaded_assessment` show worker reachability and the latest recorded
-activity separately. Telemetry stores only the latest timestamps and a fixed
-activity code. A failed run retains its last recorded stage and activity.
+activity separately. The owner sees a Worker summary on Step 1 and through
+`get_uploaded_assessment`. It shows the current task, the frozen claim inventory
+and experiment protocol milestones, and recent per-experiment trial counts.
+Completed trials count after observation checks and checkpoint acknowledgement.
+A replacement worker reports verified retained trial counts without rerunning
+those trials. A failed run retains the last recorded activity. The summary uses
+fixed statuses, protocol ordinals, counts and timestamps.
+
+Apply `202612200001_jumpserve_uploaded_worker_summary.sql` to enable summary
+writes before releasing the updated coordinator and site.
 
 ### Resume uploaded assessments
 

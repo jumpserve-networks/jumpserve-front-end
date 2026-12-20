@@ -2,11 +2,12 @@ import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint } from "@/lib/jumpserve-mcp-store";
+import { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentCheckpointStatus, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
+import { parseUploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 
 export const runtime = "nodejs";
 
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
   if (action === "claim_uploaded_assessment" || action === "claim_uploaded_finalization" || action === "finish_uploaded_assessment" ||
       action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||
       action === "record_uploaded_assessment_telemetry" || action === "record_uploaded_primary_claims" ||
+      action === "record_uploaded_worker_summary" ||
       action === "update_uploaded_checkpoint") {
     const { lease_id } = input;
     try {
@@ -112,6 +114,12 @@ export async function POST(request: Request) {
         }
         const recorded = await recordUploadedAssessmentTelemetry(assessment_id, lease_id, { worker_heartbeat_at, latest_activity });
         return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease or telemetry is unavailable." }, 409);
+      }
+      if (action === "record_uploaded_worker_summary" && fields === "action,assessment_id,lease_id,summary") {
+        const summary = parseUploadedWorkerSummary(input.summary);
+        if (!summary) return reply({ error: "Invalid worker summary." }, 400);
+        const recorded = await recordUploadedWorkerSummary(assessment_id, lease_id, summary);
+        return recorded ? reply({ status: "recorded" }) : reply({ error: "The assessment lease or worker summary is unavailable." }, 409);
       }
       if (action === "record_uploaded_primary_claims" && fields === "action,assessment_id,inventory,lease_id") {
         const recorded = await recordUploadedPrimaryClaims(assessment_id, lease_id, input.inventory);

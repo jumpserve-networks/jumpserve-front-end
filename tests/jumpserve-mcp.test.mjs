@@ -552,7 +552,8 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
         if (!runs.has(key(owner, assessment))) return null;
         const at = new Date().toISOString();
         return { status: 'running', requested_at: at, started_at: at, finished_at: null, milestones: { generating: at },
-          worker_heartbeat_at: at, latest_activity: { kind: 'command_started', at } };
+          worker_heartbeat_at: at, latest_activity: { kind: 'command_started', at }, worker_summary_current: true,
+          worker_summary: { at, task: 'generating', claims_identified: 3, claims_identified_at: at, protocol_frozen_at: null, campaigns: [] } };
       }`
     ) };
     if (name === '@/lib/synthetic-batch-server') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
@@ -609,6 +610,8 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
     assert.equal(progressRecord.status, 'running');
     assert.equal(progressRecord.progress.worker_health.state, 'fresh');
     assert.equal(progressRecord.progress.latest_activity.label, 'Started a command');
+    assert.equal(progressRecord.progress.worker_summary.claims_identified, 3);
+    assert.equal(progressRecord.progress.worker_summary_current, true);
     const foreignProgress = await batchCall('n', 'get_uploaded_assessment', { assessment_id: id });
     assert.equal((await foreignProgress.json()).result.isError, true);
     const viewer = await batchCall('n', 'get_training_batch', { batch_id: 12 });

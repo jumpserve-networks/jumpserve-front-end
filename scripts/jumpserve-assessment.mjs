@@ -278,6 +278,11 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
         worker_heartbeat_at: telemetry.worker_heartbeat_at, latest_activity: telemetry.latest_activity }, key, 3_000);
       return response.status === 'recorded';
     },
+    async recordUploadedWorkerSummary(id, leaseId, summary, key) {
+      const response = await post({ action: 'record_uploaded_worker_summary', assessment_id: id, lease_id: leaseId,
+        summary }, key, 3_000);
+      return response.status === 'recorded';
+    },
     async recordUploadedPrimaryClaims(id, leaseId, inventory, key) {
       const response = await post({ action: 'record_uploaded_primary_claims',
         assessment_id: id, lease_id: leaseId, inventory }, key, 5_000);

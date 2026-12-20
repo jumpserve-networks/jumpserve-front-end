@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { readWorkerProgress, readWorkerPrimaryClaims, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+import { readCampaignProgress } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
 
 const volumes = Array.from({ length: 20 }, (_, index) => `vol-${index.toString(16).padStart(17, '0')}`);
 const network = {
@@ -50,6 +51,43 @@ test('the coordinator reads the private checkpoint only after receiving its full
   await writeFile(file, '\n', { flag: 'a' });
   assert.deepEqual(await readWorkerPrimaryClaims(file), inventory);
   assert.deepEqual((await readWorkerProgress(file)).stages, ['generating']);
+});
+
+test('campaign summaries retain counts across workers and are projected through bounded activity frames', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'jumpserve-worker-summary-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const at = '2026-12-12T18:00:30.000Z';
+  const now = Date.parse(at) + 1000;
+  const digest = 'b'.repeat(64);
+  const frozen = { digest, experiments: [
+    { id: 'retained', campaign: { trials: [{}, {}, {}] } },
+    { id: 'active', campaign: { trials: [{}, {}] } },
+    { id: 'unmatched', campaign: { trials: [{}] } },
+  ] };
+  const last_completed_at = '2026-12-12T18:00:00.000Z';
+  const snapshot = { protocol_sha256: digest, at, last_completed_at, trial: 2, completed: 1, state: 'running',
+    private_path: '/discarded' };
+  await Promise.all([
+    writeFile(join(directory, '.campaign-progress-active.json'), JSON.stringify(snapshot)),
+    writeFile(join(directory, '.campaign-progress-retained.json'), JSON.stringify({ ...snapshot, at: last_completed_at })),
+    writeFile(join(directory, '.campaign-progress-unmatched.json'), JSON.stringify({ ...snapshot, protocol_sha256: 'other' })),
+  ]);
+  const campaigns = await readCampaignProgress(directory, frozen, now - 5000, now);
+  assert.deepEqual(campaigns, [
+    { experiment: 2, planned: 2, completed: 1, trial: 2, state: 'running', at, last_completed_at },
+    { experiment: 1, planned: 3, completed: 1, trial: null, state: 'retained', at: last_completed_at, last_completed_at },
+  ]);
+  const file = join(directory, 'activity.jsonl');
+  const event = { kind: 'worker_summary', at, task: 'generating', protocol_frozen_at: at, campaigns };
+  await writeFile(file, [
+    JSON.stringify(event),
+    JSON.stringify({ ...event, at: new Date(now).toISOString(), campaigns: [{ ...campaigns[0], completed: 999 }] }),
+    JSON.stringify({ ...event, at: last_completed_at, campaigns: [] }),
+    '',
+  ].join('\n'));
+  assert.deepEqual((await readWorkerProgress(file)).summary, {
+    at, task: 'generating', protocol_frozen_at: at, campaigns, claims_identified: null, claims_identified_at: null,
+  });
 });
 
 test('upload workers use the full configured pool and retain single-session compatibility', () => {

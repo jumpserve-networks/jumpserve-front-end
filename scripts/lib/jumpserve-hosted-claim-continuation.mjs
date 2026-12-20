@@ -204,7 +204,8 @@ async function recordBlockedClaims(report, coverage, plan, output, checkpointDir
   }
 }
 
-export async function continueHostedClaims({ input, workers, checkpointDirectory, preflightHelper, prepareReport, verifyEvidence, deadline }) {
+export async function continueHostedClaims({ input, resume, checkpointDirectory, preflightHelper, prepareReport, verifyEvidence, deadline,
+  onValidation }) {
   const { output, authorArtifacts, assessmentMaterials } = input;
   const workspace = dirname(output);
   const receipt = join(workspace, recoveryReceiptFile);
@@ -267,8 +268,9 @@ export async function continueHostedClaims({ input, workers, checkpointDirectory
       }
     }
     stage = 'execution';
-    await workers.resumeHostedClaims({ ...input, output: candidate, retainedOutput: output, checkpointDirectory, deadline: continuationDeadline });
+    await resume({ ...input, output: candidate, retainedOutput: output, checkpointDirectory, deadline: continuationDeadline });
     stage = 'validation';
+    onValidation?.();
     const coverage = await readPrimaryClaimFile(join(candidate, primaryCoverageFile));
     const bundle = prepareReport(await readPrimaryClaimFile(join(candidate, reportFile), 650_000), coverage);
     await checkContinuation(report, originalCoverage, bundle, coverage, selected, startedAt, candidate);

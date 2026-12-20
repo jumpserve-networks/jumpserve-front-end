@@ -1,6 +1,7 @@
 import { researchAssessmentStepPath } from "@/lib/research-pathways";
 import { RESEARCH_WORKFLOW_MODULE_PATH } from "@/lib/test-modules";
 import { recordedWorkerTime } from "@/lib/platform-worker-heartbeat";
+import type { UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 
 export const LOCAL_ASSESSMENT_SOURCE_API = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/assessment-source`;
 export const IN_PROGRESS_ASSESSMENTS_API = `${LOCAL_ASSESSMENT_SOURCE_API}/in-progress`;
@@ -56,6 +57,8 @@ export type UploadedAssessmentRunProgress = {
   max_experiment_minutes?: number | null;
   last_checkpoint_saved_at?: string | null;
   checkpoint_status?: UploadedAssessmentCheckpointStatus | null;
+  worker_summary?: UploadedWorkerSummary;
+  worker_summary_current?: boolean;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
 } & Partial<UploadedAssessmentTelemetry>;
 
