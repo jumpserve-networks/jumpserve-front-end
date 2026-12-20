@@ -11,7 +11,7 @@ import shutil
 import signal
 import stat
 import subprocess
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
 import time
 from uuid import uuid4
 
@@ -48,6 +48,35 @@ def wait_for_durable_checkpoint(deadline, *, request=False):
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def campaign_progress(root, experiment, digest):
+    trials = {trial["id"]: index for index, trial in enumerate(experiment["campaign"]["trials"], 1)}
+    filename = root / f".campaign-progress-{experiment['id']}.json"
+    last_completed_at = None
+
+    def record(state, completed, trial=None, *, completed_at=None):
+        nonlocal last_completed_at
+        last_completed_at = completed_at or last_completed_at
+        if root != CHECKPOINT_WORKSPACE or not CHECKPOINT_CONTROL.is_dir():
+            return
+        document = {"protocol_sha256": digest, "at": timestamp(), "state": state,
+                    "trial": trials.get(trial), "completed": completed, "last_completed_at": last_completed_at}
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".campaign-progress-tmp-",
+                                    dir=root, delete=False) as temporary:
+                scratch = Path(temporary.name)
+                try:
+                    json.dump(document, temporary, allow_nan=False)
+                    temporary.flush()
+                    scratch.replace(filename)
+                finally:
+                    scratch.unlink(missing_ok=True)
+        except OSError:
+            # Observability must not interrupt measurement or checkpointing.
+            pass
+
+    return record
 
 
 def trial_process(inputs, output, timeout, accelerator):
@@ -178,6 +207,8 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
     results = {}
     observed_starts = []
     pending = []
+    progress = campaign_progress(root, experiment, digest)
+    retained_finishes = []
     pilots = set(campaign_pilots(campaign))
     trials = [trial for trial in campaign["trials"] if not pilot_only or trial["id"] in pilots]
     for trial in trials:
@@ -189,12 +220,18 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
             check_environment(receipt, environment, image)
             results[trial["id"]] = values
             observed_starts.append(receipt["started_at"])
+            retained_finishes.append(receipt["finished_at"])
 
     errors = {}
     pending.sort(key=lambda trial: trial["id"] not in pilots)
     stopped = "collector-repair-required" if collector and campaign_collector_failure(root, experiment, version, retained) else None
-    if pending and not stopped and not wait_for_durable_checkpoint(deadline, request=True):
-        stopped = "checkpoint-unavailable"
+    progress("preparing", len(results), completed_at=max(retained_finishes, key=utc_timestamp, default=None))
+    checkpoint_trial = None
+    if pending and not stopped:
+        progress("waiting", len(results), pending[0]["id"])
+        if not wait_for_durable_checkpoint(deadline, request=True):
+            stopped = "checkpoint-unavailable"
+            checkpoint_trial = pending[0]["id"]
     with TemporaryDirectory(prefix=".campaign-input-", dir=root) as temporary:
         snapshot = Path(temporary)
         staged = False
@@ -203,8 +240,10 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
             if stopped:
                 errors[trial_id] = stopped
                 continue
+            progress("waiting", len(results), trial_id)
             if not wait_for_durable_checkpoint(deadline):
                 stopped = errors[trial_id] = "checkpoint-unavailable"
+                checkpoint_trial = trial_id
                 continue
             relative = output / trial_id
             captured = campaign_raw_receipt(root, experiment, trial, digest, retained) if collector else None
@@ -223,27 +262,44 @@ def run_locked(root, output, experiment, digest, environment, image, seconds, re
                             raise ValueError("Stage the campaign's frozen inputs before running it.")
                         stage_inputs(source, experiment, snapshot)
                         staged = True
+                    progress("running", len(results), trial_id)
                     completed, failure = run_trial(root, snapshot, relative, experiment, trial, digest, environment, image)
-                    if completed and collector and not wait_for_durable_checkpoint(deadline, request=True):
-                        stopped = errors[trial_id] = "checkpoint-unavailable"
-                        continue
+                    if completed and collector:
+                        progress("saving", len(results), trial_id)
+                        if not wait_for_durable_checkpoint(deadline, request=True):
+                            stopped = errors[trial_id] = "checkpoint-unavailable"
+                            checkpoint_trial = trial_id
+                            continue
                 if completed and collector:
                     if time.monotonic() + collector_time <= deadline:
+                        progress("collecting", len(results), trial_id)
                         completed, failure = collect_trial(root, experiment, trial, digest, collector, retained, trial_process)
                     else:
                         completed, failure = None, "insufficient-time"
             if completed:
+                progress("saving", len(results), trial_id)
                 if not wait_for_durable_checkpoint(deadline, request=True):
                     stopped = errors[trial_id] = "checkpoint-unavailable"
+                    checkpoint_trial = trial_id
                     continue
                 results[trial_id] = completed[1]
                 observed_starts.append(completed[0]["started_at"])
+                progress("preparing", len(results), completed_at=timestamp())
             else:
                 errors[trial_id] = failure
                 if failure.startswith("collector-"):
                     stopped = "collector-repair-required"
                 elif trial_id in pilots:
                     stopped = "awaiting-pilot"
+
+    if stopped == "checkpoint-unavailable":
+        progress("waiting", len(results), checkpoint_trial)
+    elif stopped == "collector-repair-required":
+        progress("collector_repair", len(results))
+    elif "insufficient-time" in errors.values():
+        progress("out_of_time", len(results))
+    else:
+        progress("failed" if errors else "finished", len(results))
 
     return {"experiment_id": experiment["id"], "environment": environment,
             **({"collector_sha256": version,

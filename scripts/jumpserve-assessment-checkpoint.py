@@ -47,6 +47,7 @@ def valid_path(name):
             and ".." not in path.parts and len(path.parts) <= 32
             and not any(ord(char) < 32 or ord(char) == 127 for char in name)
             and REQUESTS not in path.parts
+            and not path.name.startswith(".campaign-progress-tmp-")
             and (name in HOST_FILES | FROZEN_FILES or (len(path.parts) > 1 and is_evidence_tree(path.parts[0]))))
 
 

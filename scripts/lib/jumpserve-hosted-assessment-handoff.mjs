@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
 import { assessmentExecutionTimes } from '../../lib/assessment-execution-time.ts';
 import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
+import { MAX_SUMMARY_CAMPAIGNS, parseCampaignProgress } from '../../lib/uploaded-worker-summary.ts';
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
 
@@ -67,16 +68,50 @@ async function freezeCampaignProtocol(output, checkpointDirectory, evidenceCheck
       if (!previous.equals(current)) throw new Error('The resumed campaign differs from its frozen protocol.');
       const digest = protocolDigest(previous);
       await writeFile(join(checkpointDirectory, 'campaign-protocol.sha256'), digest, { flag: 'wx', mode: 0o400 });
-      return digest;
+      return { digest, experiments: JSON.parse(previous).experiments };
     }
   }
   while (!signal.aborted) {
     const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
     if (bytes && hasCampaign(bytes) && (!requireQualification || await hasLauncherQualification(output, bytes))) {
       const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal, durableCheckpoint);
-      if (digest) return digest;
+      if (digest) return { digest, experiments: JSON.parse(bytes).experiments };
     }
     await delay(250, undefined, { signal }).catch(() => {});
+  }
+}
+
+export async function readCampaignProgress(output, { digest, experiments }, workerStartedAt, now = Date.now()) {
+  const campaigns = [];
+  for (const [index, experiment] of experiments.entries()) {
+    if (!experiment.campaign || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(experiment.id)) continue;
+    const record = await readPrimaryClaimFile(join(output, `.campaign-progress-${experiment.id}.json`), 2048).catch(() => null);
+    if (record?.protocol_sha256 !== digest) continue;
+    const campaign = parseCampaignProgress({
+      experiment: index + 1, planned: experiment.campaign.trials.length, completed: record.completed,
+      trial: record.trial, state: record.state, at: record.at, last_completed_at: record.last_completed_at,
+    });
+    if (!campaign || Date.parse(campaign.at) > now) continue;
+    campaigns.push(Date.parse(campaign.at) < workerStartedAt
+      ? { ...campaign, trial: null, state: 'retained' } : campaign);
+  }
+  return campaigns.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_SUMMARY_CAMPAIGNS);
+}
+
+async function publishCampaignProgress(output, freeze, signal, workerStartedAt, publish) {
+  const frozen = await freeze;
+  if (!frozen.digest) return;
+  const protocol_frozen_at = new Date().toISOString();
+  let last;
+  while (true) {
+    const campaigns = await readCampaignProgress(output, frozen, workerStartedAt);
+    const current = JSON.stringify(campaigns);
+    if (current !== last) {
+      publish({ protocol_frozen_at, campaigns });
+      last = current;
+    }
+    if (signal.aborted) return;
+    await delay(2500, undefined, { signal }).catch(() => {});
   }
 }
 
@@ -202,10 +237,17 @@ async function finalize({ original, candidate, checkpointDirectory, inventory, i
 }
 
 export async function runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs, onActivity }) {
-  const deadline = Math.min(Date.now() + timeoutMs, input.assessmentDeadline ?? Infinity);
+  const workerStartedAt = Date.now();
+  const deadline = Math.min(workerStartedAt + timeoutMs, input.assessmentDeadline ?? Infinity);
   const reserve = Math.min(5 * 60_000, Math.floor(Math.max(0, deadline - Date.now()) / 5));
   const workspace = dirname(input.output);
   const checkpointDirectory = await mkdtemp(join(workspace, '.claim-checkpoint-'));
+  let workerProgress = { protocol_frozen_at: null, campaigns: [] };
+  const publish = input.durableCheckpoint && onActivity
+    ? (task, progress = workerProgress) => {
+      workerProgress = progress;
+      onActivity({ kind: 'worker_summary', task, ...workerProgress });
+    } : undefined;
   let repairDirectory;
   try {
     if (input.primaryClaimTracking) {
@@ -218,12 +260,17 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       await writeFile(receipt, JSON.stringify(capabilities), { flag: 'wx', mode: 0o400 });
       await copyFile(receipt, join(workspace, capabilityReceiptFile));
     }
+    publish?.('generating');
     const stop = new AbortController();
     const frozen = input.primaryClaimTracking
       ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal, input.requireLauncherQualification,
         input.durableCheckpoint)
-        .then(digest => ({ digest }), error => ({ error }))
+        .catch(error => ({ error }))
+        .then(result => result ?? {})
       : Promise.resolve({});
+    const progress = publish
+      ? publishCampaignProgress(input.output, frozen, stop.signal, workerStartedAt, status => publish('generating', status)).catch(() => {})
+      : undefined;
     let inventory;
     try {
       const retainedReport = input.durableCheckpoint && await readPrimaryClaimFile(join(workspace, hostedFinalizationFile))
@@ -244,6 +291,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
     } finally {
       stop.abort();
       await frozen;
+      await progress;
     }
     let frozenProtocolSha256 = null;
     if (input.primaryClaimTracking) {
@@ -285,6 +333,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       }
     }
     const options = { original, checkpointDirectory, inventory, input, paperBytes, evidenceChecker, deadline };
+    publish?.('checking_evidence');
     try {
       await finalize({ ...options, candidate: { directory: input.output, report: original } });
     } catch (error) {
@@ -293,12 +342,33 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       const validationReserve = Math.min(60_000, Math.max(5_000, Math.floor(remaining / 4)));
       console.warn(`Repairing the hosted assessment report. ${error.message}`);
       repairDirectory = await mkdtemp(join(workspace, '.report-repair-'));
+      publish?.('repairing_report');
       await workers.repairGeneratorReport({ paper: input.paper, output: repairDirectory, retainedOutput: input.output,
         checkpointDirectory, deadline: deadline - validationReserve, problem: error.message });
+      publish?.('checking_evidence');
       await finalize({ ...options, candidate: { directory: repairDirectory, report: await readReport(repairDirectory) } });
     }
     if (input.primaryClaimTracking) {
-      await continueHostedClaims({ input, workers, checkpointDirectory, deadline,
+      await continueHostedClaims({ input, checkpointDirectory, deadline,
+        async resume(continuation) {
+          const retained = workerProgress.campaigns.map(campaign => ({ ...campaign, trial: null, state: 'retained' }));
+          publish?.('continuing_experiments', { ...workerProgress, campaigns: retained });
+          const stopContinuation = new AbortController();
+          const monitor = publish && publishCampaignProgress(continuation.output, frozen, stopContinuation.signal,
+            workerStartedAt, ({ campaigns }) => {
+              const updated = new Set(campaigns.map(campaign => campaign.experiment));
+              publish('continuing_experiments', { ...workerProgress,
+                campaigns: [...campaigns, ...retained.filter(campaign => !updated.has(campaign.experiment))]
+                  .slice(0, MAX_SUMMARY_CAMPAIGNS) });
+            }).catch(() => {});
+          try {
+            await workers.resumeHostedClaims(continuation);
+          } finally {
+            stopContinuation.abort();
+            await monitor;
+          }
+        },
+        onValidation: publish && (() => publish('checking_evidence')),
         preflightHelper: join(dirname(evidenceChecker), 'claim_preflight.py'),
         prepareReport: (report, coverage) => prepareHostedAssessmentHandoff({
           inventory, report, coverage, paperSha256: input.paperSha256, paperBytes, guidance: input.guidance,

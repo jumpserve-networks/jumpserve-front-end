@@ -14,6 +14,7 @@ import { DEFAULT_EXPERIMENT_MINUTES, isExperimentMinutes, isPaperSha256, isUploa
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
+import { parseUploadedWorkerSummary, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { ASSESSMENT_PAGE_SIZE, validPaperAuthors, validPaperTitle, type AssessmentCatalogScope, type AssessmentParent, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
 import type { prepareGeneratorResult, prepareVerifierResult, VerifierScorecard } from "@/lib/jumpserve-verification";
@@ -257,21 +258,32 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   const baseColumns = "status,requested_at,started_at,finished_at,milestones";
   const read = (columns: string) => db.from("research_uploaded_assessment_runs").select(columns)
     .eq(column, value).eq("assessment_id", assessmentId).maybeSingle()
-    .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null }, { merge: false }>();
+    .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null;
+      worker_summary_lease_id?: string | null; lease_id?: string | null }, { merge: false }>();
   const telemetryColumns = `${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`;
-  let response = await read(`${telemetryColumns},max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status`);
+  let summaryColumns = column === "owner_id" ? ",worker_summary,worker_summary_lease_id,lease_id" : "";
+  const readProgress = async (columns: string) => {
+    const response = await read(columns + summaryColumns);
+    if (summaryColumns && response.error?.code === "42703" && /\bworker_summary(?:_lease_id)?\b/.test(response.error.message)) {
+      summaryColumns = "";
+      return read(columns);
+    }
+    return response;
+  };
+  let response = await readProgress(`${telemetryColumns},max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status`);
   if (response.error?.code === "42703") {
-    response = await read(`${telemetryColumns},max_experiment_minutes`);
+    response = await readProgress(`${telemetryColumns},max_experiment_minutes`);
   }
   if (response.error?.code === "42703" && /\bmax_experiment_minutes\b/.test(response.error.message)) {
-    response = await read(telemetryColumns);
+    response = await readProgress(telemetryColumns);
   }
   if (response.error?.code === "42703" && /\bworker_(heartbeat_at|activity_kind|activity_at)\b/.test(response.error.message)) {
-    response = await read(baseColumns);
+    response = await readProgress(baseColumns);
   }
   const { data, error } = response;
   if (error) throw new Error("JumpServe could not load assessment progress.");
   if (!data) return null;
+  const summary = column === "owner_id" ? parseUploadedWorkerSummary(data.worker_summary) : null;
   const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at, max_experiment_minutes } = data;
   const milestones: UploadedAssessmentRunProgress["milestones"] = {};
   for (const stage of uploadedAssessmentStages) {
@@ -282,6 +294,8 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
     ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
     ...(isWorkerTelemetryTimestamp(data.last_checkpoint_saved_at) && { last_checkpoint_saved_at: data.last_checkpoint_saved_at }),
     ...(isUploadedAssessmentCheckpointStatus(data.checkpoint_status) && { checkpoint_status: data.checkpoint_status }),
+    ...(summary && { worker_summary: summary,
+      worker_summary_current: Boolean(data.lease_id && data.worker_summary_lease_id === data.lease_id) }),
     worker_heartbeat_at: isWorkerTelemetryTimestamp(worker_heartbeat_at) ? worker_heartbeat_at : null,
     latest_activity: isUploadedAssessmentActivityKind(worker_activity_kind) && isWorkerTelemetryTimestamp(worker_activity_at)
       ? { kind: worker_activity_kind, at: worker_activity_at } : null,
@@ -477,6 +491,15 @@ export async function recordUploadedAssessmentTelemetry(assessmentId: string, le
     p_activity_kind: telemetry.latest_activity?.kind ?? null, p_activity_at: telemetry.latest_activity?.at ?? null,
   });
   if (error) throw new Error("JumpServe could not record assessment telemetry.");
+  return data === true;
+}
+
+export async function recordUploadedWorkerSummary(assessmentId: string, lease: string, summary: UploadedWorkerSummary) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_record_uploaded_worker_summary", {
+    p_assessment: assessmentId, p_lease: lease, p_at: summary.at, p_summary: summary,
+  });
+  if (error) throw new Error("JumpServe could not record the worker summary.");
   return data === true;
 }
 

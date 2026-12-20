@@ -221,6 +221,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const started = new Date(now - (274 * 60 + 11) * 1000).toISOString();
  let worker_heartbeat_at;
  let latest_activity;
+ let worker_summary;
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method === 'POST') {
@@ -246,7 +247,8 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    progressReads++;
    if (!currentStatus || detailError) return Response.json({}, {status:503});
    return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
-     milestones:{provisioning:started, generating:started}, worker_heartbeat_at, latest_activity, max_experiment_minutes:2880});
+     milestones:{provisioning:started, generating:started}, worker_heartbeat_at, latest_activity, max_experiment_minutes:2880,
+     worker_summary, worker_summary_current: Boolean(worker_summary)});
  });
  const polls = new Map();
  let nextTimer = -1;
@@ -368,9 +370,21 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.ok(within(timeline).getByText('Fresh'));
  assert.ok(within(timeline).getByText('Started a command'));
  assert.equal(within(timeline).getByText('Started a command').nextElementSibling.dateTime, latest_activity.at);
+ worker_summary = { at: worker_heartbeat_at, task: 'generating', claims_identified: 5, claims_identified_at: started,
+   protocol_frozen_at: started, campaigns: [{ experiment: 2, planned: 12, trial: 5, completed: 4, state: 'running',
+     at: worker_heartbeat_at, last_completed_at: worker_heartbeat_at }] };
+ await act(async () => poll());
+ assert.ok(within(timeline).getByText('Working on'));
+ assert.ok(within(timeline).getByText('Running experiment 2, trial 5 of 12'));
+ assert.ok(within(timeline).getByText('Froze the experiment protocol'));
+ assert.ok(within(timeline).getByText('Experiment 2 · Evidence saved for 4 of 12 trials'));
+ worker_summary = { ...worker_summary, task: 'repairing_report' };
+ await act(async () => poll());
+ assert.ok(within(timeline).getByText('Repairing the assessment report'));
  detailError = true;
  await act(async () => poll());
  assert.ok(screen.getByText(/Showing the last recorded progress/));
+ assert.ok(within(timeline).getByText('Last recorded activity'));
  assert.ok(within(timeline).getByText('Running the Generator'));
  assert.ok(within(notice).getByText('Running the Generator'));
  detailError = false;

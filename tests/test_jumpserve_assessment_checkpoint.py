@@ -127,6 +127,7 @@ print(json.dumps(result))
             durable = checkpoint.Checkpoints(store)
             baseline = {}
             handled = set()
+            progress_path = first / ".campaign-progress-paired.json"
             with subprocess.Popen([*command, str(first), str(control), str(trace), "interrupt"],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
                 try:
@@ -138,6 +139,8 @@ print(json.dumps(result))
                         wait_for(lambda: (first / checkpoint.REQUESTS).exists() and pending(), worker)
                         delta, files, requests = pack(first.parent, scratch, baseline)
                         if index == 1:
+                            progress = json.loads(progress_path.read_text())
+                            self.assertEqual((progress["state"], progress["trial"], progress["completed"]), ("saving", 1, 0))
                             store.available = False
                             with self.assertRaisesRegex(checkpoint.CheckpointError, "Injected"):
                                 commit(durable, delta, scratch, baseline)
@@ -150,6 +153,9 @@ print(json.dumps(result))
                             (control / token).touch()
                         handled.update(requests)
                     wait_for(lambda: trace.read_text().splitlines() == ["trial-1", "trial-2"], worker)
+                    progress = json.loads(progress_path.read_text())
+                    self.assertEqual((progress["state"], progress["trial"], progress["completed"]), ("running", 2, 1))
+                    self.assertIsNotNone(progress["last_completed_at"])
                 finally:
                     worker.kill()
                     worker.wait(timeout=5)

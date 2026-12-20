@@ -7,10 +7,12 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
 import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
+import { campaignProgressText, workerTaskLabels } from "@/lib/uploaded-worker-summary";
 import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
@@ -256,7 +258,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
         {currentStatus === "failed" ? <p role="alert" className="text-sm text-destructive">
           {uploadedAssessmentFailureMessage(detail)}
         </p> : null}
-        {detail ? <UploadedAssessmentTimeline progress={detail} status={currentStatus} /> : active
+        {detail ? <UploadedAssessmentTimeline progress={detail} status={currentStatus} updatesUnavailable={detailUnavailable} /> : active
           ? <p role="status" className="text-sm text-muted-foreground">
             {currentStatus === "queued" ? "Waiting for a virtual machine worker." : "The assessment is running."}
           </p> : null}
@@ -336,7 +338,11 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
   </>;
 }
 
-function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAssessmentRunProgress; status: UploadedAssessmentStatus }) {
+function UploadedAssessmentTimeline({ progress, status, updatesUnavailable }: {
+  progress: UploadedAssessmentRunProgress;
+  status: UploadedAssessmentStatus;
+  updatesUnavailable?: boolean;
+}) {
   const active = status === "queued" || status === "running";
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
@@ -353,6 +359,8 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
   const time = (at: string) => now === null ? "…" : new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
   return <section aria-label="Assessment timeline" className="space-y-3 border-t pt-4">
+    {progress.worker_summary ? <UploadedWorkerActivity progress={progress} status={status} now={now}
+      updatesUnavailable={updatesUnavailable} time={time} /> : null}
     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
       <h3 className="font-semibold">Run progress</h3>
       {Number.isFinite(elapsed) ? <p className="text-sm tabular-nums text-muted-foreground">
@@ -400,4 +408,66 @@ function UploadedAssessmentTimeline({ progress, status }: { progress: UploadedAs
       </p>
     </div> : null}
   </section>;
+}
+
+function UploadedWorkerActivity({ progress, status, now, updatesUnavailable, time }: {
+  progress: UploadedAssessmentRunProgress;
+  status: UploadedAssessmentStatus;
+  now: number | null;
+  updatesUnavailable?: boolean;
+  time: (at: string) => string;
+}) {
+  const summary = progress.worker_summary;
+  if (!summary) return null;
+  const recorded = summary.campaigns.filter(campaign => campaign.state !== "retained" && campaign.state !== "finished");
+  const current = status === "running" && !updatesUnavailable;
+  const workerCurrent = current && assessmentExpectsWorkerHeartbeat(progress) && progress.worker_summary_current &&
+    workerHeartbeat(progress.worker_heartbeat_at, now).state === "fresh";
+  const stage = uploadedAssessmentWorkerSteps(progress).at(-1);
+  const waiting = current && (progress.checkpoint_status === "paused" ? "Waiting for checkpoint storage"
+    : progress.checkpoint_status === "recovering" ? "Recovering retained evidence"
+    : undefined);
+  const activities = waiting ? [{ label: waiting, at: null }]
+    : current && stage && !assessmentExpectsWorkerHeartbeat(progress) ? [stage]
+    : recorded.length && (summary.task === "generating" || summary.task === "continuing_experiments")
+      ? recorded.slice(0, 3).map(campaign => ({ label: campaignProgressText(campaign), at: campaign.at }))
+    : summary.task !== "generating" ? [{ label: workerTaskLabels[summary.task], at: summary.at }]
+    : [{ label: summary.protocol_frozen_at ? "Running the experiment plan"
+      : summary.claims_identified ? "Preparing the experiment protocol" : "Identifying primary claims", at: summary.at }];
+  const completed = [
+    ...(summary.claims_identified_at ? [{
+      label: `Identified ${summary.claims_identified} primary ${summary.claims_identified === 1 ? "claim" : "claims"}`,
+      at: summary.claims_identified_at,
+    }] : []),
+    ...(summary.protocol_frozen_at ? [{ label: "Froze the experiment protocol", at: summary.protocol_frozen_at }] : []),
+    ...(progress.milestones.saving ? [{ label: "Validated the assessment", at: progress.milestones.saving }] : []),
+    ...(status === "completed" && progress.finished_at ? [{ label: "Saved the assessment", at: progress.finished_at }] : []),
+    ...summary.campaigns.filter(campaign => campaign.completed > 0 && campaign.last_completed_at).map(campaign => ({
+      label: `Experiment ${campaign.experiment} · Evidence saved for ${campaign.completed} of ${campaign.planned} trials`,
+      at: campaign.last_completed_at,
+    })),
+  ].sort((a, b) => Date.parse(b.at ?? "") - Date.parse(a.at ?? "")).slice(0, 6);
+  const working = Boolean(waiting || workerCurrent || (current && stage && !assessmentExpectsWorkerHeartbeat(progress)));
+
+  return <div className="space-y-3 border-b pb-4">
+    <h3 className="font-semibold">Worker summary</h3>
+    {status !== "completed" && activities.length > 0 ? <div className="space-y-1">
+      <h4 className="text-sm font-medium">{working ? "Working on" : "Last recorded activity"}</h4>
+      <ul className="space-y-1">
+        {activities.map(({ label, at }) => <li key={label} className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+          <span>{label}</span>
+          {at ? <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time> : null}
+        </li>)}
+      </ul>
+    </div> : null}
+    {completed.length > 0 ? <div className="space-y-1">
+      <h4 className="text-sm font-medium">Completed</h4>
+      <ul className="space-y-1">
+        {completed.map(({ label, at }) => <li key={label} className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+          <span>{label}</span>
+          {at ? <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time> : null}
+        </li>)}
+      </ul>
+    </div> : null}
+  </div>;
 }

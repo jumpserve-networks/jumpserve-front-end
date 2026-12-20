@@ -11,6 +11,7 @@ import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
 import { isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
+import { parseUploadedWorkerSummary } from '../lib/uploaded-worker-summary.ts';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
 import { readCheckedGeneratorArtifact, sha256, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
 import { createEc2Workers, inspectEc2Batch, restoreAssessmentCheckpoint, retireAssessmentEvidenceDisks, stageCleanupVerified } from './lib/jumpserve-synthetic-ec2.mjs';
@@ -52,9 +53,10 @@ export async function readWorkerProgress(filename) {
   let worker_heartbeat_at = null;
   let latest_activity = null;
   let checkpoint;
+  let summary;
   for (const line of await workerActivityLines(filename, 32_768)) {
     try {
-      const { kind, at, saved_at } = JSON.parse(line);
+      const { kind, at, saved_at, task, protocol_frozen_at, campaigns } = JSON.parse(line);
       if (typeof kind === 'string' && Object.hasOwn(workerMilestones, kind)) stages.add(workerMilestones[kind]);
       if (!isWorkerTelemetryTimestamp(at)) continue;
       if (kind === 'worker_heartbeat' && (!worker_heartbeat_at || Date.parse(at) > Date.parse(worker_heartbeat_at))) {
@@ -67,9 +69,15 @@ export async function readWorkerProgress(filename) {
         checkpoint = { observed: at, state: kind === 'checkpoint_saved' ? 'saved' : 'paused',
           at: kind === 'checkpoint_saved' && isWorkerTelemetryTimestamp(saved_at) ? saved_at : null };
       }
+      if (kind === 'worker_summary' && (!summary || Date.parse(at) >= Date.parse(summary.at))) {
+        summary = parseUploadedWorkerSummary({
+          at, task, protocol_frozen_at, campaigns, claims_identified: null, claims_identified_at: null,
+        }) ?? summary;
+      }
     } catch { /* Invalid lines do not carry progress. */ }
   }
-  return { stages: [...stages], worker_heartbeat_at, latest_activity, ...(checkpoint && { checkpoint }) };
+  return { stages: [...stages], worker_heartbeat_at, latest_activity, ...(checkpoint && { checkpoint }),
+    ...(summary && { summary }) };
 }
 
 export async function readWorkerPrimaryClaims(filename) {
@@ -80,19 +88,26 @@ export async function readWorkerPrimaryClaims(filename) {
   return null;
 }
 
-async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry, saveCheckpoint }, run) {
+async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry, saveCheckpoint, saveSummary }, run) {
   const monitor = new AbortController();
   let inventory;
   let recorded = false;
   let reportedHeartbeat = 0;
   let reportedActivity = 0;
   let checkpointObserved;
+  let inventorySavedAt = null;
+  let campaignSummary;
+  let pendingSummary;
+  let reportedSummary;
   const read = async () => {
     const progress = await readWorkerProgress(filename).catch(() => null);
     for (const stage of progress?.stages ?? []) report(stage);
     if (!recorded) {
       inventory ??= await readWorkerPrimaryClaims(filename).catch(() => null);
-      if (inventory) recorded = await saveInventory(inventory).then(() => true, () => false);
+      if (inventory) {
+        recorded = await saveInventory(inventory).then(() => true, () => false);
+        if (recorded) inventorySavedAt = new Date().toISOString();
+      }
     }
     if (!progress) return;
     if (progress.checkpoint && progress.checkpoint.observed !== checkpointObserved && saveCheckpoint) {
@@ -107,6 +122,21 @@ async function withWorkerProgress(filename, { report, saveInventory, saveTelemet
         await saveTelemetry({ worker_heartbeat_at, latest_activity }).catch(() => false)) {
       if (worker_heartbeat_at) reportedHeartbeat = heartbeatAt;
       if (latest_activity) reportedActivity = activityAt;
+    }
+    if (progress.summary && (!campaignSummary || Date.parse(progress.summary.at) >= Date.parse(campaignSummary.at))) {
+      campaignSummary = progress.summary;
+    }
+    if (campaignSummary || inventorySavedAt) {
+      const summary = {
+        task: campaignSummary?.task ?? 'generating',
+        claims_identified: inventorySavedAt ? inventory.length : null,
+        claims_identified_at: inventorySavedAt,
+        protocol_frozen_at: campaignSummary?.protocol_frozen_at ?? null,
+        campaigns: campaignSummary?.campaigns ?? [],
+      };
+      const key = JSON.stringify(summary);
+      if (key !== pendingSummary?.key) pendingSummary = { key, value: { at: new Date().toISOString(), ...summary } };
+      if (key !== reportedSummary && await saveSummary(pendingSummary.value).catch(() => false)) reportedSummary = key;
     }
   };
   const watch = (async () => {
@@ -335,6 +365,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
         await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
       },
       saveTelemetry: telemetry => results.recordUploadedAssessmentTelemetry(assessmentId, lease, telemetry, key),
+      saveSummary: summary => results.recordUploadedWorkerSummary(assessmentId, lease, summary, key),
       saveCheckpoint: checkpointed ? updateCheckpoint : undefined,
     }, () => {
       launchedWorker = true;

@@ -198,6 +198,8 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
           last.max_experiment_minutes === progress.max_experiment_minutes &&
           last.last_checkpoint_saved_at === progress.last_checkpoint_saved_at &&
           last.checkpoint_status === progress.checkpoint_status &&
+          last.worker_summary_current === progress.worker_summary_current &&
+          JSON.stringify(last.worker_summary) === JSON.stringify(progress.worker_summary) &&
           last.worker_heartbeat_at === progress.worker_heartbeat_at &&
           last.latest_activity?.kind === progress.latest_activity?.kind && last.latest_activity?.at === progress.latest_activity?.at &&
           uploadedAssessmentStages.every(stage => last.milestones[stage] === progress.milestones[stage])) return previous;
