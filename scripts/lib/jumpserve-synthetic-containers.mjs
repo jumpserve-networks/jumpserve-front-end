@@ -140,7 +140,9 @@ export function containerCodexSession(role, input, workflowFiles, model, persist
   if (role === 'generator') return { command: [...command, '--yolo'],
     prompt: generatorPrompt({ skillDirectory: generatorSkill, workflow: `${generatorSkill}/${workflowFiles.generator}`,
       paper: '/paper.pdf', paperSha256: input.paperSha256, guidance: input.guidance,
-      testbed: 'Keep test traffic inside the isolated worker. The jumpserve-linux-testbed helper runs experiments in an offline Linux guest when kernel capabilities are needed. Public reference data may be read when the paper specifies it.' +
+      testbed: 'The jumpserve-linux-testbed helper runs controlled experiments in an offline Linux guest when kernel capabilities are needed. Public reference data may be read when the paper specifies it.' +
+        (input.hostedAwsExchange ? '\nFor paper-required live AWS tests, use jumpserve-aws-testbed through the coordinator-managed exchange. Read the hosted EC2 workflow in aws-testbeds.md, freeze the AWS plan digest in the protocol, and request the actual Regions specified by the paper. Use real peer observations to calibrate dependent emulations. Record the lease receipt or exact blocked prerequisite. Keep direct network activity inside the isolated worker.' :
+          ' Keep test traffic inside the isolated worker.') +
         (input.primaryClaimTracking ? '\nFollow primary-claims.md. Wait for /claim-checkpoint/primary-claims.json before measurements. ' +
           'Use /claim-checkpoint/hosted-capabilities.json and record experiment prerequisites and estimated_seconds in the frozen acquisitions. ' +
           'Keep the protocol as a draft during setup. Use experiment_campaign.py --qualify-launcher --protocol <draft> with the draft digest to validate the real launcher and collection pipeline on the chosen guest. ' +
@@ -180,11 +182,15 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
   ];
 
   function inputsFor({ role, paper, key, artifactDirectory, output, authorArtifacts, assessmentMaterials,
-    checkpointDirectory, checkpointControl, retainedOutput }, workdir) {
+    checkpointDirectory, checkpointControl, retainedOutput, hostedAwsExchange, reportOnly }, workdir) {
     return role === 'generator' ? [...mount(paper, '/paper.pdf'), ...generatorMount,
       ...(authorArtifacts ? mount(authorArtifacts, '/author-artifacts') : []),
       ...(checkpointDirectory ? mount(checkpointDirectory, '/claim-checkpoint') : []),
       ...(checkpointControl ? mount(checkpointControl, '/checkpoint-control') : []),
+      ...(hostedAwsExchange && !reportOnly ? [
+        ...mount(join(hostedAwsExchange, 'requests'), '/aws-testbed/requests', false),
+        ...mount(join(hostedAwsExchange, 'responses'), '/aws-testbed/responses'),
+      ] : []),
       ...(retainedOutput ? mount(retainedOutput, '/retained-assessment') : []),
       ...(assessmentMaterials ? mount(assessmentMaterials, '/assessment-materials') : []), ...mount(output, workdir, false)]
       : [...mount(paper, review.paper), ...skills, ...mount(key, review.key), ...mount(artifactDirectory, review.artifactDirectory)];

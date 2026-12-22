@@ -20,13 +20,17 @@ const readReport = path => readPrimaryClaimFile(join(path, reportFile), 650_000)
 const runFile = promisify(execFile);
 const protocolDigest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function hasCampaign(bytes) {
+function protocolTestbeds(bytes) {
   try {
     const experiments = JSON.parse(bytes)?.experiments;
-    return Array.isArray(experiments) && experiments.some(experiment => experiment?.campaign);
+    if (Array.isArray(experiments)) return {
+      campaign: experiments.some(experiment => experiment?.campaign),
+      aws: experiments.some(experiment => experiment?.aws_testbed),
+    };
   } catch {
-    return false;
+    // Wait for the worker to finish writing a readable draft.
   }
+  return {};
 }
 
 async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal, durableCheckpoint) {
@@ -74,7 +78,8 @@ async function freezeCampaignProtocol(output, checkpointDirectory, evidenceCheck
   }
   while (!signal.aborted) {
     const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
-    if (bytes && hasCampaign(bytes) && (!requireQualification || await hasLauncherQualification(output, bytes))) {
+    const beds = protocolTestbeds(bytes);
+    if ((beds.campaign || beds.aws) && (!beds.campaign || !requireQualification || await hasLauncherQualification(output, bytes))) {
       const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal, durableCheckpoint);
       if (digest) return { digest, experiments: JSON.parse(bytes).experiments };
     }
@@ -194,10 +199,29 @@ export function prepareHostedAssessmentHandoff({ inventory, report, coverage, pa
   return bundle;
 }
 
-export async function prepareTimedHostedAssessment(bundle, { evidenceChecker, report, draft, signal }) {
+async function verifyCoordinatorAwsReceipts(bundle, directory, journal) {
+  if (!bundle.runs.length) return;
+  const protocol = await readPrimaryClaimFile(join(directory, protocolFile), maxProtocolBytes);
+  const awsExperiments = new Set(protocol.experiments.filter(experiment => experiment.aws_testbed).map(experiment => experiment.id));
+  for (const run of bundle.runs) {
+    if (!awsExperiments.has(run.experiment_id)) continue;
+    const execution = await readPrimaryClaimFile(join(directory, 'evidence', 'runs', run.id + '.json'), 650_000);
+    // The evidence checker has validated this path and its observation digest.
+    const file = await readAssessmentFileBytes(join(directory, execution.aws_testbed_receipt), 6 * 1024 * 1024);
+    const { request_id: requestId, assessment_id: assessmentId } = JSON.parse(file);
+    if (!/^[a-f0-9]{64}$/.test(requestId) || assessmentId !== journal.assessmentId) {
+      throw new Error('The AWS evidence does not identify a request from this assessment.');
+    }
+    const original = await readAssessmentFileBytes(join(journal.path, requestId, 'receipt.json'), 6 * 1024 * 1024);
+    if (!file.equals(original)) throw new Error('The AWS receipt differs from the original coordinator evidence.');
+  }
+}
+
+export async function prepareTimedHostedAssessment(bundle, { evidenceChecker, report, draft, signal, awsJournal }) {
   const { stdout } = await runFile('python3', ['-B', evidenceChecker, '--require-protocol', '--run-finish-times',
     ...(draft ? ['--draft', draft] : []), report], { timeout: 60_000, signal });
   const finishTimes = JSON.parse(stdout);
+  if (awsJournal) await verifyCoordinatorAwsReceipts(bundle, dirname(report), awsJournal);
   const runs = bundle.runs.map(run => {
     if (!Object.hasOwn(finishTimes, run.id) || typeof finishTimes[run.id] !== 'string') {
       throw new Error('The validated evidence omitted a run finish time.');
@@ -330,7 +354,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
         throw new Error('The hosted experiment campaign does not match its checkpointed protocol.');
       }
       frozenProtocolSha256 = digest ?? null;
-      if (!digest && bytes && hasCampaign(bytes)) {
+      if (!digest && bytes && protocolTestbeds(bytes).campaign) {
         const evidence = await readdir(join(input.output, 'evidence/campaigns')).catch(failure => {
           if (failure.code === 'ENOENT') return [];
           throw failure;
@@ -390,7 +414,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
                   .slice(0, MAX_SUMMARY_CAMPAIGNS) });
             }, onActivity, Date.now()).catch(() => {});
           try {
-            await workers.resumeHostedClaims(continuation);
+            await workers.resumeHostedClaims({ ...continuation, hostedAwsExchange: input.hostedAwsExchange });
           } finally {
             stopContinuation.abort();
             await monitor;

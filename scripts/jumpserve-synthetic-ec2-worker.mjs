@@ -55,6 +55,7 @@ async function main() {
       input.checkpointControl = join(review.caseDirectory, 'checkpoint-control');
       input.durableCheckpoint = join(review.caseDirectory, 'hosted-checkpoint');
       input.assessmentDeadline = job.assessmentDeadline;
+      input.hostedAwsExchange = join(review.caseDirectory, 'hosted-aws');
     }
     if (job.authorArtifacts === true) {
       if (!job.offlineExperiments) throw new Error('Author artifacts require an isolated Generator worker.');

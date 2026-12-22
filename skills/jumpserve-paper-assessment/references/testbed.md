@@ -105,6 +105,7 @@ Record assumptions and unresolved constraints before examining measured outputs.
 | `procedure` | Exact setup, controls, workload, repetitions, schedule, and analysis steps, including the versions or digests of referenced local inputs. |
 | `measurements`, `eligibility`, `minimum_coverage` | Metric definitions and units, inclusion rules, and required coverage for each comparison. |
 | `decision_rule`, `stopping_rule`, `scope` | Predeclared interpretation, stopping conditions, and what the design can establish. |
+| `aws_testbed` | For a hosted AWS experiment, the SHA-256 of the exact coordinator plan. See [hosted AWS testbeds](aws-testbeds.md#hosted-assessments). |
 
 Record historical dates with their observations. An alternate acquisition window
 belongs to the original design when the source permits it. When a substitute

@@ -4,7 +4,63 @@ Use this workflow when an assessment needs AWS infrastructure. The assessment
 client still owns experiment execution and evidence. The AWS testbed runs in
 account `395567831870` with the `JumpServeExperimentClient` role.
 
+## Hosted assessments
+
+On the website's Generator, use `jumpserve-aws-testbed`. The coordinator leases
+EC2 Linux endpoints in the commercial Regions enabled for the JumpServe
+account. Choose the Region and instance type separately for each endpoint.
+Use the paper's locations and retain unavailable Region or capacity outcomes
+as acquisition blockers. Account administrators manage Region opt-ins.
+
+Write a JSON plan with `version: "jumpserve-hosted-aws-v1"`, `lease_minutes`,
+`nodes`, and `links`. A node has `name`, `region`, `instance_type`, and a
+`script` string executed with Bash as an unprivileged user. Supported types are
+`t3.small`, `t3.medium`, `t4g.small`, and `t4g.medium`. The coordinator selects
+the matching Amazon Linux 2023 image in the requested Region. Set a node's
+optional `availability_zone` only when the experimental design calls for
+specific placement. A link has
+`source`, `target`, `protocol` (`tcp` or `udp`), and `port` (1024 through 65535).
+Use one to four leased endpoints and a lease of up to 45 minutes, bounded
+further by the remaining assessment time.
+
+Each script receives `JUMPSERVE_AWS_NODE` and `JUMPSERVE_AWS_PEERS`. The latter
+maps the selected endpoint names to their public IPv4 addresses. The
+coordinator starts the scripts after every endpoint and link is ready.
+Include the application-level readiness probe in the client script and a
+bounded exit condition in each script. Print raw observations to standard
+output. Use the installed Linux tools or reviewed code supplied in the plan.
+The endpoint has no instance profile. Its network admits measurement traffic
+only from leased peers on the declared links and accepts management SSH from
+the coordinator.
+
+Freeze the SHA-256 of the exact plan bytes as `aws_testbed` on the relevant
+experiment entry in `experiment-protocol.json`. Include topology, eligibility,
+measurements, and analysis in the protocol entry. If the same protocol has
+an offline campaign, qualify its launcher before freezing. Wait for the matching
+digest at `/claim-checkpoint/campaign-protocol.sha256`.
+
+```sh
+jumpserve-aws-testbed --protocol experiment-protocol.json \
+  --experiment live-ec2 --plan aws-plan.json --output evidence/aws/live-ec2
+```
+
+Keep the returned `receipt.json` and the submitted plan in private evidence.
+The receipt identifies the protocol and plan, actual Regions and endpoint
+placement, bounded standard streams as base64 with SHA-256 identities, exit
+statuses, and cleanup status. Use the receipt as an observation in each live
+run and set the run receipt's `aws_testbed_receipt` to its relative path. Keep
+stack identifiers and raw output out of the shared assessment. Record the
+actual acquisition blocker if a plan cannot run.
+
+Collect live calibration probes before scoring when the paper calls for that
+order. Preserve the live probe bytes and apply the frozen calibration rule to
+a separate emulated condition. Repeating a request with the same protocol and
+plan retrieves the same receipt. The coordinator reconciles interrupted
+leases and retains their cleanup status.
+
 ## Prepare the experiment
+
+For a local assessment, obtain the approved AWS profile before constructing a lease.
 
 - Verify the role is available with AWS CLI v2 and the `jumpserve-experiment`
   profile or an explicitly configured profile for the same role. The helper

@@ -28,6 +28,7 @@ SKILL_FILES = (
     "references/sharing.md",
     "references/testbed.md",
     "scripts/aws_testbed.py",
+    "scripts/hosted_aws_testbed.py",
     "scripts/campaign_collection.py",
     "scripts/check_composition.py",
     "scripts/check_experiment_evidence.py",

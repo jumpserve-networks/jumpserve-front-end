@@ -181,7 +181,8 @@ export async function readWorkerHistory(filename, previous) {
       } else if (kind === 'primary_claim_inventory') {
         event.push({ at, status: 'claims_identified', count: parsePrimaryClaimInventory(inventory).length });
       } else if (isUploadedAssessmentActivityKind(kind) ||
-          ['environment_building', 'codex_started', 'worker_completed', 'checkpoint_saved', 'checkpoint_paused'].includes(kind)) {
+          ['environment_building', 'codex_started', 'worker_completed', 'checkpoint_saved', 'checkpoint_paused',
+            'aws_testbed_started', 'aws_testbed_completed', 'aws_testbed_incomplete'].includes(kind)) {
         event.push({ at: kind === 'checkpoint_saved' && isWorkerTelemetryTimestamp(saved_at) ? saved_at : at, status: kind });
       }
     } catch { /* Invalid lines do not carry history. */ }
@@ -457,7 +458,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const coverage = await readPrimaryClaimFile(join(output, primaryCoverageFile));
     const coverageSummary = summarizePrimaryClaimCoverage(preparePrimaryClaimCoverage(inventory, coverage, bundle));
     const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker: evidenceCheckerPath(snapshot),
-      report: join(output, 'jumpserve-assessment.json'), signal })
+      report: join(output, 'jumpserve-assessment.json'), signal, awsJournal: { path: join(directory, 'hosted-aws'), assessmentId } })
       .catch(() => { throw new Error('The hosted Generator evidence did not pass protocol validation.'); });
     report('saving');
     await flush();

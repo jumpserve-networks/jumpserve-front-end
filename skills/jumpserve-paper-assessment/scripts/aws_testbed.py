@@ -24,6 +24,9 @@ CLEANUP_ROLE = f"arn:aws:iam::{ACCOUNT}:role/JumpServeExperimentCleanup"
 STACK_NAME = re.compile(r"JumpServeExperiment-[0-9a-f]{32}")
 REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+")
 DELETE_TARGET = "arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack"
+HOSTED_SCOPE = "hosted"
+HOSTED_PREFIX = "JumpServeHostedExperiment"
+HOSTED_CLIENT_ROLE = f"{HOSTED_PREFIX}Client"
 
 
 class AwsError(RuntimeError):
@@ -53,11 +56,12 @@ def aws(profile, region, service, operation, **parameters):
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
 
-def verify_account(profile, region):
+def verify_account(profile, region, scope=None):
     identity = aws(profile, region, "sts", "get-caller-identity")
-    role = f"arn:aws:sts::{ACCOUNT}:assumed-role/{CLIENT_ROLE}/"
+    role_name = HOSTED_CLIENT_ROLE if scope == HOSTED_SCOPE else CLIENT_ROLE
+    role = f"arn:aws:sts::{ACCOUNT}:assumed-role/{role_name}/"
     if identity.get("Account") != ACCOUNT or not identity.get("Arn", "").startswith(role):
-        raise ValueError(f"Use the {CLIENT_ROLE} role in AWS account {ACCOUNT}.")
+        raise ValueError(f"Use the {role_name} role in AWS account {ACCOUNT}.")
 
 
 def read_template(path):
@@ -157,13 +161,14 @@ def describe(lease, stack):
 
 
 def schedule_config(lease, stack):
+    cleanup_role = f"arn:aws:iam::{ACCOUNT}:role/{HOSTED_PREFIX}Cleanup" if lease.get("scope") == HOSTED_SCOPE else CLEANUP_ROLE
     return {
         "Name": stack["name"], "GroupName": "default",
         "Description": f"JumpServe assessment {lease['assessment_id']}",
         "ScheduleExpression": f"at({lease['expires_at']})", "ScheduleExpressionTimezone": "UTC",
         "FlexibleTimeWindow": {"Mode": "OFF"}, "ActionAfterCompletion": "DELETE", "State": "ENABLED",
         "Target": {
-            "Arn": DELETE_TARGET, "RoleArn": CLEANUP_ROLE,
+            "Arn": DELETE_TARGET, "RoleArn": cleanup_role,
             "Input": json.dumps({"StackName": stack["name"]}),
             "RetryPolicy": {"MaximumEventAgeInSeconds": 3600, "MaximumRetryAttempts": 12},
         },
@@ -185,7 +190,7 @@ def schedule(lease, stack):
             "Name", "GroupName", "Description", "ScheduleExpression", "ScheduleExpressionTimezone",
             "ActionAfterCompletion", "State",
         ))
-        or target["Arn"] != DELETE_TARGET or target["RoleArn"] != CLEANUP_ROLE
+        or target["Arn"] != DELETE_TARGET or target["RoleArn"] != expected["Target"]["RoleArn"]
         or json.loads(target["Input"]) != {"StackName": stack["name"]}
         or target.get("RetryPolicy") != expected["Target"]["RetryPolicy"]
         or found.get("FlexibleTimeWindow") != expected["FlexibleTimeWindow"]
@@ -230,9 +235,10 @@ def provision(directory, lease, stack, body):
     stack["create_attempted"] = True
     write_json(directory / "state.json", lease)
     try:
+        execution_role = f"arn:aws:iam::{ACCOUNT}:role/{HOSTED_PREFIX}Execution" if lease.get("scope") == HOSTED_SCOPE else EXECUTION_ROLE
         created = call(
             lease, stack, "cloudformation", "create-stack", StackName=stack["name"],
-            TemplateBody=body, RoleARN=EXECUTION_ROLE, OnFailure="DELETE",
+            TemplateBody=body, RoleARN=execution_role, OnFailure="DELETE",
             TimeoutInMinutes=remaining - 1, ClientRequestToken=stack["name"] + "-create",
             Tags=[{"Key": key, "Value": value} for key, value in owned_tags(lease, stack).items()],
         )
@@ -336,10 +342,11 @@ def run_driver(directory, lease, command):
 def validate_lease(lease):
     UUID(lease["assessment_id"])
     expiry(lease)
-    if lease.get("account") != ACCOUNT or not lease["stacks"]:
+    if lease.get("account") != ACCOUNT or not lease["stacks"] or lease.get("scope") not in (None, HOSTED_SCOPE):
         raise ValueError("The lease is for a different account or has no stacks.")
+    stack_pattern = re.compile(f"{HOSTED_PREFIX}-[0-9a-f]{{32}}") if lease.get("scope") == HOSTED_SCOPE else STACK_NAME
     for stack in lease["stacks"]:
-        if not REGION.fullmatch(stack["region"]) or not STACK_NAME.fullmatch(stack["name"]):
+        if not REGION.fullmatch(stack["region"]) or not stack_pattern.fullmatch(stack["name"]):
             raise ValueError("The lease has an invalid stack name or Region.")
         if stack.get("id"):
             stack_id(lease, stack, stack["id"])
@@ -353,18 +360,25 @@ def run(args, directory):
     if any(len(spec) != 2 or not REGION.fullmatch(spec[0]) or not spec[1] for spec in specs):
         raise ValueError("Specify each stack as REGION=TEMPLATE.json.")
     bodies = [read_template(Path(path)) for _, path in specs]
+    scope = getattr(args, "scope", None)
+    prefix = HOSTED_PREFIX if scope == HOSTED_SCOPE else "JumpServeExperiment"
     lease = {
         "account": ACCOUNT, "profile": args.profile, "assessment_id": str(UUID(args.assessment_id)),
         "expires_at": (now().replace(second=0, microsecond=0) + timedelta(minutes=args.ttl_minutes))
         .strftime("%Y-%m-%dT%H:%M:%S"),
         "stacks": [
-            {"region": region, "name": f"JumpServeExperiment-{uuid4().hex}",
+            {"region": region, "name": f"{prefix}-{uuid4().hex}",
              "template_sha256": sha256(body.encode()).hexdigest()}
             for (region, _), body in zip(specs, bodies)
         ],
     }
+    if scope is not None:
+        lease["scope"] = scope
     validate_lease(lease)
-    verify_account(args.profile, lease["stacks"][0]["region"])
+    if scope is None:
+        verify_account(args.profile, lease["stacks"][0]["region"])
+    else:
+        verify_account(args.profile, lease["stacks"][0]["region"], scope)
     directory.mkdir(mode=0o700)
     with lock(directory):
         write_json(directory / "state.json", lease)
@@ -395,6 +409,7 @@ def main():
     provisioner.add_argument("--assessment-id", required=True)
     provisioner.add_argument("--lease", type=Path, required=True)
     provisioner.add_argument("--profile", default="jumpserve-experiment")
+    provisioner.add_argument("--scope", choices=(HOSTED_SCOPE,))
     provisioner.add_argument("--ttl-minutes", type=int, required=True)
     provisioner.add_argument("--stack", action="append", metavar="REGION=TEMPLATE.json", required=True)
     provisioner.add_argument("driver", nargs=argparse.REMAINDER)
@@ -410,7 +425,10 @@ def main():
         with lock(directory):
             lease = json.loads((directory / "state.json").read_bytes())
             validate_lease(lease)
-            verify_account(lease["profile"], lease["stacks"][0]["region"])
+            if lease.get("scope") == HOSTED_SCOPE:
+                verify_account(lease["profile"], lease["stacks"][0]["region"], HOSTED_SCOPE)
+            else:
+                verify_account(lease["profile"], lease["stacks"][0]["region"])
             cleanup(directory, lease)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.TimeoutExpired) as error:
         print(error, file=sys.stderr)
