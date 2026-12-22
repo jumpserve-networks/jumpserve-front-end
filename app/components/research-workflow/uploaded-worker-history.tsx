@@ -6,6 +6,7 @@ import { requireAccessToken } from "@/lib/browser-auth";
 import { fetchUploadedWorkerHistory, workerHistoryLabel, type WorkerHistoryEntry } from "@/lib/uploaded-worker-history";
 
 const historyUnavailable = "Worker activity history is temporarily unavailable.";
+const entriesPerPage = 5;
 
 export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
   assessmentId: string;
@@ -13,6 +14,7 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
   active: boolean;
 }) {
   const [entries, setEntries] = useState<WorkerHistoryEntry[]>([]);
+  const [browse, setBrowse] = useState<{ page: number; throughId: number } | null>(null);
   const [hasOlder, setHasOlder] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -67,9 +69,24 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [active, assessmentId, ownerId, retry]);
 
-  async function loadOlder() {
+  const page = browse?.page ?? 0;
+  const ordered = entries.filter(entry => !browse || entry.id <= browse.throughId)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
+  const nextStart = (page + 1) * entriesPerPage;
+  const visible = ordered.slice(page * entriesPerPage, nextStart);
+  const canGoNext = nextStart < ordered.length || hasOlder;
+
+  async function nextPage() {
+    const throughId = browse?.throughId ?? latest.current;
+    if (olderRequest.current || throughId === undefined || !canGoNext) return;
+    setOlderError(false);
+    if (ordered.length >= nextStart + entriesPerPage || !hasOlder) {
+      setBrowse({ page: page + 1, throughId });
+      return;
+    }
+
     const before = oldest.current;
-    if (olderRequest.current || before === undefined) return;
+    if (before === undefined) return;
     const controller = new AbortController();
     olderRequest.current = controller;
     const { signal } = controller;
@@ -77,12 +94,12 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
     try {
       const token = await requireAccessToken("Sign in to view worker activity history.", ownerId);
       signal.throwIfAborted();
-      const page = await fetchUploadedWorkerHistory(assessmentId, token, signal, { before });
+      const older = await fetchUploadedWorkerHistory(assessmentId, token, signal, { before });
       signal.throwIfAborted();
-      oldest.current = page.entries.at(-1)?.id ?? before;
-      setEntries(previous => [...previous, ...page.entries]);
-      setHasOlder(page.hasMore);
-      setOlderError(false);
+      oldest.current = older.entries.at(-1)?.id ?? before;
+      setEntries(previous => [...previous, ...older.entries]);
+      setHasOlder(older.hasMore);
+      if (ordered.length + older.entries.length > nextStart) setBrowse({ page: page + 1, throughId });
     } catch {
       if (!signal.aborted) setOlderError(true);
     } finally {
@@ -91,12 +108,16 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
     }
   }
 
-  const ordered = [...entries].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
+  function previousPage() {
+    setOlderError(false);
+    setBrowse(current => current && current.page > 1 ? { ...current, page: current.page - 1 } : null);
+  }
+
   const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
   return <section aria-label="Worker activity history" className="space-y-3 border-t pt-4">
     <h3 className="font-semibold">Worker activity history</h3>
     {ordered.length ? <ol className="divide-y border-l pl-4">
-      {ordered.map(entry => <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2 text-sm">
+      {visible.map(entry => <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2 text-sm">
         <span>{workerHistoryLabel(entry)}</span>
         <time className="shrink-0 tabular-nums text-muted-foreground" dateTime={entry.at} title={entry.at}>{time.format(new Date(entry.at))}</time>
       </li>)}
@@ -106,8 +127,10 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
     {error ? <p role="status" className="text-sm text-muted-foreground">{historyUnavailable}</p> : null}
     {error && !active ? <Button type="button" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry history</Button> : null}
     {olderError ? <p role="status" className="text-sm text-muted-foreground">Could not load older activity.</p> : null}
-    {hasOlder ? <Button type="button" variant="outline" size="sm" disabled={loadingOlder} onClick={loadOlder}>
-      {loadingOlder ? "Loading older activity…" : "Load older activity"}
-    </Button> : null}
+    {ordered.length > 0 ? <nav aria-label="Worker activity pages" aria-busy={loadingOlder} className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="outline" size="sm" disabled={page === 0 || loadingOlder} onClick={previousPage}>Previous</Button>
+      <span aria-live="polite" className="text-sm tabular-nums text-muted-foreground">Page {page + 1}</span>
+      <Button type="button" variant="outline" size="sm" disabled={!canGoNext || loadingOlder} onClick={nextPage}>Next</Button>
+    </nav> : null}
   </section>;
 }

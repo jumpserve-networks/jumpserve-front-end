@@ -223,6 +223,8 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  let latest_activity;
  let worker_summary;
  let history = [];
+ let olderHistoryReads = 0;
+ const historyTime = id => new Date(Date.parse(started) + id * 1000).toISOString();
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
    if (options.method === 'POST') {
@@ -244,8 +246,10 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    if (action === 'worker-history') {
      const after = Number(url.searchParams.get('after'));
      if (url.searchParams.has('before')) {
-       assert.equal(url.searchParams.get('before'), '2');
-       return Response.json({ entries: [{ id: 1, status: 'queued', at: started }], hasMore: false });
+       assert.equal(url.searchParams.get('before'), '3');
+       olderHistoryReads++;
+       return Response.json({ entries: [{ id: 2, status: 'running', at: historyTime(2) },
+         { id: 1, status: 'queued', at: historyTime(1) }], hasMore: false });
      }
      const entries = history.filter(entry => entry.id > after);
      return Response.json(after ? { entries, hasMore: false } : { entries: entries.reverse(), hasMore: entries.length > 0 });
@@ -364,7 +368,9 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  await act(async () => poll());
  assert.ok(screen.getByText('Status is temporarily unavailable. Retrying…'));
  currentStatus = 'running';
- history = [{ id: 2, status: 'codex_started', at: started }];
+ history = Array.from({ length: 10 }, (_, index) => ({
+   id: index + 3, status: index === 9 ? 'codex_started' : 'checkpoint_saved', at: historyTime(index + 3),
+ }));
  const readsBeforeRunning = progressReads;
  await act(async () => poll());
  assert.equal(progressReads - readsBeforeRunning, 1);
@@ -376,19 +382,36 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(timeline.querySelectorAll('time').length, 4);
  assert.ok(within(notice).getByText('Running the Generator'));
  const workerHistory = screen.getByRole('region', { name: 'Worker activity history' });
+ const previousHistory = within(workerHistory).getByRole('button', { name: 'Previous' });
+ const nextHistory = within(workerHistory).getByRole('button', { name: 'Next' });
+ const visibleHistoryTimes = () => [...workerHistory.querySelectorAll('time')].map(time => time.dateTime);
+ assert.equal(previousHistory.disabled, true);
+ assert.equal(nextHistory.disabled, false);
  assert.ok(within(workerHistory).getByText('Started the Generator'));
- await act(async () => fireEvent.click(within(workerHistory).getByRole('button', { name: 'Load older activity' })));
+ assert.deepEqual(visibleHistoryTimes(), [12, 11, 10, 9, 8].map(historyTime));
+ await act(async () => fireEvent.click(nextHistory));
+ assert.deepEqual(visibleHistoryTimes(), [7, 6, 5, 4, 3].map(historyTime));
+ assert.equal(olderHistoryReads, 0);
+ await act(async () => fireEvent.click(nextHistory));
  assert.ok(within(workerHistory).getByText('Queued for a worker'));
+ assert.deepEqual(visibleHistoryTimes(), [2, 1].map(historyTime));
+ assert.equal(nextHistory.disabled, true);
+ assert.equal(olderHistoryReads, 1);
  worker_heartbeat_at = new Date(now - 1000).toISOString();
  latest_activity = { kind:'command_started', at:worker_heartbeat_at };
- history.push({ id: 3, status: 'command_started', at: worker_heartbeat_at },
-   { id: 4, status: 'command_completed', at: worker_heartbeat_at });
+ history.push({ id: 13, status: 'command_started', at: worker_heartbeat_at },
+   { id: 14, status: 'command_completed', at: worker_heartbeat_at });
  await act(async () => poll());
  assert.ok(within(timeline).getByText('Fresh'));
  assert.ok(within(timeline).getByText('Started a command'));
  assert.equal(within(timeline).getByText('Started a command').nextElementSibling.dateTime, latest_activity.at);
+ assert.deepEqual(visibleHistoryTimes(), [2, 1].map(historyTime));
+ await act(async () => fireEvent.click(previousHistory));
+ assert.deepEqual(visibleHistoryTimes(), [7, 6, 5, 4, 3].map(historyTime));
+ await act(async () => fireEvent.click(previousHistory));
+ assert.equal(previousHistory.disabled, true);
  assert.deepEqual([...workerHistory.querySelectorAll('li span')].map(element => element.textContent),
-   ['Finished a command', 'Started a command', 'Started the Generator', 'Queued for a worker']);
+   ['Finished a command', 'Started a command', 'Started the Generator', 'Saved a checkpoint', 'Saved a checkpoint']);
  assert.equal(workerHistory.querySelector('time').dateTime, worker_heartbeat_at);
  worker_summary = { at: worker_heartbeat_at, task: 'generating', claims_identified: 5, claims_identified_at: started,
    protocol_frozen_at: started, campaigns: [{ experiment: 2, planned: 12, trial: 5, completed: 4, state: 'running',
@@ -409,7 +432,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.ok(within(notice).getByText('Running the Generator'));
  detailError = false;
  currentStatus = 'completed';
- history.push({ id: 5, status: 'completed', at: new Date(now).toISOString() });
+ history.push({ id: 15, status: 'completed', at: new Date(now).toISOString() });
  await act(async () => poll());
  const result = '/research-verification/assessment/'+assessmentId;
  await waitFor(() => assert.equal(screen.getByRole('button',{name:'Step 5: Experiment Results'}).getAttribute('href'), result+'/step/5'));
