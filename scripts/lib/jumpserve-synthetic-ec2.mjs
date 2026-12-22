@@ -32,7 +32,7 @@ export function retireAssessmentEvidenceDisks(region, assessment) {
 async function stageHostedAssessmentValidators(payload) {
   const workerScripts = join(payload, 'scripts', 'lib');
   await mkdir(workerScripts, { recursive: true, mode: 0o700 });
-  for (const name of ['register-typescript.mjs', 'jumpserve-primary-claim-file.mjs',
+  for (const name of ['register-typescript.mjs', 'jumpserve-activity-lines.mjs', 'jumpserve-primary-claim-file.mjs',
     'jumpserve-hosted-assessment-handoff.mjs', 'jumpserve-hosted-claim-continuation.mjs']) {
     await copyFile(join(scripts, 'lib', name), join(workerScripts, name));
   }

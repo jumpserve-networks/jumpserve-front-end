@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { readWorkerProgress, readWorkerPrimaryClaims, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
-import { readCampaignProgress } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
+import { readWorkerHistory, readWorkerProgress, readWorkerPrimaryClaims, runUploadedAssessmentPool, workerSettings } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+import { publishCampaignHistory, readCampaignProgress } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
 
 const volumes = Array.from({ length: 20 }, (_, index) => `vol-${index.toString(16).padStart(17, '0')}`);
 const network = {
@@ -51,6 +51,39 @@ test('the coordinator reads the private checkpoint only after receiving its full
   await writeFile(file, '\n', { flag: 'a' });
   assert.deepEqual(await readWorkerPrimaryClaims(file), inventory);
   assert.deepEqual((await readWorkerProgress(file)).stages, ['generating']);
+});
+
+test('campaign and command transitions survive the interval between status polls', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'jumpserve-status-history-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const at = '2026-12-12T18:00:30.000Z';
+  const digest = 'b'.repeat(64);
+  const experiment = { id: 'active', campaign: { trials: [{}] } };
+  const journal = join(directory, '.campaign-activity-active.jsonl');
+  const running = { at, state: 'running', trial: 1, completed: 0, last_completed_at: null, protocol_sha256: digest, private: 'discard' };
+  await writeFile(journal, [running, { ...running, state: 'collecting' }, { ...running, state: 'saving' }]
+    .map(item => JSON.stringify(item)).join('\n'));
+  const activity = join(directory, 'activity.jsonl');
+  const frames = [{ kind: 'command_started', at, program: 'private command' }, { kind: 'command_completed', at },
+    { kind: 'worker_heartbeat', at }, { kind: 'completed', at }];
+  const cursors = new Map();
+  const frozen = { digest, experiments: [experiment] };
+  const collect = event => frames.push({ at, ...event });
+  await publishCampaignHistory(directory, frozen, cursors, Date.parse(at), collect);
+  await writeFile(journal, '\n', { flag: 'a' });
+  await publishCampaignHistory(directory, frozen, cursors, Date.parse(at), collect);
+  await writeFile(activity, frames.map(item => JSON.stringify(item)).join('\n'));
+  const first = await readWorkerHistory(activity);
+  assert.deepEqual(first.events.map(({ event }) => event.status), ['command_started', 'command_completed', 'campaign', 'campaign']);
+  assert.deepEqual(first.events.slice(2).map(({ event }) => event.campaign.state), ['running', 'collecting']);
+  assert.equal(first.events[0].event.program, undefined);
+  assert.equal(first.events[2].event.campaign.private, undefined);
+  await writeFile(activity, '\n', { flag: 'a' });
+  const second = await readWorkerHistory(activity, first.state);
+  assert.deepEqual(second.events.map(({ event }) => event.campaign.state), ['saving']);
+  assert.ok(second.events[0].position > first.events.at(-1).position);
+  assert.deepEqual((await readWorkerHistory(activity, first.state)).events, second.events);
+  assert.deepEqual((await readWorkerHistory(activity, second.state)).events, []);
 });
 
 test('campaign summaries retain counts across workers and are projected through bounded activity frames', async t => {

@@ -286,6 +286,13 @@ fixed statuses, protocol ordinals, counts and timestamps.
 Apply `202612200001_jumpserve_uploaded_worker_summary.sql` to enable summary
 writes before releasing the updated coordinator and site.
 
+Step 1 also shows timestamped worker activity to the uploader. It pages through
+the stored run transitions, worker tasks, experiment trial states, checkpoints,
+and allowlisted command and file activity. Heartbeats still report reachability.
+Apply `202612210001_jumpserve_uploaded_worker_history.sql` before releasing the
+site and coordinator that write and read the history. Earlier runs retain
+their existing milestones and summaries.
+
 ### Resume uploaded assessments
 
 The uploaded-assessment coordinator copies changed workspace files to a private

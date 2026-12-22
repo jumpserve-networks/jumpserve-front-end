@@ -1,6 +1,6 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readPublicUploadedAssessmentProgress, readUploadedAssessmentProgress, readUploadedAssessmentStatus, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readPublicUploadedAssessmentProgress, readUploadedAssessmentProgress, readUploadedAssessmentStatus, readUploadedWorkerHistory, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { DEFAULT_EXPERIMENT_MINUTES, EXPERIMENT_TIME_ERROR, isAssessmentVisibility, isExperimentMinutes, isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
@@ -80,12 +80,23 @@ export async function GET(request: Request) {
   const assessmentId = params.get("assessment_id");
   if (!isResearchId(assessmentId)) return failure("A valid assessment ID is required.", 400);
   const action = params.get("action");
-  if (action === "status" || action === "title" || action === "progress") {
+  if (action === "status" || action === "title" || action === "progress" || action === "worker-history") {
     const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) return failure("Sign in with Google to check the assessment.", 401);
     try {
       const owner = await getGoogleUser(token);
       if (!owner) return failure("Sign in with Google to check the assessment.", 401);
+      if (action === "worker-history") {
+        const cursor = (key: string) => params.has(key) ? Number(params.get(key)) : undefined;
+        const before = cursor("before");
+        const after = cursor("after");
+        if ((before !== undefined && after !== undefined) ||
+            [before, after].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 1))) {
+          return failure("Invalid worker history cursor.", 400);
+        }
+        const history = await readUploadedWorkerHistory(owner.id, assessmentId, before, after);
+        return history ? Response.json(history, { headers }) : failure("Assessment run not found.", 404);
+      }
       if (action === "title") {
         const paper = await readLocalAssessmentSourceTitle(owner.id, assessmentId);
         return paper ? Response.json(paper, { headers }) : failure("Private PDF not found.", 404);
@@ -99,7 +110,8 @@ export async function GET(request: Request) {
       const status = await readUploadedAssessmentStatus(owner.id, assessmentId);
       return status ? Response.json({ status }, { headers }) : failure("Assessment run not found.", 404);
     } catch {
-      return failure(action === "title" ? "Paper title is temporarily unavailable." : "Assessment status is temporarily unavailable.", 503);
+      return failure(action === "title" ? "Paper title is temporarily unavailable."
+        : action === "worker-history" ? "Worker activity history is temporarily unavailable." : "Assessment status is temporarily unavailable.", 503);
     }
   }
   const owner = await requireGoogleUser(localAssessmentSourcePage(assessmentId));

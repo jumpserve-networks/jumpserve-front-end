@@ -11,8 +11,10 @@ import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
 import { isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
-import { parseUploadedWorkerSummary } from '../lib/uploaded-worker-summary.ts';
+import { parseWorkerHistoryBatch, WORKER_HISTORY_BATCH_SIZE } from '../lib/uploaded-worker-history.ts';
+import { parseCampaignProgress, parseUploadedWorkerSummary } from '../lib/uploaded-worker-summary.ts';
 import { privateResultsClient } from './jumpserve-assessment.mjs';
+import { readActivityLines } from './lib/jumpserve-activity-lines.mjs';
 import { readCheckedGeneratorArtifact, sha256, stageBatchGuidance } from './lib/jumpserve-synthetic-batch.mjs';
 import { createEc2Workers, inspectEc2Batch, restoreAssessmentCheckpoint, retireAssessmentEvidenceDisks, stageCleanupVerified } from './lib/jumpserve-synthetic-ec2.mjs';
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
@@ -154,6 +156,74 @@ async function withWorkerProgress(filename, { report, saveInventory, saveTelemet
   }
   if (!recorded) throw new Error('The Generator did not save a valid primary claim checkpoint.');
   return inventory;
+}
+
+export async function readWorkerHistory(filename, previous) {
+  const { lines, cursor, more } = await readActivityLines(filename, previous?.cursor);
+  const events = [];
+  let task = previous?.task ?? 'generating';
+  let protocol = previous?.protocol ?? false;
+  for (const { position, line } of lines) {
+    const event = [];
+    try {
+      const { kind, at, saved_at, inventory, campaign, ...summaryFields } = JSON.parse(line);
+      if (!isWorkerTelemetryTimestamp(at)) continue;
+      if (kind === 'worker_summary') {
+        const summary = parseUploadedWorkerSummary({ at, ...summaryFields, claims_identified: null, claims_identified_at: null });
+        if (!summary) continue;
+        if (summary.task !== task) event.push({ at, status: summary.task });
+        if (summary.protocol_frozen_at && !protocol) event.push({ at: summary.protocol_frozen_at, status: 'protocol_frozen' });
+        task = summary.task;
+        protocol ||= Boolean(summary.protocol_frozen_at);
+      } else if (kind === 'campaign_status') {
+        const checked = parseCampaignProgress(campaign);
+        if (checked) event.push({ at: checked.at, status: 'campaign', campaign: checked });
+      } else if (kind === 'primary_claim_inventory') {
+        event.push({ at, status: 'claims_identified', count: parsePrimaryClaimInventory(inventory).length });
+      } else if (isUploadedAssessmentActivityKind(kind) ||
+          ['environment_building', 'codex_started', 'worker_completed', 'checkpoint_saved', 'checkpoint_paused'].includes(kind)) {
+        event.push({ at: kind === 'checkpoint_saved' && isWorkerTelemetryTimestamp(saved_at) ? saved_at : at, status: kind });
+      }
+    } catch { /* Invalid lines do not carry history. */ }
+    for (const [index, record] of event.entries()) {
+      const parsed = parseWorkerHistoryBatch([{ position: position * 2 + index, event: record }]);
+      if (parsed) events.push(parsed[0]);
+    }
+  }
+  return { state: { cursor, task, protocol }, events, more };
+}
+
+async function withWorkerHistory(filename, save, run) {
+  const monitor = new AbortController();
+  let state;
+  const drain = async () => {
+    let batch;
+    do {
+      batch = await readWorkerHistory(filename, state).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!batch) return;
+      for (let start = 0; start < batch.events.length; start += WORKER_HISTORY_BATCH_SIZE) {
+        const saved = await save(batch.events.slice(start, start + WORKER_HISTORY_BATCH_SIZE));
+        if (!saved) throw new Error('The worker history write was not acknowledged.');
+      }
+      state = batch.state;
+    } while (batch.more);
+  };
+  const watch = (async () => {
+    while (!monitor.signal.aborted) {
+      await drain().catch(() => {});
+      await delay(4_000, undefined, { signal: monitor.signal }).catch(() => {});
+    }
+  })();
+  try {
+    return await run();
+  } finally {
+    monitor.abort();
+    await watch;
+    await drain().catch(() => console.warn('Could not finish publishing worker history. The activity log is retained.'));
+  }
 }
 
 export function workerSettings(env) {
@@ -358,7 +428,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const workers = createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs: remaining,
       model: null, offlineExperiments: true, persistentGenerator });
     report('provisioning');
-    const inventory = await withWorkerProgress(join(directory, 'ec2-generator', 'activity.jsonl'), {
+    const activity = join(directory, 'ec2-generator', 'activity.jsonl');
+    const inventory = await withWorkerProgress(activity, {
       report,
       async saveInventory(claims) {
         if (target) assertMaterialsTarget(target, claims);
@@ -369,9 +440,10 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       saveCheckpoint: checkpointed ? updateCheckpoint : undefined,
     }, () => {
       launchedWorker = true;
-      return workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
-        guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
-        primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline });
+      return withWorkerHistory(activity, events => results.appendUploadedWorkerHistory(assessmentId, lease, events, key),
+        () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
+          guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
+          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline }));
     });
     report('validating');
     const output = checkpointed ? join(directory, 'ec2-generator', 'retrieved', 'case', 'generator') : paths.artifactDirectory;

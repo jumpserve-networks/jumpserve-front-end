@@ -29,7 +29,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, updateUploadedCheckpoint } from '${actualStore}';
+    export { appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, readUploadedWorkerHistory, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, updateUploadedCheckpoint } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -409,6 +409,51 @@ test('assessment progress preserves old records when the telemetry columns have 
   })).then(response => response.json()), { ...existing, worker_heartbeat_at: null, latest_activity: null });
 });
 
+test('worker history pages are owner-only and project only validated status fields', async t => {
+  mockSupabaseEnvironment(t);
+  const at = '2026-12-21T12:00:00Z';
+  const get = (bearer, cursor = '') => source(new Request(
+    origin + '/research-verification/api/assessment-source?action=worker-history&assessment_id=' + assessmentId + cursor, {
+      headers: bearer ? { Authorization: 'Bearer ' + bearer } : {},
+    }));
+  const reads = t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
+    if (url.pathname.endsWith('/research_uploaded_assessment_runs')) {
+      return Response.json(url.searchParams.get('owner_id') === 'eq.' + uploader ? [{ status: 'completed' }] : []);
+    }
+    assert.equal(url.pathname, '/rest/v1/research_uploaded_worker_history');
+    assert.equal(url.searchParams.get('select'), 'id,event');
+    assert.equal(url.searchParams.get('limit'), '51');
+    if (url.searchParams.has('id')) {
+      const cursor = url.searchParams.get('id');
+      assert.ok(cursor === 'gt.60' || cursor === 'lt.11');
+      assert.equal(url.searchParams.get('order'), cursor === 'gt.60' ? 'id.asc' : 'id.desc');
+      const id = cursor === 'gt.60' ? 61 : 10;
+      return Response.json([{ id, event: { at, status: 'checkpoint_saved', raw: 'discard me' } }]);
+    }
+    assert.equal(url.searchParams.get('order'), 'id.desc');
+    return Response.json(Array.from({ length: 51 }, (_, index) => ({
+      id: 60 - index, event: { at, status: 'command_started', raw: 'discard me' },
+    })));
+  });
+  assert.equal((await get(undefined)).status, 401);
+  assert.equal((await get('uploader-access', '&before=4&after=3')).status, 400);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal((await get('other-access', '&scope=public')).status, 404);
+  assert.equal(reads.mock.callCount(), 1);
+  const response = await get('uploader-access');
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const first = await response.json();
+  assert.equal(first.entries.length, 50);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(first.entries[0], { id: 60, at, status: 'command_started' });
+  assert.deepEqual(await (await get('uploader-access', '&before=11')).json(),
+    { entries: [{ id: 10, at, status: 'checkpoint_saved' }], hasMore: false });
+  assert.deepEqual(await (await get('uploader-access', '&after=60')).json(),
+    { entries: [{ id: 61, at, status: 'checkpoint_saved' }], hasMore: false });
+});
+
 test('worker summaries can roll out after the existing upload progress projection', async t => {
   mockSupabaseEnvironment(t);
   const existing = { status: 'running', requested_at: '2026-12-12T12:00:00Z', started_at: null, finished_at: null, milestones: {} };
@@ -638,6 +683,28 @@ test('only a scoped coordinator with the active lease can record an allowed stag
   assert.equal(writes.mock.callCount(), 0);
   assert.equal((await post({ ...body, lease_id: assessmentId }, bearer)).status, 409);
   assert.deepEqual(await (await post(body, bearer)).json(), { status: 'recorded' });
+});
+
+test('worker history appends a validated batch through the active coordinator lease', async t => {
+  mockSupabaseEnvironment(t);
+  const at = '2026-12-21T12:00:00Z';
+  const events = [{ position: 3, event: { status: 'command_started', at } },
+    { position: 9, event: { status: 'command_completed', at } }];
+  const body = { action: 'append_uploaded_worker_history', assessment_id: assessmentId, lease_id: leaseId, events };
+  const post = (value, bearer = '1'.repeat(43)) => worker(request('/research-verification/api/assessment-results', value, bearer, key));
+  const writes = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).pathname, '/rest/v1/rpc/research_append_uploaded_worker_history');
+    const input = JSON.parse(options.body);
+    assert.deepEqual(input, { p_assessment: assessmentId, p_lease: input.p_lease, p_events: events });
+    return Response.json(input.p_lease === leaseId);
+  });
+  assert.equal((await post(body, '2'.repeat(43))).status, 403);
+  assert.equal((await post({ ...body, events: events.toReversed() })).status, 400);
+  assert.equal((await post({ ...body, events: [{ position: 3, event: { status: 'completed', at } }] })).status, 400);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal((await post({ ...body, lease_id: assessmentId })).status, 409);
+  const withPrivateField = [{ ...events[0], event: { ...events[0].event, command: 'discard me' } }, events[1]];
+  assert.deepEqual(await (await post({ ...body, events: withPrivateField })).json(), { status: 'recorded' });
 });
 
 test('worker telemetry accepts only fixed activity codes and timestamps from the leased coordinator', async t => {

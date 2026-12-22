@@ -19,6 +19,7 @@ import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 import { SkillAssessmentHeader, type SkillAssessmentHeaderPaper } from "./skill-assessment-header";
+import { UploadedWorkerHistory } from "./uploaded-worker-history";
 
 async function requestSource(action: "reserve" | "verify" | "start", assessmentId: string, { sha256, byte_count }: LocalAssessmentSource, token: string, visibility?: AssessmentVisibility, maxExperimentMinutes?: number) {
   const response = await fetch(LOCAL_ASSESSMENT_SOURCE_API, {
@@ -266,6 +267,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
           {detail ? "Updates are temporarily unavailable. Showing the last recorded progress." : "Detailed progress is temporarily unavailable."}
         </p> : null}
         {active ? <p className="text-sm text-muted-foreground">You can navigate away from this page.  The assessment will continue in the background.</p> : null}
+        <UploadedWorkerHistory key={ownerId + assessmentId} assessmentId={assessmentId} ownerId={ownerId} active={active} />
       </div> : <>
         {upload ? <p role={upload.status === "upload_failed" ? "alert" : "status"}
           className={upload.status === "upload_failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{upload.message}</p> : null}
