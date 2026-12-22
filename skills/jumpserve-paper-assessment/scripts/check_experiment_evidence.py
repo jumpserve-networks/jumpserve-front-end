@@ -379,6 +379,9 @@ def check_protocol(path, expected_sha256=None):
         for field in ("procedure", "measurements", "eligibility", "minimum_coverage", "decision_rule", "stopping_rule", "scope"):
             if not has_text(experiment.get(field)):
                 raise ValueError(f"Protocol experiment {experiment_id} needs {field}.")
+        if "aws_testbed" in experiment and (experiment["mode"] == "replay" or
+                not isinstance(experiment["aws_testbed"], str) or not DIGEST.fullmatch(experiment["aws_testbed"])):
+            raise ValueError("A hosted AWS experiment needs the frozen plan SHA-256 and fresh execution.")
         if "campaign" in experiment:
             if experiment["mode"] == "replay":
                 raise ValueError("An archive replay cannot schedule fresh experiment trials.")
@@ -451,6 +454,16 @@ def check_run(bundle_path, run, paper_digest, protocol=None):
             raise ValueError("Run measurements must match an experiment and its claims in the frozen protocol.")
         if experiment["mode"] == "replay":
             raise ValueError("Archive replay cannot be recorded as a fresh run.")
+        if "aws_testbed" in experiment:
+            relative = receipt.get("aws_testbed_receipt")
+            if not any(observation["path"] == relative for observation in observations):
+                raise ValueError("An AWS run needs the coordinator receipt among its original observations.")
+            aws_receipt = json.loads(assessment_file(root, relative).read_bytes())
+            if (aws_receipt.get("version") != "jumpserve-hosted-aws-v1" or
+                    aws_receipt.get("experiment_id") != experiment_id or aws_receipt.get("protocol_sha256") != digest or
+                    aws_receipt.get("plan_sha256") != experiment["aws_testbed"] or not aws_receipt.get("workloads") or
+                    (status == "completed" and (aws_receipt.get("status") != "completed" or aws_receipt.get("cleanup") != "verified"))):
+                raise ValueError("The AWS receipt does not support the recorded run or verified cleanup.")
         campaign = experiment.get("campaign", {})
         if "collector" in campaign:
             check_campaign_comparison(root, experiment, digest, run, measured, frozen["frozen_at"], receipt.get("collector_sha256"))

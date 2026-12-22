@@ -293,6 +293,24 @@ Apply `202612210001_jumpserve_uploaded_worker_history.sql` before releasing the
 site and coordinator that write and read the history. Earlier runs retain
 their existing milestones and summaries.
 
+### Live AWS experiments for uploaded assessments
+
+Install `assessment-hosted-aws-access.json` from the infrastructure repository
+as a standalone named-IAM stack in the JumpServe experiment account, then
+release the matching coordinator runtime. The IAM stack grants the existing
+coordinator access to a separate hosted experiment role. EC2 and lease
+permissions span the account's enabled commercial Regions. The existing
+Generator hosts and sign-in volumes use their existing Region and placement.
+
+The worker submits a plan bound to the frozen protocol via its private
+filesystem exchange. The coordinator validates the account, Region and instance
+availability, provisions tagged endpoints in temporary stacks, and verifies
+teardown. Expiration schedules back up interrupted cleanup. Workloads run on
+unprivileged endpoints with no AWS instance profile and security group rules
+bound to the leased peer addresses. The coordinator retains the request and
+receipt in its private assessment workspace. The Generator can use live
+observations to calibrate a separate Linux emulation run.
+
 ### Resume uploaded assessments
 
 The uploaded-assessment coordinator copies changed workspace files to a private

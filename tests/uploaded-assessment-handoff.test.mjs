@@ -100,6 +100,59 @@ test('hosted handoff reuses the checkpoint and retains scoped coverage without r
   assert.deepEqual(await readJson(output, 'jumpserve-assessment.json'), saved);
 });
 
+test('a live AWS plan freezes without a Linux campaign and finalization checks the original coordinator receipt', async t => {
+  const { input, output, draft, generate, onActivity, protocol, receipt } = await fixture(t);
+  input.primaryClaimTracking = true;
+  input.requireLauncherQualification = true;
+  input.durableCheckpoint = join(dirname(output), 'hosted-checkpoint');
+  await mkdir(input.durableCheckpoint);
+  const frozen = JSON.parse(protocol);
+  const planDigest = sha256('frozen EC2 plan');
+  frozen.experiments[0].aws_testbed = planDigest;
+  const protocolBytes = JSON.stringify(frozen);
+  const assessmentId = '87630549-78a8-4e63-a1c5-22af4239b57e';
+  const requestId = sha256('coordinator request');
+  const awsReceipt = JSON.stringify({
+    version: 'jumpserve-hosted-aws-v1', request_id: requestId, assessment_id: assessmentId,
+    experiment_id: 'bulk', protocol_sha256: sha256(protocolBytes), plan_sha256: planDigest,
+    status: 'completed', cleanup: 'verified', workloads: [{ exit_code: 0 }],
+  });
+  const relative = 'evidence/aws-receipt.json';
+  const runReceipt = JSON.stringify({ ...JSON.parse(receipt), protocol_sha256: sha256(protocolBytes),
+    aws_testbed_receipt: relative, observations: [{ path: relative, sha256: sha256(awsReceipt) }] });
+  const workers = {
+    probeHostedCapabilities: async () => ({ version: 1, image: 'fixture', profiles: {} }),
+    async generate(args) {
+      await generate(args);
+      await writeFile(join(output, 'experiment-protocol.json'), protocolBytes);
+      const file = join(input.durableCheckpoint, 'experiment-protocol.json');
+      let checkpoint;
+      for (let tryCount = 0; !checkpoint && tryCount < 40; tryCount++) {
+        await delay(50);
+        checkpoint = await readFile(file, 'utf8').catch(() => null);
+      }
+      assert.equal(checkpoint, protocolBytes);
+      await writeFile(join(output, relative), awsReceipt);
+      await writeFile(join(output, 'evidence/runs/trial.json'), runReceipt);
+      await writeJson(output, 'jumpserve-assessment.json', {
+        ...draft, runs: [{ ...draft.runs[0], artifact_sha256: sha256(runReceipt) }],
+      });
+    },
+  };
+  await runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs: 60_000,
+    onActivity: event => { if (event.kind === 'primary_claim_inventory') onActivity(event); } });
+  const bundle = await readJson(output, 'jumpserve-assessment.json');
+  const journal = join(dirname(output), 'hosted-aws');
+  const recorded = join(journal, requestId, 'receipt.json');
+  await mkdir(dirname(recorded), { recursive: true });
+  await writeFile(recorded, awsReceipt);
+  const options = { evidenceChecker, report: join(output, 'jumpserve-assessment.json'), awsJournal: { path: journal, assessmentId } };
+  const timed = await prepareTimedHostedAssessment(bundle, options);
+  assert.equal(timed.claims[0].execution_time_ms, 4808);
+  await writeFile(recorded, awsReceipt + '\n');
+  await assert.rejects(prepareTimedHostedAssessment(bundle, options), /differs from the original coordinator evidence/);
+});
+
 test('hosted campaigns freeze the exact protocol and can save a blocked preflight', async t => {
   for (const scenario of ['blocked', 'changed']) await t.test(scenario, async t => {
     const campaign = { input_directory: 'fixture-input', inputs: { 'run.sh': sha256('workload') },

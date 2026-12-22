@@ -17,6 +17,7 @@ import aws_testbed as testbed
 class FakeAWS:
     def __init__(self):
         self.account = testbed.ACCOUNT
+        self.hosted = False
         self.calls = []
         self.stacks = {}
         self.schedules = {}
@@ -38,7 +39,8 @@ class FakeAWS:
     def __call__(self, profile, region, service, operation, **parameters):
         self.calls.append((operation, region, parameters))
         if operation == "get-caller-identity":
-            return {"Account": self.account, "Arn": f"arn:aws:sts::{self.account}:assumed-role/{testbed.CLIENT_ROLE}/fixture"}
+            role = testbed.HOSTED_CLIENT_ROLE if self.hosted else testbed.CLIENT_ROLE
+            return {"Account": self.account, "Arn": f"arn:aws:sts::{self.account}:assumed-role/{role}/fixture"}
         if operation == "get-schedule":
             name = parameters["Name"]
             if name not in self.schedules:
@@ -53,7 +55,8 @@ class FakeAWS:
             return {}
         if operation == "create-stack":
             assert parameters["StackName"] in self.schedules
-            assert parameters["RoleARN"] == testbed.EXECUTION_ROLE
+            role = f"arn:aws:iam::{self.account}:role/{testbed.HOSTED_PREFIX}Execution" if self.hosted else testbed.EXECUTION_ROLE
+            assert parameters["RoleARN"] == role
             assert parameters["OnFailure"] == "DELETE"
             if region == self.fail_create_region:
                 raise testbed.AwsError(operation, "An error occurred (AccessDenied) while provisioning")
@@ -99,6 +102,23 @@ class TestAwsTestbed(unittest.TestCase):
 
     def operations(self, operation):
         return [(region, args) for name, region, args in self.aws.calls if name == operation]
+
+    def test_hosted_scope_uses_separate_roles_and_expires_in_the_selected_regions(self):
+        self.aws.hosted = True
+        self.args.scope = testbed.HOSTED_SCOPE
+        self.args.stack = [f"ap-southeast-2={self.template}", f"eu-central-2={self.template}"]
+        self.assertEqual(testbed.run(self.args, self.directory), 0)
+        state = self.state()
+        self.assertEqual([stack["region"] for stack in state["stacks"]], ["ap-southeast-2", "eu-central-2"])
+        self.assertTrue(all(stack["cleaned"] and stack["name"].startswith(testbed.HOSTED_PREFIX + "-")
+                            for stack in state["stacks"]))
+        schedules = self.operations("create-schedule")
+        self.assertEqual([region for region, _ in schedules], ["ap-southeast-2", "eu-central-2"])
+        for _, request in schedules:
+            self.assertTrue(request["Target"]["RoleArn"].endswith(":role/JumpServeHostedExperimentCleanup"))
+        state.pop("scope")
+        with self.assertRaises(ValueError):
+            testbed.validate_lease(state)
 
     def test_multiple_regions_run_driver_and_delete_in_reverse_order(self):
         result_path = self.base / "measurements.json"

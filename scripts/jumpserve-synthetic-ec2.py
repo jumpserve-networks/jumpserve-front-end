@@ -1,8 +1,10 @@
 """Provision and transfer one synthetic batch stage through an AWS testbed lease."""
 
 import argparse
+import base64
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import importlib.util
 import json
 import os
@@ -22,6 +24,7 @@ import time
 
 
 LEASE = Path(__file__).resolve().parents[1] / "skills/jumpserve-paper-assessment/scripts/aws_testbed.py"
+HOSTED_AWS = Path(__file__).with_name("jumpserve-hosted-aws.py")
 AMI = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 ACCELERATED_INSTANCE_TYPE = "c8i.large"
 INSTANCE_TYPES = ("t3.small", "t3.medium", "t3.large", ACCELERATED_INSTANCE_TYPE)
@@ -502,6 +505,101 @@ class WorkerCheckpoints:
                 raise checkpoint.CheckpointError(bounded) from None
 
 
+class HostedAwsExchange:
+    """Route untrusted plans and private receipts over the worker's existing SSH session."""
+
+    def __init__(self, argv, stage, config, remaining):
+        self.argv, self.stage, self.config, self.remaining = argv, stage, config, remaining
+        self.journal = stage.parent / "hosted-aws"
+        self.journal.mkdir(mode=0o700, exist_ok=True)
+        self.active = None
+
+    def transfer(self, operation, request_id=None, data=None):
+        command = f"cd {REMOTE} && python3 -B hosted-aws-exchange.py {operation}"
+        if request_id is not None:
+            if not re.fullmatch(r"[a-f0-9]{64}", request_id):
+                raise ValueError("Invalid hosted AWS request ID.")
+            command += " " + request_id
+        result = subprocess.run([*self.argv, command], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=min(25, self.remaining()))
+        if result.returncode:
+            raise OSError("Hosted AWS exchange is temporarily unavailable.")
+        return result.stdout
+
+    def receipt(self, directory, reason):
+        result = {"version": "jumpserve-hosted-aws-v1", "request_id": directory.name, "status": "blocked",
+                  "cleanup": "pending" if (directory / "lease" / "state.json").is_file() else "no_lease",
+                  "reason": reason}
+        lease_tool.write_json(directory / "receipt.json", result)
+
+    def start(self, request_id):
+        directory = self.journal / request_id
+        if (directory / "receipt.json").is_file():
+            self.transfer("write", request_id, (directory / "receipt.json").read_bytes())
+            return
+        recover = directory.is_dir()
+        if not recover:
+            offered = json.loads(self.transfer("read", request_id))
+            request = base64.b64decode(offered["request"], validate=True)
+            protocol = base64.b64decode(offered["protocol"], validate=True)
+            if sha256(request).hexdigest() != request_id or len(request) > 140 * 1024 or len(protocol) > 2_000_000:
+                raise ValueError("The transferred AWS plan does not match its request ID or size limit.")
+            directory.mkdir(mode=0o700)
+            (directory / "request.json").write_bytes(request)
+            (directory / "protocol.json").write_bytes(protocol)
+        report_activity(self.stage, "aws_testbed_started")
+        with (directory / "coordinator.log").open("ab") as log:
+            process = subprocess.Popen([sys.executable, "-B", str(HOSTED_AWS), "recover" if recover else "execute",
+                                        str(directory), self.config["assessment"], self.config["paper_sha256"],
+                                        str(self.config["assessment_deadline"])], stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=log, start_new_session=True)
+        self.active = (process, directory, recover)
+
+    def poll(self):
+        try:
+            if self.active:
+                process, directory, recovered = self.active
+                if process.poll() is None:
+                    return
+                if not (directory / "receipt.json").is_file():
+                    if (directory / "lease" / "state.json").is_file() and not recovered:
+                        self.active = None
+                        self.start(directory.name)
+                        return
+                    self.receipt(directory, "The coordinator could not complete the AWS request. See the private lease journal.")
+                outcome = json.loads((directory / "receipt.json").read_bytes())["status"]
+                self.active = None
+                report_activity(self.stage, "aws_testbed_completed" if outcome == "completed" else "aws_testbed_incomplete")
+            for request_id in json.loads(self.transfer("list")):
+                try:
+                    self.start(request_id)
+                except ValueError:
+                    if isinstance(request_id, str) and re.fullmatch(r"[a-f0-9]{64}", request_id):
+                        directory = self.journal / request_id
+                        directory.mkdir(mode=0o700, exist_ok=True)
+                        self.receipt(directory, "The AWS request failed transfer validation.")
+                    continue
+                if self.active:
+                    break
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            # The regular worker and its checkpoint stream can continue during a transfer interruption.
+            return
+
+    def close(self):
+        if self.active:
+            process, _, _ = self.active
+            if process.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    # The lease retains its AWS-side expiration and the recovery journal.
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+
 def run_checkpointed_worker(argv, command, stage, instance, remaining):
     config = json.loads((stage / "checkpoint-config.json").read_bytes())
     with tempfile.TemporaryDirectory(prefix=".checkpoint-", dir=stage) as directory:
@@ -510,13 +608,28 @@ def run_checkpointed_worker(argv, command, stage, instance, remaining):
         sync = WorkerCheckpoints(argv, stage, scratch / "case", config, scratch, remaining)
         if not config.get("retained_volume"):
             sync.seed()
+        exchange = None
+        if config.get("assessment_deadline"):
+            folders = f"cd {REMOTE}/case && umask 077 && mkdir -p hosted-aws/requests hosted-aws/responses"
+            if ssh_command(argv, folders, min(25, remaining())):
+                raise checkpoint.CheckpointError("Could not open the hosted AWS experiment exchange.")
+            exchange = HostedAwsExchange(argv, stage, config, remaining)
+
+        def service():
+            if exchange:
+                exchange.poll()
+            sync.save()
+
         try:
             with (stage / "activity.jsonl").open("ab") as activity:
-                status = run_detached_worker(argv, command, activity, remaining, sync.save)
+                status = run_detached_worker(argv, command, activity, remaining, service)
         except (checkpoint.CheckpointError, RuntimeError, OSError):
             with suppress(checkpoint.CheckpointError):
                 sync.save(force=True)
             raise
+        finally:
+            if exchange:
+                exchange.close()
         report_activity(stage, "results_collecting")
         if ssh_command(argv, f"cd {REMOTE} && "
                        "for log in worker build; do if test -f \"$log.log\"; then "
@@ -750,6 +863,7 @@ def main():
             command.add_argument("--terminal", action="store_true")
             command.add_argument("--detached", action="store_true")
             command.add_argument("--checkpoint-bucket")
+            command.add_argument("--assessment-deadline", type=int)
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == "retire-checkpoint-disks":
@@ -812,6 +926,12 @@ def main():
         retained = previous_evidence_disk(args)
         config = {"bucket": args.checkpoint_bucket, "assessment": args.assessment_id, "region": args.region,
                   "retained_volume": retained}
+        if args.assessment_deadline is not None:
+            job = json.loads((stage / "payload" / "job.json").read_bytes())
+            if (job.get("assessmentDeadline") != args.assessment_deadline or
+                    not re.fullmatch(r"[a-f0-9]{64}", job.get("paperSha256", ""))):
+                raise ValueError("Hosted AWS requests require the original assessment deadline and paper identity.")
+            config.update(assessment_deadline=args.assessment_deadline, paper_sha256=job["paperSha256"])
         (stage / "checkpoint-config.json").write_text(json.dumps(config))
     (stage / "testbed.json").write_text(json.dumps(template(public_key, args.instance_profile, args.instance_type,
                                                           args.worker_auth_volume, args.worker_zone,

@@ -163,11 +163,14 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         for (const file of ['guest-init.sh', 'guest-launch.py', 'linux-testbed.py', 'worker-dependencies.py', 'dependency-mirror.mjs']) {
           await copyFile(join(scripts, 'jumpserve-linux-testbed', file), join(imageContext, file));
         }
+        await copyFile(join(scripts, '..', 'skills', BATCH_SKILLS.generator, 'scripts', 'hosted_aws_testbed.py'),
+          join(imageContext, 'hosted_aws_testbed.py'));
       }
       await copyFile(join(scripts, 'jumpserve-synthetic-ec2-worker.mjs'), join(payload, 'worker.mjs'));
       await copyFile(join(scripts, 'jumpserve-collect-worker-output.py'), join(payload, 'collect-worker-output.py'));
       if (input.checkpointBucket) {
         await copyFile(join(scripts, 'jumpserve-assessment-checkpoint.py'), join(payload, 'assessment-checkpoint.py'));
+        await copyFile(join(scripts, 'jumpserve-hosted-aws-exchange.py'), join(payload, 'hosted-aws-exchange.py'));
       }
       for (const file of ['jumpserve-synthetic-containers.mjs', 'jumpserve-synthetic-worker-inputs.mjs',
         'jumpserve-synthetic-activity.mjs', 'jumpserve-synthetic-activity-schema.json', 'jumpserve-synthetic-terminal-proxy.mjs',
@@ -197,7 +200,8 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         await executeStage([...awsOptions(settings), '--role', role, '--stage', stageDirectory,
           '--assessment-id', input.assessmentId, '--ttl-minutes', String(leaseMinutes),
           ...(offlineExperiments ? ['--detached'] : []),
-          ...(input.checkpointBucket ? ['--checkpoint-bucket', input.checkpointBucket] : []),
+          ...(input.checkpointBucket ? ['--checkpoint-bucket', input.checkpointBucket,
+            '--assessment-deadline', String(input.assessmentDeadline)] : []),
           '--codex-auth', authMode, ...(workerAuth ? ['--worker-auth-volume', workerAuth, '--worker-zone', settings.workerZone] : []),
           ...(settings.workerSubnet ? ['--worker-subnet', settings.workerSubnet, '--worker-security-group', settings.workerSecurityGroup] : []),
           ...(terminal ? ['--terminal'] : [])], apiKey, terminal,

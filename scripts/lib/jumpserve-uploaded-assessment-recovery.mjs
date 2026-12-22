@@ -48,7 +48,8 @@ export async function validateRetainedUploadedAssessment({ runs, assessmentId, e
   try {
     const draft = join(scratch, 'checked-report.json');
     await writeFile(draft, JSON.stringify(bundle), { flag: 'wx', mode: 0o600 });
-    const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker, report: reportPath, draft, signal });
+    const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker, report: reportPath, draft, signal,
+      awsJournal: { path: join(directory, 'hosted-aws'), assessmentId } });
     return { bundle: timedBundle, inventory, coverage, evidenceDirectory: output };
   } finally {
     await rm(scratch, { recursive: true, force: true });
