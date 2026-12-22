@@ -10,6 +10,7 @@ import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-asse
 import { MAX_SUMMARY_CAMPAIGNS, parseCampaignProgress } from '../../lib/uploaded-worker-summary.ts';
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
+import { readActivityLines } from './jumpserve-activity-lines.mjs';
 
 export const hostedFinalizationFile = 'hosted-finalization.json';
 const reportFile = 'jumpserve-assessment.json';
@@ -98,10 +99,35 @@ export async function readCampaignProgress(output, { digest, experiments }, work
   return campaigns.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_SUMMARY_CAMPAIGNS);
 }
 
-async function publishCampaignProgress(output, freeze, signal, workerStartedAt, publish) {
+export async function publishCampaignHistory(output, frozen, cursors, since, onActivity) {
+  for (const [index, experiment] of frozen.experiments.entries()) {
+    if (!experiment.campaign || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(experiment.id)) continue;
+    const filename = join(output, '.campaign-activity-' + experiment.id + '.jsonl');
+    let batch;
+    do {
+      batch = await readActivityLines(filename, cursors.get(filename)).catch(() => null);
+      if (!batch) break;
+      for (const { line } of batch.lines) {
+        let record;
+        try { record = JSON.parse(line); } catch { continue; }
+        if (record?.protocol_sha256 !== frozen.digest) continue;
+        const campaign = parseCampaignProgress({
+          ...record, experiment: index + 1, planned: experiment.campaign.trials.length,
+        });
+        if (campaign && Date.parse(campaign.at) >= since && Date.parse(campaign.at) <= Date.now()) {
+          onActivity({ kind: 'campaign_status', campaign });
+        }
+      }
+      cursors.set(filename, batch.cursor);
+    } while (batch.more);
+  }
+}
+
+async function publishCampaignProgress(output, freeze, signal, workerStartedAt, publish, onActivity, since = workerStartedAt) {
   const frozen = await freeze;
   if (!frozen.digest) return;
   const protocol_frozen_at = new Date().toISOString();
+  const cursors = new Map();
   let last;
   while (true) {
     const campaigns = await readCampaignProgress(output, frozen, workerStartedAt);
@@ -110,6 +136,7 @@ async function publishCampaignProgress(output, freeze, signal, workerStartedAt, 
       publish({ protocol_frozen_at, campaigns });
       last = current;
     }
+    await publishCampaignHistory(output, frozen, cursors, since, onActivity);
     if (signal.aborted) return;
     await delay(2500, undefined, { signal }).catch(() => {});
   }
@@ -269,7 +296,8 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
         .then(result => result ?? {})
       : Promise.resolve({});
     const progress = publish
-      ? publishCampaignProgress(input.output, frozen, stop.signal, workerStartedAt, status => publish('generating', status)).catch(() => {})
+      ? publishCampaignProgress(input.output, frozen, stop.signal, workerStartedAt,
+        status => publish('generating', status), onActivity).catch(() => {})
       : undefined;
     let inventory;
     try {
@@ -360,7 +388,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
               publish('continuing_experiments', { ...workerProgress,
                 campaigns: [...campaigns, ...retained.filter(campaign => !updated.has(campaign.experiment))]
                   .slice(0, MAX_SUMMARY_CAMPAIGNS) });
-            }).catch(() => {});
+            }, onActivity, Date.now()).catch(() => {});
           try {
             await workers.resumeHostedClaims(continuation);
           } finally {

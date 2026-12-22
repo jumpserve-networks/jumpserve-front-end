@@ -53,6 +53,7 @@ def timestamp():
 def campaign_progress(root, experiment, digest):
     trials = {trial["id"]: index for index, trial in enumerate(experiment["campaign"]["trials"], 1)}
     filename = root / f".campaign-progress-{experiment['id']}.json"
+    activity = root / f".campaign-activity-{experiment['id']}.jsonl"
     last_completed_at = None
 
     def record(state, completed, trial=None, *, completed_at=None):
@@ -62,6 +63,15 @@ def campaign_progress(root, experiment, digest):
             return
         document = {"protocol_sha256": digest, "at": timestamp(), "state": state,
                     "trial": trials.get(trial), "completed": completed, "last_completed_at": last_completed_at}
+        # The snapshot is for current progress. Keep short-lived transitions in order too.
+        with suppress(OSError):
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+            descriptor = os.open(activity, flags, 0o600)
+            try:
+                if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    os.write(descriptor, (json.dumps(document, allow_nan=False) + "\n").encode("utf-8"))
+            finally:
+                os.close(descriptor)
         try:
             with NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".campaign-progress-tmp-",
                                     dir=root, delete=False) as temporary:

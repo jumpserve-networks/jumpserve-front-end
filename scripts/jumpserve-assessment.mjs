@@ -283,6 +283,11 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
         summary }, key, 3_000);
       return response.status === 'recorded';
     },
+    async appendUploadedWorkerHistory(id, leaseId, events, key) {
+      const response = await post({ action: 'append_uploaded_worker_history', assessment_id: id, lease_id: leaseId,
+        events }, key, 5_000);
+      return response.status === 'recorded';
+    },
     async recordUploadedPrimaryClaims(id, leaseId, inventory, key) {
       const response = await post({ action: 'record_uploaded_primary_claims',
         assessment_id: id, lease_id: leaseId, inventory }, key, 5_000);
