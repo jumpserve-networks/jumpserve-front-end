@@ -532,13 +532,38 @@ class HostedAwsExchange:
                   "reason": reason}
         lease_tool.write_json(directory / "receipt.json", result)
 
+    def deferred_deadline(self, directory, receipt):
+        deadline = receipt.get("deferred_deadline_ms")
+        if (self.config.get("extension_budget") and type(deadline) is int
+                and deadline < self.config["assessment_deadline"]
+                and receipt.get("status") == "blocked" and receipt.get("cleanup") == "no_lease"
+                and receipt.get("assessment_id") == self.config["assessment"] and receipt.get("request_id") == directory.name
+                and not (directory / "lease").exists()):
+            return deadline
+        return None
+
+    def reopen_deferred_requests(self):
+        if not self.config.get("extension_budget"):
+            return
+        for directory in self.journal.iterdir():
+            receipt = directory / "receipt.json"
+            if re.fullmatch(r"[a-f0-9]{64}", directory.name) and receipt.is_file():
+                if self.deferred_deadline(directory, json.loads(receipt.read_bytes())) is not None:
+                    self.transfer("reopen", directory.name, (directory / "request.json").read_bytes())
+
     def start(self, request_id):
         directory = self.journal / request_id
-        if (directory / "receipt.json").is_file():
-            self.transfer("write", request_id, (directory / "receipt.json").read_bytes())
-            return
-        recover = directory.is_dir()
-        if not recover:
+        receipt = directory / "receipt.json"
+        deferred = None
+        if receipt.is_file():
+            raw = receipt.read_bytes()
+            deferred = self.deferred_deadline(directory, json.loads(raw))
+            if deferred is None:
+                self.transfer("write", request_id, raw)
+                return
+            receipt.rename(directory / f"deferred-{deferred}.json")
+        recover = deferred is None and directory.is_dir()
+        if not directory.is_dir():
             offered = json.loads(self.transfer("read", request_id))
             request = base64.b64decode(offered["request"], validate=True)
             protocol = base64.b64decode(offered["protocol"], validate=True)
@@ -614,6 +639,7 @@ def run_checkpointed_worker(argv, command, stage, instance, remaining):
             if ssh_command(argv, folders, min(25, remaining())):
                 raise checkpoint.CheckpointError("Could not open the hosted AWS experiment exchange.")
             exchange = HostedAwsExchange(argv, stage, config, remaining)
+            exchange.reopen_deferred_requests()
 
         def service():
             if exchange:
@@ -932,6 +958,8 @@ def main():
                     not re.fullmatch(r"[a-f0-9]{64}", job.get("paperSha256", ""))):
                 raise ValueError("Hosted AWS requests require the original assessment deadline and paper identity.")
             config.update(assessment_deadline=args.assessment_deadline, paper_sha256=job["paperSha256"])
+            if job.get("extensionBudget") is not None:
+                config["extension_budget"] = job["extensionBudget"]
         (stage / "checkpoint-config.json").write_text(json.dumps(config))
     (stage / "testbed.json").write_text(json.dumps(template(public_key, args.instance_profile, args.instance_type,
                                                           args.worker_auth_volume, args.worker_zone,

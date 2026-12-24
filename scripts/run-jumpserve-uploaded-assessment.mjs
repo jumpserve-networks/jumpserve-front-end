@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, parseMaterialFile } from '../lib/assessment-materials.ts';
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, summarizePrimaryClaimCoverage } from '../lib/assessment-primary-claims.ts';
 import { canonicalJson } from '../lib/jumpserve-assessment-bundle.ts';
-import { isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp } from '../lib/local-assessment-source.ts';
+import { isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isWorkerTelemetryTimestamp, MAX_EXPERIMENT_MINUTES } from '../lib/local-assessment-source.ts';
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from '../lib/research-paper-upload.ts';
 import { parseWorkerHistoryBatch, WORKER_HISTORY_BATCH_SIZE } from '../lib/uploaded-worker-history.ts';
@@ -324,6 +324,37 @@ export async function stageAssessmentMaterials(materials, source, directory, sig
   return directory;
 }
 
+export function experimentsNeedMoreTime(bundle, recovery, campaigns, awsReceipts, deadlineElapsed = false) {
+  const unresolved = bundle && new Set(bundle.claims.filter(claim =>
+    claim.outcome === 'untested' || claim.outcome === 'inconclusive').map(claim => claim.id));
+  if (unresolved?.size === 0) return false;
+  return Boolean(recovery?.decisions?.some(row => row.decision === 'insufficient-time' &&
+    row.claim_ids?.some(id => unresolved?.has(id)))) ||
+    campaigns.some(campaign => campaign.completed < campaign.planned &&
+      (campaign.state === 'out_of_time' || deadlineElapsed && ['running', 'collecting', 'saving'].includes(campaign.state))) ||
+    awsReceipts.some(receipt => receipt?.status === 'blocked' && receipt.cleanup === 'no_lease' &&
+      Number.isSafeInteger(receipt.deferred_deadline_ms));
+}
+
+async function checkpointNeedsTime(directory, stage, retained, bundle, deadlineElapsed) {
+  const recovery = await readPrimaryClaimFile(join(retained, 'hosted-claim-recovery.json'))
+    .catch(() => null);
+  const progress = await readWorkerProgress(join(stage, 'activity.jsonl')).catch(() => null);
+  const awsJournal = join(directory, 'hosted-aws');
+  const requests = await readdir(awsJournal).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  const receipts = [];
+  for (const id of requests.filter(isPaperSha256)) {
+    const receipt = await readPrimaryClaimFile(join(awsJournal, id, 'receipt.json'), 6 * 1024 * 1024).catch(() => null);
+    if (receipt?.cleanup !== 'verified' && receipt?.cleanup !== 'no_lease') return false;
+    const { status, cleanup, deferred_deadline_ms } = receipt;
+    receipts.push({ status, cleanup, deferred_deadline_ms });
+  }
+  return experimentsNeedMoreTime(bundle, recovery, progress?.summary?.campaigns ?? [], receipts, deadlineElapsed);
+}
+
 async function runAssessment(job, { lease, key, results, settings, checkRuntime, signal: shutdown, persistentAssessmentId,
   checkpointBucket }) {
   const source = job?.source;
@@ -334,6 +365,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   const signal = AbortSignal.any([shutdown, stop.signal]);
   const checkpointed = Boolean(checkpointBucket);
   const deadline = Date.parse(job.experiment_deadline_at);
+  const finalizing = job.experiment_extension_minutes === 0;
+  const continuing = job.experiment_extension_minutes > 0;
   const updateCheckpoint = details => results.updateUploadedCheckpoint(assessmentId, lease, details, key);
   let lastRenewed = Date.now();
   const renewLease = async () => {
@@ -348,6 +381,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   let directory;
   let materialsDirectory;
   let launchedWorker = false;
+  let previousStage;
   let milestoneWrites = Promise.resolve();
   const report = stage => {
     if (reported.has(stage)) return;
@@ -356,6 +390,17 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       .catch(() => { console.warn(`Could not record ${stage} for uploaded assessment ${assessmentId}.`); });
   };
   const flush = () => Promise.race([milestoneWrites, delay(4_000, undefined, { ref: false })]);
+  const askForTime = async (bundle, restored) => {
+    if (!checkpointed || finalizing || shutdown.aborted || (!launchedWorker && !restored) ||
+        job.max_experiment_minutes >= MAX_EXPERIMENT_MINUTES) return false;
+    const stage = restored ? previousStage : join(directory, 'ec2-generator');
+    if (!stage || !await stageCleanupVerified(stage, assessmentId) ||
+        !await checkpointNeedsTime(directory, stage, restored ?? join(stage, 'retrieved', 'case'), bundle, Date.now() >= deadline)) return false;
+    await flush();
+    if (!await results.requestUploadedTimeExtension(assessmentId, lease, key)) return false;
+    console.log(`Uploaded assessment ${assessmentId} is waiting for a time extension decision.`);
+    return true;
+  };
   try {
     signal.throwIfAborted();
     if (!isExperimentMinutes(job.max_experiment_minutes)) throw new Error('Invalid hosted experiment time limit.');
@@ -373,9 +418,13 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       await mkdir(directory, { recursive: true, mode: 0o700 });
       if (job.checkpoint_attempt > 1) {
         const attempt = await mkdtemp(join(directory, 'previous-attempt-'));
-        await rename(join(directory, 'ec2-generator'), join(attempt, 'ec2-generator')).catch(error => {
+        const archive = join(attempt, 'ec2-generator');
+        try {
+          await rename(join(directory, 'ec2-generator'), archive);
+          previousStage = archive;
+        } catch (error) {
           if (error.code !== 'ENOENT') throw error;
-        });
+        }
       }
     } else {
       directory = await mkdtemp(join(runs, `${assessmentId}-`));
@@ -399,14 +448,20 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const { version_number: versionNumber, ...pinned } = guidance.generator;
     const target = job.materials?.target;
     if (checkpointed && job.checkpoint_attempt > 1) {
+      const retained = join(directory, 'ec2-generator', 'retrieved', 'case');
       const restored = await restoreAssessmentCheckpoint(checkpointBucket, assessmentId, settings.region,
-        join(directory, 'ec2-generator', 'retrieved', 'case'), { finalOnly: Date.now() < deadline, signal });
-      if (restored) {
+        retained, { finalOnly: !continuing && !finalizing && Date.now() < deadline, signal });
+      if (continuing && !restored) throw new Error('The checkpoint needed for the approved extension is unavailable.');
+      const finishedExtension = continuing && restored &&
+        (await readPrimaryClaimFile(join(retained, 'hosted-extension-complete.json'), 1024).catch(() => null))
+          ?.budget === job.max_experiment_minutes;
+      if (restored && (!continuing || finishedExtension)) {
         report('validating');
         const checked = await validateRetainedUploadedAssessment({ runs, assessmentId, signal,
           evidenceChecker: evidenceCheckerPath(snapshot) });
         if (target) assertMaterialsTarget(target, checked.inventory);
         await results.recordUploadedPrimaryClaims(assessmentId, lease, checked.inventory, key);
+        if (await askForTime(checked.bundle, retained)) return;
         report('saving');
         await flush();
         await results.finishUploadedAssessment(assessmentId, lease, checked.bundle, key, checked.coverage);
@@ -420,6 +475,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       await rm(paths.artifactDirectory, { recursive: true, force: true });
       await mkdir(paths.artifactDirectory, { mode: 0o700 });
     }
+    if (finalizing) throw new Error('No saved assessment report was available for finalization.');
     const remaining = checkpointed ? deadline - Date.now() : job.max_experiment_minutes * 60_000;
     if (remaining <= 0) throw new Error('The original assessment experiment budget is exhausted.');
     await checkRuntime();
@@ -444,7 +500,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       return withWorkerHistory(activity, events => results.appendUploadedWorkerHistory(assessmentId, lease, events, key),
         () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
           guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
-          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline }));
+          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline,
+          ...(continuing && { extensionBudget: job.max_experiment_minutes }) }));
     });
     report('validating');
     const output = checkpointed ? join(directory, 'ec2-generator', 'retrieved', 'case', 'generator') : paths.artifactDirectory;
@@ -460,6 +517,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const timedBundle = await prepareTimedHostedAssessment(bundle, { evidenceChecker: evidenceCheckerPath(snapshot),
       report: join(output, 'jumpserve-assessment.json'), signal, awsJournal: { path: join(directory, 'hosted-aws'), assessmentId } })
       .catch(() => { throw new Error('The hosted Generator evidence did not pass protocol validation.'); });
+    if (await askForTime(timedBundle)) return;
     report('saving');
     await flush();
     await results.finishUploadedAssessment(assessmentId, lease, timedBundle, key, coverage);
@@ -469,6 +527,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       .catch(() => console.warn(`Chat evidence archiving was interrupted for ${assessmentId}.`));
     if (checkpointed) await retireAssessmentEvidenceDisks(settings.region, assessmentId).catch(() => {});
   } catch (error) {
+    if (await askForTime().catch(() => false)) return;
     stop.abort();
     await keepLease;
     if (directory && !reported.has('validating')) {
@@ -480,7 +539,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     if (diagnostic && /^[a-zA-Z0-9 .()_-]{1,160}$/.test(diagnostic)) {
       console.error(`Uploaded assessment ${assessmentId}: ${diagnostic}`);
     }
-    if (checkpointed && !shutdown.aborted && job.checkpoint_attempt < 3) {
+    if (checkpointed && !finalizing && !shutdown.aborted && job.checkpoint_attempt < 3) {
       const retry = await updateCheckpoint({ state: 'recovering', retry: true }).catch(() => null);
       if (retry?.status === 'recorded' &&
           (!launchedWorker || await stageCleanupVerified(join(directory, 'ec2-generator'), assessmentId))) {
@@ -544,7 +603,7 @@ async function main() {
   await retireAssessmentEvidenceDisks(settings.region).catch(() => {});
   const completed = await runUploadedAssessmentPool(volumes, {
     signal,
-    claim: lease => results.claimUploadedAssessment(lease, key, true),
+    claim: lease => results.claimUploadedAssessment(lease, key, true, true),
     run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal, persistentAssessmentId, checkpointBucket,
       settings: { ...settings, workerAuthVolume } }),
   });

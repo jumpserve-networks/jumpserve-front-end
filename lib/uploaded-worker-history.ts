@@ -23,6 +23,7 @@ const workerLabels = {
 const runLabels = {
   queued: "Queued for a worker",
   running: "Preparing paper and guidance",
+  awaiting_extension: "Paused for a time extension decision",
   completed: "Saved the assessment",
   failed: "Assessment failed",
   worker_restarted: "Started a replacement worker",

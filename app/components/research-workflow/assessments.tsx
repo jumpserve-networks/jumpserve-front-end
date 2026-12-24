@@ -62,6 +62,7 @@ const assessmentStepIcons = { 1: Upload, 2: ListTree, 3: FlaskConical, 4: Termin
 
 function assessmentStatus(paper: PaperAssessment, step: AssessmentStep | null | undefined, unavailable: boolean) {
   if (paper.run_status === "queued") return { label: "Queued", icon: Clock3, color: "text-warning" };
+  if (paper.run_status === "awaiting_extension") return { label: "Paused for time extension", icon: Clock3, color: "text-warning" };
   if (paper.run_status === "running") return { label: "Running", icon: LoaderCircle, color: "animate-spin text-primary" };
   if (paper.private_preview) return paper.visibility === "public"
     ? { label: "Public", icon: Globe, color: "text-muted-foreground" }

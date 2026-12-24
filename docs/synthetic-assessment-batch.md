@@ -325,6 +325,16 @@ before reusing observations and runs the remaining trials. If the final report
 was checkpointed, the coordinator can retry validation and saving without a
 replacement worker. It makes up to three attempts under the same deadline.
 
+If available time prevents an eligible experiment from finishing, the
+coordinator can pause a checkpointed run after verifying teardown. Step 1 asks
+the uploader to grant additional minutes or finish with saved evidence. The
+approved time starts with the next lease and adds to the total maximum of 48
+hours. The same assessment, frozen protocol, and retained observations carry
+forward. Declining queues finalization of any verified saved report.
+
+Apply `202612240001_jumpserve_assessment_time_extensions.sql` before releasing
+the website and coordinator support for this decision.
+
 The encrypted evidence disk is separate from the Codex session volume.
 It stays available after an interrupted run and can be reattached in its
 original Availability Zone. The coordinator removes successfully finalized

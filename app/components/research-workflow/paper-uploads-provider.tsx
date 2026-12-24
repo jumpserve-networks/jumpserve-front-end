@@ -103,6 +103,7 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, pollProgress, loadTi
 const uploadedStatus = {
   queued: ["queued", "Waiting for a virtual machine worker."],
   running: ["running", "A virtual machine has been started to assess this paper."],
+  awaiting_extension: ["needs more time", "Open the assessment to extend the experiment time or finish with saved evidence."],
   completed: ["complete", "Your results are saved in JumpServe."],
   failed: ["failed", "Open the assessment details to upload the paper again."],
 } as const;
@@ -196,6 +197,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       if (progress && !run.unavailable && last?.status === progress.status && last.requested_at === progress.requested_at &&
           last.started_at === progress.started_at && last.finished_at === progress.finished_at &&
           last.max_experiment_minutes === progress.max_experiment_minutes &&
+          last.experiment_extension_requested_at === progress.experiment_extension_requested_at &&
           last.last_checkpoint_saved_at === progress.last_checkpoint_saved_at &&
           last.checkpoint_status === progress.checkpoint_status &&
           last.worker_summary_current === progress.worker_summary_current &&
@@ -204,7 +206,9 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
           last.latest_activity?.kind === progress.latest_activity?.kind && last.latest_activity?.at === progress.latest_activity?.at &&
           uploadedAssessmentStages.every(stage => last.milestones[stage] === progress.milestones[stage])) return previous;
       return previous.map(item => item === run
-        ? { ...run, status: progress?.status ?? run.status, progress: progress ?? last, unavailable: progress === null } : item);
+        ? { ...run, status: progress?.status ?? run.status, progress: progress ?? last, unavailable: progress === null,
+          dismissed: progress?.status === "awaiting_extension" &&
+            progress.experiment_extension_requested_at !== last?.experiment_extension_requested_at ? false : run.dismissed } : item);
     });
   }, []);
   const setRunTitle = useCallback((assessmentId: string, ownerId: string, title: string) => {
@@ -252,7 +256,8 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
     {children}
     {uploaded.runs.filter(run => !isUploadedTransfer(run)).map(run =>
       <MonitorUploadedAssessment key={run.assessmentId} assessmentId={run.assessmentId} ownerId={run.ownerId}
-        pollProgress={run.status === "queued" || run.status === "running" || !run.progress} loadTitle={!run.paperTitle}
+        pollProgress={run.status === "queued" || run.status === "running" || run.status === "awaiting_extension" || !run.progress}
+        loadTitle={!run.paperTitle}
         onProgress={setRunProgress} onTitle={setRunTitle} />)}
     {visibleRuns.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
       {visibleRuns.map(run => <UploadedAssessmentNotice key={run.assessmentId} run={run}

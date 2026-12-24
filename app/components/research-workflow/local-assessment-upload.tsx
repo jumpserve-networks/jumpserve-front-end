@@ -6,7 +6,7 @@ import { WorkerHeartbeatStatus } from "@/app/components/platform-worker-heartbea
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
-import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
@@ -256,6 +256,10 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
       <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
       {currentStatus ? <div className="space-y-3">
         {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
+          isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
+            key={detail.experiment_extension_requested_at} assessmentId={assessmentId} ownerId={ownerId}
+            requestedAt={detail.experiment_extension_requested_at} currentMinutes={detail.max_experiment_minutes} /> : null}
         {currentStatus === "failed" ? <p role="alert" className="text-sm text-destructive">
           {uploadedAssessmentFailureMessage(detail)}
         </p> : null}
@@ -284,6 +288,68 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   </>;
 }
 
+function AssessmentTimeExtension({ assessmentId, ownerId, requestedAt, currentMinutes }: {
+  assessmentId: string;
+  ownerId: string;
+  requestedAt: string;
+  currentMinutes: number;
+}) {
+  const maximum = MAX_EXPERIMENT_MINUTES - currentMinutes;
+  const [minutes, setMinutes] = useState(String(Math.min(30, maximum)));
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState("");
+
+  async function answer(additionalMinutes: number) {
+    if (submitting || confirmed) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const token = await requireAccessToken("Sign in to respond to the time extension.", ownerId);
+      const response = await fetch(LOCAL_ASSESSMENT_SOURCE_API, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({ action: "answer_time_extension", assessment_id: assessmentId,
+          requested_at: requestedAt, additional_minutes: additionalMinutes }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.status !== "accepted") {
+        throw new Error(result?.error ?? "JumpServe could not confirm your time extension decision.");
+      }
+      setConfirmed(true);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "JumpServe could not save your decision. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return <section className="space-y-3 border-b pb-4" aria-labelledby="assessment-extension-heading">
+    <h3 id="assessment-extension-heading" className="font-semibold">Extend the experiment time?</h3>
+    <p className="text-sm text-muted-foreground">
+      The assessment paused at its current time limit with experiments still to do. More time starts when a worker resumes from the checkpoint.
+    </p>
+    <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+      event.preventDefault();
+      const additional = Number(minutes);
+      if (isExperimentMinutes(additional) && additional <= maximum) void answer(additional);
+    }}>
+      <label className="grid gap-1 text-sm font-medium">
+        Additional minutes
+        <Input className="w-36" type="number" min={1} max={maximum} step={1} required value={minutes}
+          disabled={submitting || confirmed} onChange={event => setMinutes(event.target.value)} />
+      </label>
+      <Button type="submit" disabled={submitting || confirmed}>Extend time</Button>
+      <Button type="button" variant="outline" disabled={submitting || confirmed} onClick={() => void answer(0)}>
+        Finish with saved evidence
+      </Button>
+    </form>
+    {confirmed ? <p role="status" className="text-sm">Decision saved. Waiting for a worker.</p> : null}
+    {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+  </section>;
+}
+
 export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initialProgress, title }: {
   assessmentId: string;
   viewerId: string;
@@ -293,7 +359,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
   const router = useRouter();
   const [progress, setProgress] = useState<UploadedAssessmentRunProgress | null>(initialProgress);
   const [unavailable, setUnavailable] = useState(false);
-  const active = progress?.status === "queued" || progress?.status === "running";
+  const active = progress?.status === "queued" || progress?.status === "running" || progress?.status === "awaiting_extension";
 
   useEffect(() => {
     if (!active) return;
@@ -332,6 +398,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
       <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
       {progress ? <>
         {progress.status === "completed" ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {progress.status === "awaiting_extension" ? <p role="status" className="text-sm">Assessment paused for the owner’s decision.</p> : null}
         {progress.status === "failed" ? <p role="alert" className="text-sm text-destructive">{uploadedAssessmentFailureMessage(progress)}</p> : null}
         <UploadedAssessmentTimeline progress={progress} status={progress.status} />
         {unavailable ? <p role="status" className="text-sm text-muted-foreground">Updates are temporarily unavailable. Showing the last recorded progress.</p> : null}

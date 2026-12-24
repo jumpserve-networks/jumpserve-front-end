@@ -235,10 +235,12 @@ export async function continueHostedClaims({ input, resume, checkpointDirectory,
     const validationMs = Math.min(60_000, Math.max(5_000, Math.floor((deadline - Date.now()) / 5)));
     const continuationDeadline = deadline - validationMs;
     const availableSeconds = Math.max(0, Math.floor((continuationDeadline - Date.now() - startupMs) / 1000));
-    const resumePath = input.durableCheckpoint && join(input.durableCheckpoint, 'continuation.json');
-    const previous = resumePath && await readPrimaryClaimFile(resumePath).catch(error => {
+    const resumePath = input.durableCheckpoint && join(input.durableCheckpoint,
+      input.extensionBudget ? `continuation-${input.extensionBudget}.json` : 'continuation.json');
+    const readPlan = filename => readPrimaryClaimFile(filename).catch(error => {
       if (error.code !== 'ENOENT') throw error;
     });
+    const previous = resumePath && await readPlan(resumePath);
     const plan = previous?.plan ?? selectHostedAcquisitions(JSON.parse(stdout).acquisitions, report.claims, availableSeconds);
     decisions = plan.decisions;
     if (!previous) await recordBlockedClaims(report, originalCoverage, plan, output, checkpointDirectory, prepareReport);
@@ -254,18 +256,29 @@ export async function continueHostedClaims({ input, resume, checkpointDirectory,
     }
     await writeFile(join(checkpointDirectory, 'continuation.json'), JSON.stringify(selected), { flag: 'wx', mode: 0o400 });
     await writeCampaignDeadline(checkpointDirectory, continuationDeadline);
-    const startedAt = previous?.startedAt ?? Math.floor(Date.now() / 1000) * 1000;
-    if (previous) {
-      if (!/^\.claim-continuation-[A-Za-z0-9]{6}$/.test(previous.directory)) {
+    let workspacePlan = previous;
+    if (!workspacePlan && resumePath && input.extensionBudget) {
+      const versions = (await readdir(input.durableCheckpoint)).flatMap(name => {
+        const match = /^continuation-([1-9][0-9]{0,3})\.json$/.exec(name);
+        return match && Number(match[1]) < input.extensionBudget ? [Number(match[1])] : [];
+      });
+      const last = Math.max(0, ...versions);
+      const prior = await readPlan(join(input.durableCheckpoint, last ? `continuation-${last}.json` : 'continuation.json'));
+      if (prior && /^\.claim-continuation-[A-Za-z0-9]{6}$/.test(prior.directory) &&
+          await lstat(join(workspace, prior.directory)).then(file => file.isDirectory(), () => false)) workspacePlan = prior;
+    }
+    const startedAt = workspacePlan?.startedAt ?? Math.floor(Date.now() / 1000) * 1000;
+    if (workspacePlan) {
+      if (!/^\.claim-continuation-[A-Za-z0-9]{6}$/.test(workspacePlan.directory)) {
         throw new Error('The retained continuation workspace is invalid.');
       }
-      candidate = join(workspace, previous.directory);
+      candidate = join(workspace, workspacePlan.directory);
       await mkdir(candidate, { recursive: true, mode: 0o700 });
     } else {
       candidate = await mkdtemp(join(workspace, '.claim-continuation-'));
-      if (resumePath) {
-        await writeFile(resumePath, JSON.stringify({ directory: basename(candidate), startedAt, plan }), { flag: 'wx', mode: 0o600 });
-      }
+    }
+    if (resumePath && !previous) {
+      await writeFile(resumePath, JSON.stringify({ directory: basename(candidate), startedAt, plan }), { flag: 'wx', mode: 0o600 });
     }
     stage = 'execution';
     await resume({ ...input, output: candidate, retainedOutput: output, checkpointDirectory, deadline: continuationDeadline });
@@ -282,7 +295,8 @@ export async function continueHostedClaims({ input, resume, checkpointDirectory,
     await writeFile(join(verified, primaryCoverageFile), JSON.stringify(coverage), { mode: 0o600 });
     await verifyEvidence(join(verified, reportFile));
   } catch {
-    const partialEvidenceRetained = candidate && await retainUnfinishedEvidence(candidate, output).catch(() => false);
+    const partialEvidenceRetained = candidate && (Boolean(input.durableCheckpoint) ||
+      await retainUnfinishedEvidence(candidate, output).catch(() => false));
     await writeReceipt({ status: 'retained-original', stage, decisions,
       ...(partialEvidenceRetained ? { partial_evidence_retained: true } : {}) });
     if (verified) await removeScratch(verified);

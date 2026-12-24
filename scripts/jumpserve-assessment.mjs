@@ -259,11 +259,16 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       await uploadPaper(post, paper, id, bundle.paper);
       return receipt({ action: 'generator', assessment_id: id, bundle }, 'generator_result_id');
     },
-    async claimUploadedAssessment(leaseId, key, supportsCheckpoints = false) {
+    async claimUploadedAssessment(leaseId, key, supportsCheckpoints = false, supportsExtensions = false) {
       const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId,
         supports_materials: true, supports_primary_claims: true, supports_experiment_time: true,
-        ...(supportsCheckpoints && { supports_checkpoints: true }) }, key);
+        ...(supportsCheckpoints && { supports_checkpoints: true }),
+        ...(supportsExtensions && { supports_extensions: true }) }, key);
       return response.job;
+    },
+    async requestUploadedTimeExtension(id, leaseId, key) {
+      const response = await post({ action: 'request_uploaded_time_extension', assessment_id: id, lease_id: leaseId }, key);
+      return response.requested === true;
     },
     updateUploadedCheckpoint: (id, leaseId, { at = null, state = null, retry = false } = {}, key) =>
       post({ action: 'update_uploaded_checkpoint', assessment_id: id, lease_id: leaseId, at, state, retry }, key, 10_000),

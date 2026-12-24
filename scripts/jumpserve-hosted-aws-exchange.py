@@ -50,18 +50,23 @@ def main():
             "request": base64.b64encode(request).decode("ascii"),
             "protocol": base64.b64encode(protocol).decode("ascii"),
         }))
-    elif action == "write":
-        receipt = sys.stdin.buffer.read(RECEIPT_LIMIT + 1)
-        if len(receipt) > RECEIPT_LIMIT or json.loads(receipt).get("request_id") != args[0]:
-            raise ValueError("The AWS receipt exceeds its limit or has the wrong identity.")
-        with NamedTemporaryFile(dir=outbox, delete=False) as stream:
+    elif action in ("write", "reopen"):
+        limit = LIMIT if action == "reopen" else RECEIPT_LIMIT
+        data = sys.stdin.buffer.read(limit + 1)
+        identity = sha256(data).hexdigest() if action == "reopen" else json.loads(data).get("request_id")
+        if len(data) > limit or identity != args[0]:
+            raise ValueError("The AWS exchange file exceeds its limit or has the wrong identity.")
+        directory = inbox if action == "reopen" else outbox
+        with NamedTemporaryFile(dir=directory, delete=False) as stream:
             temporary = Path(stream.name)
             try:
-                stream.write(receipt)
+                stream.write(data)
                 stream.close()
-                temporary.replace(outbox / name)
+                temporary.replace(directory / name)
             finally:
                 temporary.unlink(missing_ok=True)
+        if action == "reopen":
+            (outbox / name).unlink(missing_ok=True)
     else:
         raise ValueError("Unknown AWS exchange operation.")
 

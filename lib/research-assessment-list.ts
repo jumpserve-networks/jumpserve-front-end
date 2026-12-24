@@ -153,7 +153,7 @@ async function sortedAssessmentList(snapshot: AssessmentListSnapshot, sort: Asse
   const value = (paper: PaperAssessment) => {
     switch (sort.column) {
       case "title": return paper.title;
-      case "status": return paper.run_status === "queued" ? -1 : paper.run_status === "running" ? 0
+      case "status": return paper.run_status === "awaiting_extension" ? -2 : paper.run_status === "queued" ? -1 : paper.run_status === "running" ? 0
         : paper.private_preview ? paper.visibility === "public" ? 7 : 6 : steps?.get(paper.id);
       case "reproduced": return paper.claim_counts?.reproduced;
       case "initiator": return paper.initiated_by;

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { decodeAssessmentCursor, encodeAssessmentCursor, newestAssessmentFirst } from '../lib/research-assessment-cursor.ts';
+import { experimentsNeedMoreTime } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
 
 const owner = 'ca7f5020-6080-4ba1-997f-50b76041668c';
 const uploader = '007ff842-af84-47ee-bccd-df9e779ecb56';
@@ -29,7 +30,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
     export const requireGoogleUser = () => {};
   `);
   if (specifier === '@/lib/jumpserve-mcp-store') return moduleUrl(`
-    export { appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, readUploadedWorkerHistory, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, updateUploadedCheckpoint } from '${actualStore}';
+    export { answerUploadedAssessmentExtension, appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, uploadedAssessmentStartsEnabled, listInProgressAssessments, listPublicInProgressAssessments, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readLocalAssessmentSourceTitle, readSavedAssessmentCatalog, readUploadedAssessmentProgress, readUploadedWorkerHistory, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, requestUploadedAssessmentExtension, updateUploadedCheckpoint } from '${actualStore}';
     export const connectorActor = async token => token === '${'1'.repeat(43)}' ? '${owner}' : '${uploader}';
     export const readLocalAssessmentSource = async (owner, id) =>
       owner === '${uploader}' && id === '${assessmentId}' ? ${JSON.stringify(identity)} : null;
@@ -82,6 +83,45 @@ function mockSupabaseEnvironment(t) {
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
 }
+
+test('an uploader can answer a specific time extension request through a verified session', async t => {
+  mockSupabaseEnvironment(t);
+  const at = '2026-12-24T13:35:48.772591+00:00';
+  const body = { action: 'answer_time_extension', assessment_id: assessmentId, requested_at: at, additional_minutes: 30 };
+  const reads = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).pathname, '/rest/v1/rpc/research_answer_uploaded_assessment_extension');
+    const input = JSON.parse(options.body);
+    assert.equal(input.p_assessment, assessmentId);
+    assert.equal(input.p_requested_at, at);
+    assert.ok(input.p_additional_minutes === 0 || input.p_additional_minutes === 30);
+    return Response.json(input.p_owner === uploader ? 'accepted' : null);
+  });
+  const post = (input, token) => start(request('/research-verification/api/assessment-source', input, token));
+  assert.equal((await post(body)).status, 401);
+  assert.equal((await post(body, 'other-access')).status, 404);
+  assert.equal((await post({ ...body, additional_minutes: -1 }, 'uploader-access')).status, 400);
+  assert.equal((await post({ ...body, owner_id: owner }, 'uploader-access')).status, 400);
+  assert.deepEqual(await (await post(body, 'uploader-access')).json(), { status: 'accepted' });
+  assert.deepEqual(await (await post({ ...body, additional_minutes: 0 }, 'uploader-access')).json(), { status: 'accepted' });
+  assert.equal(reads.mock.callCount(), 3);
+});
+
+test('an extension is offered for unfinished timed experiments and never for completed claims or missing prerequisites', () => {
+  const claim = { id: 'C1', outcome: 'untested' };
+  const open = { claims: [claim] };
+  const complete = { claims: [{ ...claim, outcome: 'reproduced' }] };
+  const decisions = { decisions: [{ claim_ids: ['C1'], decision: 'insufficient-time' }] };
+  const campaign = { state: 'out_of_time', completed: 3, planned: 4 };
+  const deferred = { status: 'blocked', cleanup: 'no_lease', deferred_deadline_ms: 1 };
+  assert.equal(experimentsNeedMoreTime(open, decisions, [], []), true);
+  assert.equal(experimentsNeedMoreTime(complete, decisions, [campaign], [deferred]), false);
+  assert.equal(experimentsNeedMoreTime(open, null, [campaign], []), true);
+  assert.equal(experimentsNeedMoreTime(open, null, [{ ...campaign, completed: 4 }], []), false);
+  assert.equal(experimentsNeedMoreTime(open, null, [{ ...campaign, state: 'running' }], [], true), true);
+  assert.equal(experimentsNeedMoreTime(open, null, [], [deferred]), true);
+  assert.equal(experimentsNeedMoreTime(open, null, [], [{ ...deferred, cleanup: 'pending' }]), false);
+  assert.equal(experimentsNeedMoreTime(open, { decisions: [{ claim_ids: ['C1'], decision: 'prerequisite-unavailable' }] }, [], []), false);
+});
 
 test('every signed-in uploader can queue the verified PDF in their own account with hosted starts enabled', async t => {
   const body = { action: 'start', assessment_id: assessmentId, ...identity };
@@ -243,7 +283,7 @@ test('catalogue pages include only the viewer’s active runs and prefer a compl
     if (path.pathname === '/rest/v1/research_uploaded_assessment_runs') {
       activeReads++;
       assert.equal(query.get('select'), 'assessment_id,status,requested_at');
-      assert.equal(query.get('status'), 'in.(queued,running)');
+      assert.equal(query.get('status'), 'in.(queued,running,awaiting_extension)');
       assert.equal(query.get('order'), 'requested_at.desc,assessment_id.desc');
       assert.equal(query.get('limit'), '11');
       assert.ok([uploader,owner].some(id => query.get('owner_id') === 'eq.' + id));
@@ -367,7 +407,7 @@ test('public progress shares only safe telemetry with verified viewers and priva
     const publicRead = url.searchParams.get('visibility') === 'eq.public';
     assert.equal(url.searchParams.get('select'),
       'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status' +
-      (publicRead ? '' : ',worker_summary,worker_summary_lease_id,lease_id'));
+      (publicRead ? '' : ',experiment_extension_requested_at,worker_summary,worker_summary_lease_id,lease_id'));
     if (publicRead) assert.equal(url.searchParams.has('owner_id'), false);
     const allowed = publicRead ? visibility === 'public' : url.searchParams.get('owner_id') === 'eq.' + uploader;
     return Response.json(allowed ? [{
@@ -479,7 +519,7 @@ test('the in-progress endpoint queries only active rows for the verified user an
     const params = url.searchParams;
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(params.get('select'), 'assessment_id,status,requested_at');
-    assert.equal(params.get('status'), 'in.(queued,running)');
+    assert.equal(params.get('status'), 'in.(queued,running,awaiting_extension)');
     assert.equal(params.get('order'), 'assessment_id.asc');
     assert.equal(params.get('limit'), '100');
     if (params.get('owner_id') === 'eq.' + owner) return Response.json([]);
@@ -523,7 +563,7 @@ test('the public in-progress endpoint lists public active runs across accounts w
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(params.get('select'), 'assessment_id,status,requested_at,owner_id');
     assert.equal(params.get('visibility'), 'eq.public');
-    assert.equal(params.get('status'), 'in.(queued,running)');
+    assert.equal(params.get('status'), 'in.(queued,running,awaiting_extension)');
     assert.equal(params.has('owner_id'), false);
     const id = params.get('assessment_id')?.slice(3);
     return Response.json(rows.filter(row => row.visibility === 'public' && ['queued','running'].includes(row.status) && (!id || id === row.assessment_id)));
@@ -555,7 +595,7 @@ test('the paper title uses the verified PDF and anonymous title reads require a 
     if (url.pathname === '/rest/v1/research_uploaded_assessment_runs') {
       assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
       assert.equal(url.searchParams.get('visibility'), 'eq.public');
-      assert.equal(url.searchParams.get('status'), 'in.(queued,running)');
+      assert.equal(url.searchParams.get('status'), 'in.(queued,running,awaiting_extension)');
       return Response.json(visibility === 'public' ? [{owner_id:uploader}] : []);
     }
     if (url.pathname === '/rest/v1/research_skill_sources') {
