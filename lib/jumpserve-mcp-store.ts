@@ -287,7 +287,11 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
     }
     return response;
   };
-  let response = await readProgress(`${telemetryColumns},max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status`);
+  const checkpointColumns = `${telemetryColumns},max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status`;
+  let response = await readProgress(checkpointColumns + (column === "owner_id" ? ",experiment_extension_requested_at" : ""));
+  if (response.error?.code === "42703" && /\bexperiment_extension_requested_at\b/.test(response.error.message)) {
+    response = await readProgress(checkpointColumns);
+  }
   if (response.error?.code === "42703") {
     response = await readProgress(`${telemetryColumns},max_experiment_minutes`);
   }
@@ -309,6 +313,9 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   }
   return { status, requested_at, started_at, finished_at, milestones,
     ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
+    ...(column === "owner_id" && status === "awaiting_extension" &&
+      isWorkerTelemetryTimestamp(data.experiment_extension_requested_at) &&
+      { experiment_extension_requested_at: data.experiment_extension_requested_at }),
     ...(isWorkerTelemetryTimestamp(data.last_checkpoint_saved_at) && { last_checkpoint_saved_at: data.last_checkpoint_saved_at }),
     ...(isUploadedAssessmentCheckpointStatus(data.checkpoint_status) && { checkpoint_status: data.checkpoint_status }),
     ...(summary && { worker_summary: summary,
@@ -321,12 +328,12 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
 
 function inProgressAssessmentQuery(db: ServiceDatabase, owner: string) {
   return db.from("research_uploaded_assessment_runs").select("assessment_id,status,requested_at")
-    .eq("owner_id", owner).in("status", ["queued", "running"]);
+    .eq("owner_id", owner).in("status", ["queued", "running", "awaiting_extension"]);
 }
 
 function publicInProgressAssessmentQuery(db: ServiceDatabase) {
   return db.from("research_uploaded_assessment_runs").select("assessment_id,status,requested_at,owner_id")
-    .eq("visibility", "public").in("status", ["queued", "running"]);
+    .eq("visibility", "public").in("status", ["queued", "running", "awaiting_extension"]);
 }
 
 type InProgressRow = InProgressAssessment & { owner_id?: string };
@@ -492,6 +499,24 @@ export async function failUploadedAssessment(assessmentId: string, lease: string
   if (error) throw new Error("JumpServe could not record the assessment failure.");
 }
 
+export async function requestUploadedAssessmentExtension(assessmentId: string, lease: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_request_uploaded_assessment_extension", {
+    p_assessment: assessmentId, p_lease: lease,
+  });
+  if (error) throw new Error("JumpServe could not pause the assessment for a time extension.");
+  return data === true;
+}
+
+export async function answerUploadedAssessmentExtension(owner: string, assessmentId: string, requestedAt: string, additionalMinutes: number) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_answer_uploaded_assessment_extension", {
+    p_owner: owner, p_assessment: assessmentId, p_requested_at: requestedAt, p_additional_minutes: additionalMinutes,
+  });
+  if (error) throw new Error("JumpServe could not save the time extension decision.");
+  return data as "accepted" | "unavailable" | "invalid_time" | null;
+}
+
 export async function recordUploadedAssessmentMilestone(assessmentId: string, lease: string, stage: UploadedAssessmentStage) {
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("research_record_uploaded_assessment_milestone", {
@@ -550,7 +575,7 @@ export async function updateUploadedCheckpoint(assessmentId: string, lease: stri
 }
 
 export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false,
-  supportsExperimentTime = false, supportsCheckpoints = false) {
+  supportsExperimentTime = false, supportsCheckpoints = false, supportsExtensions = false) {
   const active = await getSkillInstructions("generator");
   if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
   const db = await serviceDatabase();
@@ -560,8 +585,10 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
   const { data, error } = await db.rpc(procedure, {
     p_lease: lease, p_guidance: active.version_id,
     ...(supportsMaterials && !supportsPrimaryClaims && { p_supports_materials: true }),
+    ...(supportsExtensions && { p_supports_extensions: true }),
   }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string;
-    max_experiment_minutes?: number; experiment_deadline_at?: string; checkpoint_attempt?: number }, { merge: false }>();
+    max_experiment_minutes?: number; experiment_deadline_at?: string; checkpoint_attempt?: number;
+    experiment_extension_minutes?: number | null }, { merge: false }>();
   if (error) throw new Error("JumpServe could not claim the next assessment.");
   if (!data) return null;
   const [source, guidance] = await Promise.all([
@@ -577,7 +604,8 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
     throw new Error("The claimed assessment is missing a valid experiment time limit.");
   }
   const job = { source, guidance, ...(supportsExperimentTime && { max_experiment_minutes: data.max_experiment_minutes }),
-    ...(supportsCheckpoints && { experiment_deadline_at: data.experiment_deadline_at, checkpoint_attempt: data.checkpoint_attempt }) };
+    ...(supportsCheckpoints && { experiment_deadline_at: data.experiment_deadline_at, checkpoint_attempt: data.checkpoint_attempt }),
+    ...(supportsExtensions && { experiment_extension_minutes: data.experiment_extension_minutes }) };
   if (!supportsMaterials) return job;
   try {
     const run = await storedMaterials(db, data.assessment_id, data.owner_id);

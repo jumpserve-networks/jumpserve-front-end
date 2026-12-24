@@ -55,6 +55,12 @@ async function main() {
       input.checkpointControl = join(review.caseDirectory, 'checkpoint-control');
       input.durableCheckpoint = join(review.caseDirectory, 'hosted-checkpoint');
       input.assessmentDeadline = job.assessmentDeadline;
+      if (job.extensionBudget !== undefined) {
+        if (!Number.isSafeInteger(job.extensionBudget) || job.extensionBudget < 2 || job.extensionBudget > 2880) {
+          throw new Error('The approved experiment time is invalid.');
+        }
+        input.extensionBudget = job.extensionBudget;
+      }
       input.hostedAwsExchange = join(review.caseDirectory, 'hosted-aws');
     }
     if (job.authorArtifacts === true) {
@@ -89,6 +95,10 @@ async function main() {
         const evidenceChecker = join(process.cwd(), 'skills', 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py');
         await runHostedAssessmentHandoff({ input: { ...input, requireLauncherQualification: true }, workers,
           evidenceChecker, timeoutMs: job.timeoutMs, onActivity });
+        if (input.extensionBudget) {
+          await writeFile(join(review.caseDirectory, 'hosted-extension-complete.json'),
+            JSON.stringify({ budget: input.extensionBudget }), { mode: 0o600, flush: true });
+        }
       } else {
         await workers.generate(input);
       }

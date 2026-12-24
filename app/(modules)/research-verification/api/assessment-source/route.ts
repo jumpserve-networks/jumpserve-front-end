@@ -1,7 +1,7 @@
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readPublicUploadedAssessmentProgress, readUploadedAssessmentProgress, readUploadedAssessmentStatus, readUploadedWorkerHistory, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
-import { DEFAULT_EXPERIMENT_MINUTES, EXPERIMENT_TIME_ERROR, isAssessmentVisibility, isExperimentMinutes, isPaperSha256, localAssessmentSourcePage } from "@/lib/local-assessment-source";
+import { answerUploadedAssessmentExtension, connectorActor, localAssessmentSourceDownload, queueUploadedAssessment, readLocalAssessmentSource, readLocalAssessmentSourceTitle, readPublicUploadedAssessmentProgress, readUploadedAssessmentProgress, readUploadedAssessmentStatus, readUploadedWorkerHistory, reserveLocalAssessmentSource, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { DEFAULT_EXPERIMENT_MINUTES, EXPERIMENT_TIME_ERROR, isAssessmentVisibility, isExperimentMinutes, isPaperSha256, isWorkerTelemetryTimestamp, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 
@@ -32,6 +32,23 @@ export async function POST(request: Request) {
     body = JSON.parse(await readBoundedBody(request, 512));
   } catch (error) {
     return failure("Invalid PDF upload request.", error instanceof BoundedBodyError ? error.status : 400);
+  }
+  if (body?.action === "answer_time_extension") {
+    if (cli) return failure("Sign in with Google to respond to the time extension.", 403);
+    if (Object.keys(body).sort().join(",") !== "action,additional_minutes,assessment_id,requested_at" ||
+        !isResearchId(body.assessment_id) || !isWorkerTelemetryTimestamp(body.requested_at) ||
+        (body.additional_minutes !== 0 && !isExperimentMinutes(body.additional_minutes))) {
+      return failure("A valid time extension decision is required.", 400);
+    }
+    try {
+      const result = await answerUploadedAssessmentExtension(ownerId, body.assessment_id, body.requested_at, body.additional_minutes);
+      if (result === "accepted") return Response.json({ status: "accepted" }, { headers });
+      if (result === "invalid_time") return failure(EXPERIMENT_TIME_ERROR, 400);
+      return result === null ? failure("Assessment run not found.", 404)
+        : failure("This time extension request is no longer pending.", 409);
+    } catch {
+      return failure("JumpServe could not confirm your time extension decision. Try again.", 503);
+    }
   }
   const isStart = body?.action === "start";
   const fields = Object.keys(body ?? {}).filter(key => !isStart || (key !== "visibility" && key !== "max_experiment_minutes")).sort().join(",");

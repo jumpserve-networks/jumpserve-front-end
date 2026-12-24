@@ -104,7 +104,8 @@ export function InProgressAssessments({ userId }: { userId?: string }) {
                 ? <Link className="break-words font-semibold underline" href={localAssessmentSourcePage(id)} prefetch={false}>{label}</Link>
                 : <span className="break-words font-semibold">{label}</span>}
             </TableCell>
-            <TableCell><Badge variant="secondary">{assessment.status === "queued" ? "Queued" : "Running"}</Badge></TableCell>
+            <TableCell><Badge variant="secondary">{assessment.status === "awaiting_extension" ? "Paused" :
+              assessment.status === "queued" ? "Queued" : "Running"}</Badge></TableCell>
             <TableCell className="whitespace-normal">{assessment.initiated_by ?? "Name unavailable"}</TableCell>
             <TableCell className="whitespace-normal"><LocalDateTime value={assessment.requested_at} /></TableCell>
           </TableRow>;

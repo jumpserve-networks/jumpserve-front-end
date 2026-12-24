@@ -164,6 +164,47 @@ class HostedAwsTest(unittest.TestCase):
             self.assertEqual(writes, [receipt, receipt])
             self.assertEqual(start.call_count, 1)
 
+    def test_approved_extension_reopens_only_requests_that_never_leased_resources(self):
+        request, protocol = self.frozen_request()
+        request_id = contract.digest(request)
+        stage = self.directory / "ec2-generator"
+        stage.mkdir()
+        old_deadline = int(time.time() * 1000)
+        config = {"assessment": str(uuid4()), "paper_sha256": self.paper,
+                  "assessment_deadline": old_deadline + 600_000, "extension_budget": 70}
+        exchange = launcher.HostedAwsExchange([], stage, config, lambda: 60)
+        directory = exchange.journal / request_id
+        directory.mkdir()
+        (directory / "request.json").write_bytes(request)
+        (directory / "protocol.json").write_bytes(protocol)
+        receipt = {"request_id": request_id, "assessment_id": config["assessment"], "status": "blocked", "cleanup": "no_lease",
+                   "deferred_deadline_ms": old_deadline}
+        contract.atomic_write(directory / "receipt.json", contract.json_bytes(receipt))
+
+        with patch.object(exchange, "transfer") as transfer, patch.object(launcher.subprocess, "Popen") as start:
+            config.pop("extension_budget")
+            exchange.reopen_deferred_requests()
+            exchange.start(request_id)
+            transfer.assert_called_once_with("write", request_id, contract.json_bytes(receipt))
+            start.assert_not_called()
+            transfer.reset_mock()
+
+            config["extension_budget"] = 70
+            lease = directory / "lease"
+            lease.mkdir()
+            exchange.reopen_deferred_requests()
+            exchange.start(request_id)
+            transfer.assert_called_once_with("write", request_id, contract.json_bytes(receipt))
+            start.assert_not_called()
+            transfer.reset_mock()
+            lease.rmdir()
+
+            exchange.reopen_deferred_requests()
+            transfer.assert_called_once_with("reopen", request_id, request)
+            exchange.start(request_id)
+            self.assertEqual(start.call_args.args[0][3], "execute")
+            self.assertEqual((directory / f"deferred-{old_deadline}.json").read_bytes(), contract.json_bytes(receipt))
+
 
 if __name__ == "__main__":
     unittest.main()

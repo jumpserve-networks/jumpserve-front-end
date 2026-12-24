@@ -325,7 +325,8 @@ def execute(directory, assessment, paper_sha, deadline, recover):
             placement = check_regions(plan["nodes"])
             coordinator = coordinator_ipv4()
             key = directory / "identity"
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, timeout=15)
+            if not key.is_file():
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, timeout=15)
             public_key = key.with_suffix(".pub").read_text().strip()
             stacks = []
             for node in plan["nodes"]:
@@ -354,6 +355,8 @@ def execute(directory, assessment, paper_sha, deadline, recover):
     result = {"version": contract.VERSION, "request_id": request_id, "experiment_id": request["experiment_id"],
               "protocol_sha256": request["protocol_sha256"], "assessment_id": assessment, "status": status,
               "plan_sha256": contract.digest(base64.b64decode(request["plan"])), "reason": reason, "cleanup": cleanup}
+    if status == "blocked" and cleanup == "no_lease" and reason == "The remaining assessment time cannot accommodate a new AWS lease.":
+        result["deferred_deadline_ms"] = round(deadline * 1000)
     for field in ("ready", "workloads"):
         path = directory / f"{field}.json"
         if path.is_file():

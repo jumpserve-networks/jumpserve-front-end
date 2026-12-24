@@ -31,7 +31,7 @@ export function isAssessmentVisibility(value: unknown): value is AssessmentVisib
   return value === "public" || value === "private";
 }
 
-export type UploadedAssessmentStatus = "queued" | "running" | "completed" | "failed";
+export type UploadedAssessmentStatus = "queued" | "running" | "awaiting_extension" | "completed" | "failed";
 export const uploadedAssessmentStages = [
   "provisioning", "preparing_worker", "generating", "collecting", "validating", "saving",
 ] as const;
@@ -55,6 +55,7 @@ export type UploadedAssessmentRunProgress = {
   started_at: string | null;
   finished_at: string | null;
   max_experiment_minutes?: number | null;
+  experiment_extension_requested_at?: string;
   last_checkpoint_saved_at?: string | null;
   checkpoint_status?: UploadedAssessmentCheckpointStatus | null;
   worker_summary?: UploadedWorkerSummary;
@@ -109,7 +110,7 @@ export function uploadedAssessmentWorkerSteps({ started_at, milestones }: Upload
 
 export type InProgressAssessment = {
   assessment_id: string;
-  status: "queued" | "running";
+  status: "queued" | "running" | "awaiting_extension";
   requested_at: string;
 };
 export type PublicInProgressAssessment = InProgressAssessment & {
@@ -118,7 +119,7 @@ export type PublicInProgressAssessment = InProgressAssessment & {
 };
 
 export function isUploadedAssessmentStatus(value: unknown): value is UploadedAssessmentStatus {
-  return value === "queued" || value === "running" || value === "completed" || value === "failed";
+  return value === "queued" || value === "running" || value === "awaiting_extension" || value === "completed" || value === "failed";
 }
 
 export function isUploadedAssessmentStage(value: unknown): value is UploadedAssessmentStage {

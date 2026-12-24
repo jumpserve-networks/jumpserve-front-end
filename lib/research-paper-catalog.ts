@@ -36,7 +36,8 @@ export function validatePaperCatalog(value: unknown, access: PaperCatalog["acces
     if (!fields(p, ["id", "title", "authors", "initiated_by", "created_at", "workflow_status", "published", "claim_counts", "visibility", "run_status", "parent_assessment"]) || !isResearchId(p.id) || (p.authors != null && !validPaperAuthors(p.authors)) || (p.initiated_by != null && (typeof p.initiated_by !== "string" || !p.initiated_by.trim() || [...p.initiated_by].length > 201 || /[\p{Cc}<>@]/u.test(p.initiated_by))) ||
         (p.title !== null && !validPaperTitle(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
         ("visibility" in p && (!isAssessmentVisibility(p.visibility) || (access === "public-read-only" && p.visibility !== "public"))) ||
-        ("run_status" in p && (access === "public-read-only" || (p.run_status !== "queued" && p.run_status !== "running"))) ||
+        ("run_status" in p && (access === "public-read-only" ||
+          (p.run_status !== "queued" && p.run_status !== "running" && p.run_status !== "awaiting_extension"))) ||
         ("parent_assessment" in p && (!fields(p.parent_assessment, ["id", "title"]) || !isResearchId(p.parent_assessment.id) || p.parent_assessment.id === p.id || !validPaperTitle(p.parent_assessment.title))) ||
         (p.claim_counts != null && !validClaimCounts(p.claim_counts)) ||
         (p.workflow_status !== null && !PAPER_WORKFLOW_STATUSES.includes(p.workflow_status))) fail();

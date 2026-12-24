@@ -28,9 +28,10 @@ UUID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
 INDEX = "checkpoint.json"
 REQUESTS = ".checkpoint-requests"
 HOST_FILES = {"hosted-finalization.json", "hosted-capabilities.json", "hosted-claim-recovery.json",
-              "hosted-worker.log", "hosted-build.log"}
+              "hosted-worker.log", "hosted-build.log", "hosted-extension-complete.json"}
 FROZEN_FILES = {"hosted-checkpoint/primary-claims.json", "hosted-checkpoint/campaign-protocol.sha256",
                 "hosted-checkpoint/experiment-protocol.json", "hosted-checkpoint/continuation.json"}
+EXTENSION_PLAN = re.compile(r"hosted-checkpoint/continuation-[1-9][0-9]{0,3}\.json")
 
 
 class CheckpointError(RuntimeError):
@@ -49,7 +50,8 @@ def valid_path(name):
             and REQUESTS not in path.parts
             and not path.name.startswith(".campaign-progress-tmp-")
             and not (path.name.startswith(".campaign-activity-") and path.suffix == ".jsonl")
-            and (name in HOST_FILES | FROZEN_FILES or (len(path.parts) > 1 and is_evidence_tree(path.parts[0]))))
+            and (name in HOST_FILES | FROZEN_FILES or EXTENSION_PLAN.fullmatch(name)
+                 or (len(path.parts) > 1 and is_evidence_tree(path.parts[0]))))
 
 
 def is_evidence_tree(name):
@@ -83,6 +85,10 @@ def scan(root):
         source = root / key
         if source.is_file() and not source.is_symlink():
             yield key
+    for source in sorted((root / "hosted-checkpoint").glob("continuation-*.json")):
+        name = source.relative_to(root).as_posix()
+        if EXTENSION_PLAN.fullmatch(name) and source.is_file() and not source.is_symlink():
+            yield name
     for tree in evidence_trees(root):
         for path, dirs, files in os.walk(tree, followlinks=False):
             # Trial input copies are scratch space. The original frozen inputs live in the workspace.
