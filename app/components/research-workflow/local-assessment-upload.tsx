@@ -1,8 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
-import { WorkerHeartbeatStatus } from "@/app/components/platform-worker-heartbeat";
+import { useEffect, useRef, useState, useTransition, type FormEvent, type ReactNode, type Ref } from "react";
+import { WorkerHeartbeat } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
@@ -13,6 +13,7 @@ import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/resea
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { campaignProgressText, workerTaskLabels } from "@/lib/uploaded-worker-summary";
+import { cn } from "@/lib/utils";
 import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
@@ -248,13 +249,9 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     <PaperAssessmentSteps path={path} assessment={completed} implementation={completed} execution={completed} results={completed} />
     <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
       step="upload" chatReady={Boolean(paper)} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref ?? sourceDownload} />
-    <section ref={progressPanel} className="content-panel relative grid max-w-3xl scroll-mt-20 gap-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
-      <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible text-primary">
-        <rect ref={progressBorder} width="100%" height="100%" rx={6} pathLength={100} fill="none"
-          stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeDasharray={100} strokeDashoffset={100} opacity={0} />
-      </svg>
-      <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
-      {currentStatus ? <div className="space-y-3">
+    <AssessmentProgressPanel progress={currentStatus === "running" ? detail : null}
+      panelRef={progressPanel} borderRef={progressBorder}>
+      {currentStatus ? <>
         {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
           isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
@@ -272,7 +269,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
         </p> : null}
         {active ? <p className="text-sm text-muted-foreground">You can navigate away from this page.  The assessment will continue in the background.</p> : null}
         <UploadedWorkerHistory key={ownerId + assessmentId} assessmentId={assessmentId} ownerId={ownerId} active={active} />
-      </div> : <>
+      </> : <>
         {upload ? <p role={upload.status === "upload_failed" ? "alert" : "status"}
           className={upload.status === "upload_failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{upload.message}</p> : null}
         {refresh ? <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p> : null}
@@ -284,8 +281,34 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         </form> : <AssessmentStartUnavailable /> : null}
       </>}
-    </section>
+    </AssessmentProgressPanel>
   </>;
+}
+
+function AssessmentProgressPanel({ progress, panelRef, borderRef, children }: {
+  progress?: UploadedAssessmentRunProgress | null;
+  panelRef?: Ref<HTMLElement>;
+  borderRef?: Ref<SVGRectElement>;
+  children: ReactNode;
+}) {
+  const showHeartbeat = progress && assessmentExpectsWorkerHeartbeat(progress);
+
+  return <section ref={panelRef} aria-labelledby="paper-upload-progress"
+    className={cn("content-panel relative scroll-mt-20 rounded-xl border p-6", showHeartbeat ? "@container" : "max-w-3xl")}>
+    {borderRef ? <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible text-primary">
+      <rect ref={borderRef} width="100%" height="100%" rx={6} pathLength={100} fill="none"
+        stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeDasharray={100} strokeDashoffset={100} opacity={0} />
+    </svg> : null}
+    <div className={cn("grid gap-3", showHeartbeat && "@3xl:grid-cols-[minmax(0,1fr)_14rem] @3xl:gap-x-8")}>
+      <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
+      {showHeartbeat ? <aside aria-labelledby="paper-worker-heartbeat"
+        className="min-w-0 @3xl:col-start-2 @3xl:row-span-2 @3xl:row-start-1 @3xl:self-start @3xl:border-l @3xl:pl-4">
+        <h3 id="paper-worker-heartbeat" className="text-sm font-medium">Worker heartbeat</h3>
+        <WorkerHeartbeat seenAt={progress.worker_heartbeat_at} />
+      </aside> : null}
+      <div className="min-w-0 space-y-3">{children}</div>
+    </div>
+  </section>;
 }
 
 function AssessmentTimeExtension({ assessmentId, ownerId, requestedAt, currentMinutes }: {
@@ -394,8 +417,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
   return <>
     <PaperAssessmentSteps path={researchAssessmentPath(assessmentId)} />
     <SkillAssessmentHeader paper={{ title: (progress && title) || "Assess a Paper" }} assessmentId={assessmentId} step="upload" chatReady={false} />
-    <section className="content-panel grid max-w-3xl gap-3 rounded-xl border p-6" aria-labelledby="paper-upload-progress">
-      <h2 id="paper-upload-progress" className="text-lg font-semibold">Assessment progress</h2>
+    <AssessmentProgressPanel progress={progress}>
       {progress ? <>
         {progress.status === "completed" ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {progress.status === "awaiting_extension" ? <p role="status" className="text-sm">Assessment paused for the owner’s decision.</p> : null}
@@ -403,7 +425,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
         <UploadedAssessmentTimeline progress={progress} status={progress.status} />
         {unavailable ? <p role="status" className="text-sm text-muted-foreground">Updates are temporarily unavailable. Showing the last recorded progress.</p> : null}
       </> : <p role="status" className="text-sm text-muted-foreground">Assessment progress is no longer available.</p>}
-    </section>
+    </AssessmentProgressPanel>
   </>;
 }
 
@@ -464,10 +486,6 @@ function UploadedAssessmentTimeline({ progress, status, updatesUnavailable }: {
       {progress.checkpoint_status === "recovering" ? <p className="text-sm text-muted-foreground">
         Resuming the assessment from retained evidence.
       </p> : null}
-    </div> : null}
-    {assessmentExpectsWorkerHeartbeat(progress) ? <div>
-      <h4 className="text-sm font-medium">Worker heartbeat</h4>
-      <WorkerHeartbeatStatus seenAt={progress.worker_heartbeat_at} now={now} />
     </div> : null}
     {activity ? <div className="space-y-1">
       <h4 className="text-sm font-medium">Latest worker activity</h4>

@@ -402,7 +402,9 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  history.push({ id: 13, status: 'command_started', at: worker_heartbeat_at },
    { id: 14, status: 'command_completed', at: worker_heartbeat_at });
  await act(async () => poll());
- assert.ok(within(timeline).getByText('Fresh'));
+ const heartbeat = screen.getByRole('complementary', { name: 'Worker heartbeat' });
+ assert.ok(within(heartbeat).getByText('Fresh'));
+ assert.equal(timeline.contains(heartbeat), false);
  assert.ok(within(timeline).getByText('Started a command'));
  assert.equal(within(timeline).getByText('Started a command').nextElementSibling.dateTime, latest_activity.at);
  assert.deepEqual(visibleHistoryTimes(), [2, 1].map(historyTime));
@@ -449,7 +451,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.ok(screen.getByRole('region',{name:'Assessment timeline'}));
  assert.ok(within(workerHistory).getByText('Saved the assessment'));
  assert.ok(within(workerHistory).getByText('Started the Generator'));
- assert.equal(within(timeline).queryByText('Worker heartbeat'), null);
+ assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(polls.size, 0);
  view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
  assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
@@ -494,13 +496,16 @@ test('a public viewer sees live milestones and opens the completed assessment wi
  }));
  assert.ok(screen.getByRole('heading', { name: 'Public networking paper' }));
  assert.ok(screen.getByText('Queued for a worker'));
+ assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(screen.queryByRole('link', { name: 'Download source PDF' }), null);
  assert.equal(screen.queryByRole('button', { name: 'Start assessment' }), null);
  await act(async () => poll());
  assert.ok(screen.getByText('Running the Generator'));
+ assert.ok(screen.getByRole('complementary', { name: 'Worker heartbeat' }));
  next = { ...next, status: 'completed', finished_at: at };
  await act(async () => poll());
  assert.ok(screen.getByText('Assessment complete.'));
+ assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(refreshes, 1);
 });
 

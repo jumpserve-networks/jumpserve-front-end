@@ -1,8 +1,10 @@
 # Temporary AWS testbeds
 
 Use this workflow when an assessment needs AWS infrastructure. The assessment
-client still owns experiment execution and evidence. The AWS testbed runs in
-account `395567831870` with the `JumpServeExperimentClient` role.
+client still owns experiment execution and evidence. Local assessments use
+the `JumpServeExperimentClient` role in account `395567831870`. Hosted
+assessments can use coordinator-leased EC2 endpoints and the managed
+capabilities installed in the separate experiment account.
 
 ## Hosted assessments
 
@@ -57,6 +59,28 @@ order. Preserve the live probe bytes and apply the frozen calibration rule to
 a separate emulated condition. Repeating a request with the same protocol and
 plan retrieves the same receipt. The coordinator reconciles interrupted
 leases and retains their cleanup status.
+
+### Managed AWS services
+
+Run `jumpserve-aws-testbed --list-managed` to see the managed experiments
+available to this worker. Each capability lists its AWS services, Regions,
+exact Automation document revision and SHA-256, and accepted input names.
+Choose a capability that implements the paper's protocol and supply only its
+documented string inputs. An empty catalog or a missing capability means that
+this hosted testbed cannot acquire the required measurements.
+
+Use the same submission command and protocol digest as for EC2. The managed
+plan has `version: "jumpserve-hosted-aws-runbook-v1"`, `lease_minutes` (5–45),
+`region`, `capability`, `revision`, `document_sha256`, and `inputs`. For the
+`S3RoundTrip` capability, `inputs` is an object with `InputBytes` as a decimal
+string from 1 to 1,048,576. The runbook uploads and downloads one object and
+records both timings in milliseconds and the verified byte count. Repeat
+only as specified by the frozen protocol.
+
+Keep the managed receipt alongside the run observations. Its `workloads`
+records the pinned capability, Region, and the runbook's measurement outputs.
+Use a completed receipt with verified cleanup for a completed run. Record
+provider failures, incomplete cleanup, and missing capabilities as observed.
 
 ## Prepare the experiment
 
