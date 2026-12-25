@@ -462,6 +462,17 @@ test('worker history pages are owner-only and project only validated status fiel
     if (url.pathname.endsWith('/research_uploaded_assessment_runs')) {
       return Response.json(url.searchParams.get('owner_id') === 'eq.' + uploader ? [{ status: 'completed' }] : []);
     }
+    if (url.pathname.endsWith('/research_uploaded_worker_history_chronological')) {
+      assert.equal(url.searchParams.get('select'), 'id,event');
+      assert.equal(url.searchParams.get('order'), 'occurred_at.asc,id.asc');
+      assert.equal(url.searchParams.get('limit'), '6');
+      const offset = Number(url.searchParams.get('offset'));
+      assert.ok(offset === 0 || offset === 5);
+      const ordered = [6, 1, 2, 3, 4, 5].map((id, index) => ({
+        id, event: { at: new Date(Date.parse(at) + index * 1000).toISOString(), status: 'command_started' },
+      }));
+      return Response.json(ordered.slice(offset));
+    }
     assert.equal(url.pathname, '/rest/v1/research_uploaded_worker_history');
     assert.equal(url.searchParams.get('select'), 'id,event');
     assert.equal(url.searchParams.get('limit'), '51');
@@ -479,6 +490,9 @@ test('worker history pages are owner-only and project only validated status fiel
   });
   assert.equal((await get(undefined)).status, 401);
   assert.equal((await get('uploader-access', '&before=4&after=3')).status, 400);
+  for (const invalidPage of ['&page=', '&page=-1', '&page=1.5', '&page=0&after=60', '&page=9007199254740991']) {
+    assert.equal((await get('uploader-access', invalidPage)).status, 400);
+  }
   assert.equal(reads.mock.callCount(), 0);
   assert.equal((await get('other-access', '&scope=public')).status, 404);
   assert.equal(reads.mock.callCount(), 1);
@@ -492,6 +506,13 @@ test('worker history pages are owner-only and project only validated status fiel
     { entries: [{ id: 10, at, status: 'checkpoint_saved' }], hasMore: false });
   assert.deepEqual(await (await get('uploader-access', '&after=60')).json(),
     { entries: [{ id: 61, at, status: 'checkpoint_saved' }], hasMore: false });
+  assert.equal((await get('other-access', '&page=0')).status, 404);
+  const oldest = await (await get('uploader-access', '&page=0')).json();
+  const next = await (await get('uploader-access', '&page=1')).json();
+  assert.deepEqual(oldest.entries.map(entry => entry.id), [6, 1, 2, 3, 4]);
+  assert.equal(oldest.hasMore, true);
+  assert.deepEqual(next.entries.map(entry => entry.id), [5]);
+  assert.equal(next.hasMore, false);
 });
 
 test('worker summaries can roll out after the existing upload progress projection', async t => {

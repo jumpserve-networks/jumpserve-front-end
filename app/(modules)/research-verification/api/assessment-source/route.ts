@@ -4,6 +4,7 @@ import { answerUploadedAssessmentExtension, connectorActor, localAssessmentSourc
 import { DEFAULT_EXPERIMENT_MINUTES, EXPERIMENT_TIME_ERROR, isAssessmentVisibility, isExperimentMinutes, isPaperSha256, isWorkerTelemetryTimestamp, localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
+import { WORKER_HISTORY_DISPLAY_PAGE_SIZE } from "@/lib/uploaded-worker-history";
 
 export const runtime = "nodejs";
 
@@ -107,11 +108,17 @@ export async function GET(request: Request) {
         const cursor = (key: string) => params.has(key) ? Number(params.get(key)) : undefined;
         const before = cursor("before");
         const after = cursor("after");
+        const pageParam = params.get("page");
+        const page = pageParam === null ? undefined : /^\d+$/.test(pageParam) ? Number(pageParam) : NaN;
+        if (page !== undefined && (!Number.isSafeInteger((page + 1) * WORKER_HISTORY_DISPLAY_PAGE_SIZE) ||
+            before !== undefined || after !== undefined)) {
+          return failure("Invalid worker history page.", 400);
+        }
         if ((before !== undefined && after !== undefined) ||
             [before, after].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 1))) {
           return failure("Invalid worker history cursor.", 400);
         }
-        const history = await readUploadedWorkerHistory(owner.id, assessmentId, before, after);
+        const history = await readUploadedWorkerHistory(owner.id, assessmentId, { before, after, page });
         return history ? Response.json(history, { headers }) : failure("Assessment run not found.", 404);
       }
       if (action === "title") {

@@ -15,7 +15,7 @@ import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { parseUploadedWorkerSummary, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
-import { parseWorkerHistoryEntry, WORKER_HISTORY_PAGE_SIZE, type WorkerHistoryWrite } from "@/lib/uploaded-worker-history";
+import { parseWorkerHistoryEntry, WORKER_HISTORY_DISPLAY_PAGE_SIZE, WORKER_HISTORY_PAGE_SIZE, type WorkerHistoryWrite } from "@/lib/uploaded-worker-history";
 import type { PublishedSkillInstructions, SkillInstructionRevision, SkillRole } from "@/lib/jumpserve-skill-instructions";
 import { ASSESSMENT_PAGE_SIZE, validPaperAuthors, validPaperTitle, type AssessmentCatalogScope, type AssessmentParent, type ClaimCounts, type PaperCatalog } from "@/lib/research-paper-catalog";
 import type { prepareGeneratorResult, prepareVerifierResult, VerifierScorecard } from "@/lib/jumpserve-verification";
@@ -254,20 +254,26 @@ export function readPublicUploadedAssessmentProgress(assessmentId: string) {
   return readUploadedAssessmentProgressBy("visibility", "public", assessmentId);
 }
 
-export async function readUploadedWorkerHistory(owner: string, assessmentId: string, before?: number, after?: number) {
+export async function readUploadedWorkerHistory(owner: string, assessmentId: string, options: { before?: number; after?: number; page?: number } = {}) {
   if (!await readUploadedAssessmentRun(owner, assessmentId)) return null;
+  const { before, after, page } = options;
   const db = await serviceDatabase();
-  let query = db.from("research_uploaded_worker_history").select("id,event").eq("assessment_id", assessmentId);
+  const table = page === undefined ? "research_uploaded_worker_history" : "research_uploaded_worker_history_chronological";
+  let query = db.from(table).select("id,event").eq("assessment_id", assessmentId);
   if (before !== undefined) query = query.lt("id", before);
   if (after !== undefined) query = query.gt("id", after);
-  const { data, error } = await query.order("id", { ascending: after !== undefined }).limit(WORKER_HISTORY_PAGE_SIZE + 1);
+  const limit = page === undefined ? WORKER_HISTORY_PAGE_SIZE : WORKER_HISTORY_DISPLAY_PAGE_SIZE;
+  const offset = (page ?? 0) * limit;
+  const { data, error } = page === undefined
+    ? await query.order("id", { ascending: after !== undefined }).limit(limit + 1)
+    : await query.order("occurred_at").order("id").range(offset, offset + limit);
   if (error) {
-    if (error.code === "42P01" || error.code === "PGRST205") return { entries: [], hasMore: false };
+    if (page === undefined && (error.code === "42P01" || error.code === "PGRST205")) return { entries: [], hasMore: false };
     throw new Error("JumpServe could not load worker activity history.");
   }
-  const entries = data.slice(0, WORKER_HISTORY_PAGE_SIZE).map(parseWorkerHistoryEntry);
+  const entries = data.slice(0, limit).map(parseWorkerHistoryEntry);
   if (entries.some(entry => !entry)) throw new Error("JumpServe received invalid worker activity history.");
-  return { entries, hasMore: data.length > WORKER_HISTORY_PAGE_SIZE };
+  return { entries, hasMore: data.length > limit };
 }
 
 async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility", value: string, assessmentId: string) {

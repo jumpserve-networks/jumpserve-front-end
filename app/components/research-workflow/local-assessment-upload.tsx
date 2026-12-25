@@ -6,13 +6,13 @@ import { WorkerHeartbeat } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
-import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentActivityLabels, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
 import { researchAssessmentPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
-import { campaignProgressText, workerTaskLabels } from "@/lib/uploaded-worker-summary";
+import { campaignProgressText, workerTaskLabels, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 import { cn } from "@/lib/utils";
 import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
@@ -210,7 +210,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   }, [completed, paper, router]);
 
   useEffect(() => {
-    if (status) track({ assessmentId, ownerId, status, followUp, paperTitle });
+    if (status) track({ assessmentId, ownerId, status, followUp, paperTitle, dismissed: status === "completed" });
   }, [assessmentId, ownerId, status, followUp, paperTitle, track]);
 
   useEffect(() => {
@@ -422,7 +422,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
         {progress.status === "completed" ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {progress.status === "awaiting_extension" ? <p role="status" className="text-sm">Assessment paused for the owner’s decision.</p> : null}
         {progress.status === "failed" ? <p role="alert" className="text-sm text-destructive">{uploadedAssessmentFailureMessage(progress)}</p> : null}
-        <UploadedAssessmentTimeline progress={progress} status={progress.status} />
+        <UploadedAssessmentTimeline progress={progress} status={progress.status} updatesUnavailable={unavailable} />
         {unavailable ? <p role="status" className="text-sm text-muted-foreground">Updates are temporarily unavailable. Showing the last recorded progress.</p> : null}
       </> : <p role="status" className="text-sm text-muted-foreground">Assessment progress is no longer available.</p>}
     </AssessmentProgressPanel>
@@ -443,34 +443,56 @@ function UploadedAssessmentTimeline({ progress, status, updatesUnavailable }: {
     return () => { window.clearTimeout(initial); window.clearInterval(timer); };
   }, [active]);
 
-  const steps = [{ label: "Queued for a worker", at: progress.requested_at }, ...uploadedAssessmentWorkerSteps(progress)];
+  const queued = { label: "Queued for a worker", at: progress.requested_at };
+  const stages = uploadedAssessmentWorkerSteps(progress);
+  const stage = status === "queued" ? queued : stages.at(-1) ?? queued;
+  const steps = [queued, ...stages].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now ?? NaN : NaN;
   const elapsed = end - Date.parse(progress.requested_at);
-  const activity = progress.latest_activity;
+  const timeLimit = isExperimentMinutes(progress.max_experiment_minutes) ? formatExperimentMinutes(progress.max_experiment_minutes) : null;
+  const hasTiming = Number.isFinite(elapsed) || timeLimit !== null;
   const time = (at: string) => now === null ? "…" : new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 
+  const summary = progress.worker_summary;
+  const live = status === "running" && !updatesUnavailable;
+  const expectsHeartbeat = assessmentExpectsWorkerHeartbeat(progress);
+  const checkpointTask = live && (progress.checkpoint_status === "paused" ? "Waiting for checkpoint storage"
+    : progress.checkpoint_status === "recovering" ? "Recovering retained evidence" : undefined);
+  const recordedTasks = summary && status !== "queued" && (expectsHeartbeat || !live) ? recordedWorkerTasks(summary) : null;
+  const workerCurrent = recordedTasks && live && progress.worker_summary_current &&
+    workerHeartbeat(progress.worker_heartbeat_at, now).state === "fresh";
+  const tasks = checkpointTask ? [{ label: checkpointTask, at: null }] : recordedTasks ?? [{ label: stage.label, at: null }];
+  const taskHeading = checkpointTask || workerCurrent ? "Working on"
+    : recordedTasks ? "Last recorded activity"
+    : active && !updatesUnavailable ? "Current stage" : "Last recorded stage";
+  const milestones = summary ? [
+    ...(summary.claims_identified_at ? [{
+      label: `Identified ${summary.claims_identified} primary ${summary.claims_identified === 1 ? "claim" : "claims"}`,
+      at: summary.claims_identified_at,
+    }] : []),
+    ...(summary.protocol_frozen_at ? [{ label: "Froze the experiment protocol", at: summary.protocol_frozen_at }] : []),
+    ...summary.campaigns.filter(campaign => campaign.completed > 0 && campaign.last_completed_at).map(campaign => ({
+      label: `Experiment ${campaign.experiment} · Evidence saved for ${campaign.completed} of ${campaign.planned} trials`,
+      at: campaign.last_completed_at,
+    })),
+  ].sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? "")).slice(-6) : [];
+
   return <section aria-label="Assessment timeline" className="space-y-3 border-t pt-4">
-    {progress.worker_summary ? <UploadedWorkerActivity progress={progress} status={status} now={now}
-      updatesUnavailable={updatesUnavailable} time={time} /> : null}
-    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-      <h3 className="font-semibold">Run progress</h3>
-      {Number.isFinite(elapsed) ? <p className="text-sm tabular-nums text-muted-foreground">
-        {formatTrainingBatchDuration(Math.max(0, elapsed))} elapsed
-      </p> : null}
-    </div>
-    {isExperimentMinutes(progress.max_experiment_minutes) ? <p className="text-sm text-muted-foreground">
-      Maximum experiment time <span className="font-medium text-foreground">{formatExperimentMinutes(progress.max_experiment_minutes)}</span>
-    </p> : null}
-    <ol className="space-y-2 border-l pl-4">
-      {steps.map(({ label, at }, index) => {
-        const last = index === steps.length - 1;
-        return <li key={label} aria-current={last && active ? "step" : undefined}
-          className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
-          <span className={last ? "font-medium" : "text-muted-foreground"}>{label}{last && !active ? " (last recorded stage)" : ""}</span>
-          <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time>
-        </li>;
-      })}
-    </ol>
+    {status !== "completed" || hasTiming ? <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      {status !== "completed" ? <div className="min-w-0 space-y-1">
+        <h3 className="text-sm font-medium">{taskHeading}</h3>
+        <ul className="space-y-1">
+          {tasks.map(({ label, at }) => <li key={label} className="flex flex-wrap items-baseline gap-x-3 text-sm">
+            <span>{label}</span>
+            {at ? <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time> : null}
+          </li>)}
+        </ul>
+      </div> : null}
+      {hasTiming ? <div className="space-y-1 text-sm text-muted-foreground">
+        {Number.isFinite(elapsed) ? <p className="tabular-nums">{formatTrainingBatchDuration(Math.max(0, elapsed))} elapsed</p> : null}
+        {timeLimit ? <p>Maximum experiment time <span className="font-medium text-foreground">{timeLimit}</span></p> : null}
+      </div> : null}
+    </div> : null}
     {progress.last_checkpoint_saved_at || progress.checkpoint_status ? <div className="space-y-1">
       <p className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
         <span className="font-medium">Last checkpoint saved</span>
@@ -487,74 +509,38 @@ function UploadedAssessmentTimeline({ progress, status, updatesUnavailable }: {
         Resuming the assessment from retained evidence.
       </p> : null}
     </div> : null}
-    {activity ? <div className="space-y-1">
-      <h4 className="text-sm font-medium">Latest worker activity</h4>
-      <p className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
-        <span>{uploadedAssessmentActivityLabels[activity.kind]}</span>
-        <time className="tabular-nums text-muted-foreground" dateTime={activity.at}>{time(activity.at)}</time>
-      </p>
+    {milestones.length > 0 ? <div className="space-y-1 border-t pt-3">
+      <h3 className="text-sm font-medium">Completed milestones</h3>
+      <ul className="space-y-1">
+        {milestones.map(({ label, at }) => <li key={label} className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+          <span>{label}</span>
+          {at ? <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time> : null}
+        </li>)}
+      </ul>
     </div> : null}
+    <details>
+      <summary className="w-fit cursor-pointer text-sm font-medium">Run stages</summary>
+      <ol className="mt-2 space-y-2 border-l pl-4">
+        {steps.map(step => <li key={step.label} aria-current={active && step === stage ? "step" : undefined}
+          className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
+          <span className={step === stage ? "font-medium" : "text-muted-foreground"}>{step.label}{step === stage && !active ? " (last recorded stage)" : ""}</span>
+          <time className="tabular-nums text-muted-foreground" dateTime={step.at}>{time(step.at)}</time>
+        </li>)}
+      </ol>
+    </details>
   </section>;
 }
 
-function UploadedWorkerActivity({ progress, status, now, updatesUnavailable, time }: {
-  progress: UploadedAssessmentRunProgress;
-  status: UploadedAssessmentStatus;
-  now: number | null;
-  updatesUnavailable?: boolean;
-  time: (at: string) => string;
-}) {
-  const summary = progress.worker_summary;
-  if (!summary) return null;
-  const recorded = summary.campaigns.filter(campaign => campaign.state !== "retained" && campaign.state !== "finished");
-  const current = status === "running" && !updatesUnavailable;
-  const workerCurrent = current && assessmentExpectsWorkerHeartbeat(progress) && progress.worker_summary_current &&
-    workerHeartbeat(progress.worker_heartbeat_at, now).state === "fresh";
-  const stage = uploadedAssessmentWorkerSteps(progress).at(-1);
-  const waiting = current && (progress.checkpoint_status === "paused" ? "Waiting for checkpoint storage"
-    : progress.checkpoint_status === "recovering" ? "Recovering retained evidence"
-    : undefined);
-  const activities = waiting ? [{ label: waiting, at: null }]
-    : current && stage && !assessmentExpectsWorkerHeartbeat(progress) ? [stage]
-    : recorded.length && (summary.task === "generating" || summary.task === "continuing_experiments")
-      ? recorded.slice(0, 3).map(campaign => ({ label: campaignProgressText(campaign), at: campaign.at }))
-    : summary.task !== "generating" ? [{ label: workerTaskLabels[summary.task], at: summary.at }]
-    : [{ label: summary.protocol_frozen_at ? "Running the experiment plan"
-      : summary.claims_identified ? "Preparing the experiment protocol" : "Identifying primary claims", at: summary.at }];
-  const completed = [
-    ...(summary.claims_identified_at ? [{
-      label: `Identified ${summary.claims_identified} primary ${summary.claims_identified === 1 ? "claim" : "claims"}`,
-      at: summary.claims_identified_at,
-    }] : []),
-    ...(summary.protocol_frozen_at ? [{ label: "Froze the experiment protocol", at: summary.protocol_frozen_at }] : []),
-    ...(progress.milestones.saving ? [{ label: "Validated the assessment", at: progress.milestones.saving }] : []),
-    ...(status === "completed" && progress.finished_at ? [{ label: "Saved the assessment", at: progress.finished_at }] : []),
-    ...summary.campaigns.filter(campaign => campaign.completed > 0 && campaign.last_completed_at).map(campaign => ({
-      label: `Experiment ${campaign.experiment} · Evidence saved for ${campaign.completed} of ${campaign.planned} trials`,
-      at: campaign.last_completed_at,
-    })),
-  ].sort((a, b) => Date.parse(b.at ?? "") - Date.parse(a.at ?? "")).slice(0, 6);
-  const working = Boolean(waiting || workerCurrent || (current && stage && !assessmentExpectsWorkerHeartbeat(progress)));
-
-  return <div className="space-y-3 border-b pb-4">
-    <h3 className="font-semibold">Worker summary</h3>
-    {status !== "completed" && activities.length > 0 ? <div className="space-y-1">
-      <h4 className="text-sm font-medium">{working ? "Working on" : "Last recorded activity"}</h4>
-      <ul className="space-y-1">
-        {activities.map(({ label, at }) => <li key={label} className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
-          <span>{label}</span>
-          {at ? <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time> : null}
-        </li>)}
-      </ul>
-    </div> : null}
-    {completed.length > 0 ? <div className="space-y-1">
-      <h4 className="text-sm font-medium">Completed</h4>
-      <ul className="space-y-1">
-        {completed.map(({ label, at }) => <li key={label} className="flex flex-wrap items-baseline justify-between gap-x-4 text-sm">
-          <span>{label}</span>
-          {at ? <time className="tabular-nums text-muted-foreground" dateTime={at}>{time(at)}</time> : null}
-        </li>)}
-      </ul>
-    </div> : null}
-  </div>;
+function recordedWorkerTasks(summary: UploadedWorkerSummary) {
+  if (summary.task === "generating" || summary.task === "continuing_experiments") {
+    const recorded = summary.campaigns.filter(campaign => campaign.state !== "retained" && campaign.state !== "finished");
+    if (recorded.length) {
+      return recorded.slice(0, 3).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+        .map(campaign => ({ label: campaignProgressText(campaign), at: campaign.at }));
+    }
+  }
+  const label = summary.task !== "generating" ? workerTaskLabels[summary.task]
+    : summary.protocol_frozen_at ? "Running the experiment plan"
+    : summary.claims_identified ? "Preparing the experiment protocol" : "Identifying primary claims";
+  return [{ label, at: summary.at }];
 }
