@@ -5,6 +5,7 @@ import { campaignProgressText, parseCampaignProgress, workerTaskLabels, type Cam
 export const WORKER_HISTORY_PAGE_SIZE = 50;
 export const WORKER_HISTORY_BATCH_SIZE = 50;
 export const WORKER_HISTORY_DISPLAY_PAGE_SIZE = 5;
+export type WorkerHistoryPage = number | "last";
 
 const workerLabels = {
   ...uploadedAssessmentActivityLabels,
@@ -93,7 +94,7 @@ export function workerHistoryLabel(entry: WorkerHistoryEntry) {
   return labels[entry.status];
 }
 
-export async function fetchUploadedWorkerHistory(assessmentId: string, token: string, signal: AbortSignal, page: number) {
+export async function fetchUploadedWorkerHistory(assessmentId: string, token: string, signal: AbortSignal, page: WorkerHistoryPage) {
   const query = new URLSearchParams({ action: "worker-history", assessment_id: assessmentId, page: String(page) });
   const response = await fetch(`${LOCAL_ASSESSMENT_SOURCE_API}?${query}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -102,8 +103,10 @@ export async function fetchUploadedWorkerHistory(assessmentId: string, token: st
   });
   if (!response.ok) throw new Error("Worker activity history is temporarily unavailable.");
   const history = await response.json();
-  if (!Array.isArray(history?.entries) || typeof history.hasMore !== "boolean") {
+  const pageNumber: unknown = page === "last" ? history?.page : page;
+  if (!Array.isArray(history?.entries) || typeof history.hasMore !== "boolean" ||
+      typeof pageNumber !== "number" || !Number.isSafeInteger(pageNumber) || pageNumber < 0) {
     throw new Error("Worker activity history is temporarily unavailable.");
   }
-  return history as { entries: WorkerHistoryEntry[]; hasMore: boolean };
+  return { entries: history.entries as WorkerHistoryEntry[], hasMore: history.hasMore, page: pageNumber };
 }

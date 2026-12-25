@@ -109,9 +109,10 @@ export async function GET(request: Request) {
         const before = cursor("before");
         const after = cursor("after");
         const pageParam = params.get("page");
-        const page = pageParam === null ? undefined : /^\d+$/.test(pageParam) ? Number(pageParam) : NaN;
-        if (page !== undefined && (!Number.isSafeInteger((page + 1) * WORKER_HISTORY_DISPLAY_PAGE_SIZE) ||
-            before !== undefined || after !== undefined)) {
+        const page = pageParam === null || pageParam === "last" ? pageParam ?? undefined
+          : /^\d+$/.test(pageParam) ? Number(pageParam) : NaN;
+        if ((typeof page === "number" && !Number.isSafeInteger((page + 1) * WORKER_HISTORY_DISPLAY_PAGE_SIZE)) ||
+            (page !== undefined && (before !== undefined || after !== undefined))) {
           return failure("Invalid worker history page.", 400);
         }
         if ((before !== undefined && after !== undefined) ||

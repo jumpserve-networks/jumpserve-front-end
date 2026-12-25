@@ -30,7 +30,7 @@ if (args[0] === 'inspect') {
 }
 if (args[0] === 'start' && args.includes('--attach')) {
   const prompt = fs.readFileSync(0, 'utf8');
-  const expected = process.env.FIXTURE_DEPENDENCIES_UNAVAILABLE ? 'Public dependency staging is unavailable' : 'jumpserve-dependencies apt or fetch';
+  const expected = process.env.FIXTURE_DEPENDENCIES_UNAVAILABLE ? 'Public dependency staging is unavailable' : 'jumpserve-dependencies github for public GitHub repositories and pinned submodules';
   if (!prompt.includes(expected)) process.exit(1);
 }
 `, { mode: 0o700 });

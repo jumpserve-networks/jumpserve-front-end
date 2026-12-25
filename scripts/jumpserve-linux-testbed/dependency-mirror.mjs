@@ -19,13 +19,22 @@ const sources = new Map([
   ['sum.golang.org', /^\/(?:lookup|tile)\//],
   ['index.crates.io', /^\//],
   ['static.crates.io', /^\/crates\//],
+  ['static.rust-lang.org', /^\/dist\//],
+  ['nodejs.org', /^\/dist\//],
+  ['go.dev', /^\/dl\//],
+  ['repo.maven.apache.org', /^\/maven2\//],
+  ['rubygems.org', /^\/(?:downloads|api\/v1\/gems)\//],
   ['github.com', /^\/[^/]+\/[^/]+\/(?:archive\/|releases\/download\/)/],
+  ['api.github.com', /^\/repos\/[\w.-]+\/[\w.-]+\/(?:commits\/[\w./-]+|git\/trees\/[a-f0-9]{40})$/],
   ['codeload.github.com', /^\/[^/]+\/[^/]+\/(?:tar\.gz|zip|legacy\.tar\.gz|legacy\.zip)\//],
   ['raw.githubusercontent.com', /^\/[^/]+\/[^/]+\/[a-f0-9]{40}\//],
+  ['gitlab.com', /^\/(?:[\w.-]+\/){2,}-(?:\/archive|\/releases\/[^/]+\/downloads)\//],
+  ['zenodo.org', /^\/(?:records?\/\d+\/files\/|api\/records\/\d+\/files\/)/],
 ]);
 const deliverySources = new Map([
   ['release-assets.githubusercontent.com', /^\/github-production-release-asset/],
   ['storage.googleapis.com', /^\/proxy-golang-org-prod\//],
+  ['dl.google.com', /^\/go\//],
 ]);
 const privateAddresses = new BlockList();
 for (const [address, prefix] of [
@@ -43,8 +52,10 @@ export function dependencySource(input, redirect = false) {
   if (typeof input !== 'string' || input.length > 8_192) throw new Error('Invalid dependency URL.');
   const url = new URL(input);
   const delivery = redirect && deliverySources.get(url.hostname);
+  const recursiveGitTree = url.hostname === 'api.github.com' &&
+    /^\/repos\/[\w.-]+\/[\w.-]+\/git\/trees\/[a-f0-9]{40}$/.test(url.pathname) && url.search === '?recursive=1';
   if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash ||
-      (url.search && !delivery) || !/^[\x21-\x7e]+$/.test(url.pathname) ||
+      (url.search && !delivery && !recursiveGitTree) || !/^[\x21-\x7e]+$/.test(url.pathname) ||
       /%(?:00|2e|2f|5c)/i.test(url.pathname) || !(delivery || sources.get(url.hostname))?.test(url.pathname)) {
     throw new Error('The public dependency source is unavailable.');
   }
@@ -68,7 +79,7 @@ async function download(url, signal, redirects = 0) {
   }
   const { address } = addresses[0];
   const response = await new Promise((resolve, reject) => {
-    const pending = request(url, { family: 4, agent: false, signal, lookup: (_host, options, done) => {
+    const pending = request(url, { family: 4, agent: false, signal, headers: { 'User-Agent': 'JumpServe-Dependency-Mirror' }, lookup: (_host, options, done) => {
       if (options.all) done(null, [{ address, family: 4 }]);
       else done(null, address, 4);
     } }, resolve);
@@ -105,7 +116,7 @@ export function createDependencyMirror({ open = download } = {}) {
     try {
       upstream = await open(url, signal);
       if (upstream.statusCode !== 200) {
-        res.writeHead(upstream.statusCode === 404 ? 404 : 502).end();
+        res.writeHead([403, 404, 429].includes(upstream.statusCode) ? upstream.statusCode : 502).end();
         return;
       }
       if (Number(upstream.headers['content-length']) > maxFileBytes) {

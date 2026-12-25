@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/app/components/ui/button";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { fetchUploadedWorkerHistory, workerHistoryLabel, type WorkerHistoryEntry } from "@/lib/uploaded-worker-history";
+import { fetchUploadedWorkerHistory, workerHistoryLabel, type WorkerHistoryPage } from "@/lib/uploaded-worker-history";
 
 const historyUnavailable = "Worker activity history is temporarily unavailable.";
 
@@ -12,8 +12,8 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
   ownerId: string;
   active: boolean;
 }) {
-  const [page, setPage] = useState(0);
-  const [loaded, setLoaded] = useState<{ page: number; entries: WorkerHistoryEntry[]; hasMore: boolean } | null>(null);
+  const [requestedPage, setRequestedPage] = useState<WorkerHistoryPage>("last");
+  const [loaded, setLoaded] = useState<(Awaited<ReturnType<typeof fetchUploadedWorkerHistory>> & { requestedPage: WorkerHistoryPage }) | null>(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
 
@@ -27,10 +27,10 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
         if (!document.hidden || !fetched || !active) {
           const token = await requireAccessToken("Sign in to view worker activity history.", ownerId);
           signal.throwIfAborted();
-          const result = await fetchUploadedWorkerHistory(assessmentId, token, signal, page);
+          const result = await fetchUploadedWorkerHistory(assessmentId, token, signal, requestedPage);
           signal.throwIfAborted();
           fetched = true;
-          setLoaded({ page, ...result });
+          setLoaded({ requestedPage, ...result });
           setError(false);
         }
       } catch {
@@ -40,13 +40,14 @@ export function UploadedWorkerHistory({ assessmentId, ownerId, active }: {
     }
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [active, assessmentId, ownerId, page, retry]);
+  }, [active, assessmentId, ownerId, requestedPage, retry]);
 
-  const current = loaded?.page === page ? loaded : null;
+  const current = loaded?.requestedPage === requestedPage ? loaded : null;
+  const page = current?.page ?? (requestedPage === "last" ? 0 : requestedPage);
   const loading = !current && !error;
   function goToPage(next: number) {
     setError(false);
-    setPage(next);
+    setRequestedPage(next);
   }
 
   const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });

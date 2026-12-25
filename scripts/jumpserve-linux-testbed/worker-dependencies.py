@@ -2,20 +2,24 @@
 """Stage public dependency files without running their code in the executor."""
 
 import argparse
+from configparser import Error as ConfigError, RawConfigParser
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import urlencode, urlsplit
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 APT_STATUS = Path("/opt/jumpserve-linux-testbed/dpkg-status")
 DEBIAN_KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
+GIT_COMMIT = re.compile(r"[a-f0-9]{40}")
+MAX_SOURCE_REPOSITORIES = 20
 
 
 def workspace_path(value):
@@ -39,19 +43,117 @@ def digest_file(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def open_dependency(url):
+    opener = build_opener(ProxyHandler({}))
+    return opener.open(mirror_endpoint() + "/fetch?" + urlencode({"url": url}), timeout=125)
+
+
 def fetch(url, destination, expected):
-    mirror = mirror_endpoint()
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent, prefix=".dependency-") as scratch:
         candidate = Path(scratch) / "artifact"
-        opener = build_opener(ProxyHandler({}))
-        with opener.open(mirror + "/fetch?" + urlencode({"url": url}), timeout=125) as source, candidate.open("xb") as target:
+        with open_dependency(url) as source, candidate.open("xb") as target:
             shutil.copyfileobj(source, target)
         digest = digest_file(candidate)
         if expected and expected != digest:
             raise ValueError("The dependency differs from its expected SHA-256.")
         os.link(candidate, destination)
     return {"source": url, "sha256": digest, "byte_count": destination.stat().st_size}
+
+
+def github_repository(url):
+    if url.startswith("git@github.com:"):
+        url = "https://github.com/" + url.removeprefix("git@github.com:")
+    parsed = urlsplit(url)
+    match = re.fullmatch(r"/([\w-]+/[\w.-]+?)(?:\.git)?(?:/tree/([\w./-]+))?/?", parsed.path, flags=re.ASCII)
+    if (parsed.scheme != "https" or parsed.netloc.lower() != "github.com" or parsed.query or parsed.fragment or
+            not match or match[1].endswith(("/.", "/.."))):
+        raise ValueError("Use a public GitHub repository or GitHub tree URL.")
+    return match[1], match[2]
+
+
+def github_metadata(url, limit):
+    with open_dependency(url) as result:
+        content = result.read(limit + 1)
+    if len(content) > limit:
+        raise ValueError("GitHub repository metadata exceeds the staging limit.")
+    return content
+
+
+def github_submodules(repository, revision, tree_url):
+    config = RawConfigParser()
+    try:
+        content = github_metadata(f"https://raw.githubusercontent.com/{repository}/{revision}/.gitmodules", 1024 * 1024)
+    except HTTPError as error:
+        if error.code == 404:
+            return
+        raise
+    config.read_string(content.decode("utf-8"))
+    tree = json.loads(github_metadata(tree_url + "?recursive=1", 16 * 1024 * 1024))
+    if tree.get("truncated") or not isinstance(tree.get("tree"), list):
+        raise ValueError(f"GitHub did not return a complete submodule inventory for {repository}@{revision}.")
+    gitlinks = {entry["path"]: entry.get("sha", "") for entry in tree["tree"] if entry.get("mode") == "160000"}
+    submodules = {}
+    for section in config.sections():
+        if not section.startswith('submodule "'):
+            continue
+        path = config[section].get("path", "")
+        target = PurePosixPath(path)
+        if (not target.parts or target.is_absolute() or ".." in target.parts or "\\" in path or
+                target.as_posix() != path or path in submodules or not GIT_COMMIT.fullmatch(gitlinks.get(path, ""))):
+            raise ValueError(f"Invalid pinned submodule entry in {repository}@{revision}.")
+        url = config[section].get("url", "")
+        if url.startswith(("../", "./")):
+            url = urljoin(f"https://github.com/{repository}/", url)
+        child, ref = github_repository(url)
+        if ref:
+            raise ValueError("Submodule URLs must identify repositories. Revisions come from the parent Git tree.")
+        submodules[path] = (target, child, gitlinks[path])
+    if submodules.keys() != gitlinks.keys():
+        raise ValueError(f"Some pinned submodules lack a source URL in {repository}@{revision}.")
+    yield from submodules.values()
+
+
+def stage_github(url, destination, revision=None, include_submodules=True):
+    repository, ref = github_repository(url)
+    if destination.exists():
+        raise ValueError("Choose a new source directory. Retain the existing pinned source for reproducibility.")
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent, prefix=".source-dependencies-") as scratch:
+        staged = Path(scratch) / "source"
+        staged.mkdir(mode=0o700)
+        records = []
+
+        def stage(repo, requested, path):
+            if len(records) >= MAX_SOURCE_REPOSITORIES:
+                raise ValueError("The public source has too many repositories to stage in one call.")
+            if not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", requested, re.ASCII) or any(
+                    part in (".", "..") for part in requested.split("/")):
+                raise ValueError("Use a GitHub branch, tag, or full commit SHA.")
+            api = f"https://api.github.com/repos/{repo}"
+            try:
+                commit = json.loads(github_metadata(f"{api}/commits/{requested}", 16 * 1024 * 1024))
+                sha = commit.get("sha", "")
+                tree = commit.get("commit", {}).get("tree", {}).get("sha", "")
+                if (not GIT_COMMIT.fullmatch(sha) or not GIT_COMMIT.fullmatch(tree) or
+                        (GIT_COMMIT.fullmatch(requested) and sha != requested)):
+                    raise ValueError("GitHub did not return the requested commit and tree identities.")
+                filename = f"source-{len(records)}.tar.gz"
+                archive = f"https://codeload.github.com/{repo}/tar.gz/{sha}"
+                record = fetch(archive, staged / filename, None)
+                records.append({**record, "repository": f"https://github.com/{repo}", "revision": sha,
+                                "path": path.as_posix(), "filename": filename})
+                if include_submodules:
+                    for child_path, child, pin in github_submodules(repo, sha, f"{api}/git/trees/{tree}"):
+                        stage(child, pin, path / child_path)
+            except HTTPError as error:
+                raise ValueError(f"The mirror could not fetch {repo}@{requested} (HTTP {error.code}).") from error
+
+        stage(repository, revision or ref or "HEAD", PurePosixPath("."))
+        manifest = {"requested": url, "repositories": records}
+        (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        staged.rename(destination)
+    return manifest
 
 
 def stage_debian(packages, destination):
@@ -106,6 +208,11 @@ def main():
     public.add_argument("url")
     public.add_argument("output")
     public.add_argument("--sha256")
+    github = subcommands.add_parser("github", help="Stage commit-pinned public GitHub source archives.")
+    github.add_argument("url")
+    github.add_argument("output", help="New directory for source archives and the manifest.")
+    github.add_argument("--revision", help="Branch, tag, or commit SHA to stage.")
+    github.add_argument("--no-submodules", action="store_true")
     debian = subcommands.add_parser("apt")
     debian.add_argument("output", help="New packages directory to stage under the testbed inputs.")
     debian.add_argument("packages", nargs="+")
@@ -114,12 +221,14 @@ def main():
         output = workspace_path(args.output)
         if args.command == "apt":
             manifest = stage_debian(args.packages, output)
+        elif args.command == "github":
+            manifest = stage_github(args.url, output, args.revision, not args.no_submodules)
         else:
             if args.sha256 and not re.fullmatch(r"[a-f0-9]{64}", args.sha256):
                 raise ValueError("An expected SHA-256 must be a lowercase hexadecimal digest.")
             manifest = fetch(args.url, output, args.sha256)
         print(json.dumps(manifest))
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, ConfigError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Dependency staging failed: {error}\n")
 
 

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
+import { skillClaimOutcomeLabel } from "@/lib/assessment-claim-outcomes";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { AssessmentMaterialsDrawer } from "./assessment-materials-drawer";
-import { recordedRunTimeLabel, skillClaimOutcomeLabel, skillExperimentHeadingId, skillRunHeadingId, type ExperimentEvidence } from "./skill-assessment-experiments";
+import { recordedRunTimeLabel } from "./skill-assessment-experiments";
 
 type Claim = AssessmentBundle["claims"][number];
 type Experiment = NonNullable<AssessmentBundle["wizard"]>["experiments"][number];
@@ -95,12 +96,12 @@ function completionNotes(claimIds: string[], openClaims: Map<string, Claim>, wai
   return [...notes];
 }
 
-function ExperimentSummaryRow({ title, href, detail, notes, noteLabel, emptyNote = "No additional requirements were recorded." }: {
-  title: string; href: string; detail?: string; notes: string[]; noteLabel?: string; emptyNote?: string;
+function ExperimentSummaryRow({ title, detail, notes, noteLabel, emptyNote = "No additional requirements were recorded." }: {
+  title: string; detail?: string; notes: string[]; noteLabel?: string; emptyNote?: string;
 }) {
   return <li className={`${experimentColumns} gap-y-1.5 py-3`}>
     <div className="min-w-0 space-y-0.5">
-      <a className={`font-medium ${resultLink}`} href={href}>{title}</a>
+      <p className="font-medium">{title}</p>
       {detail ? <p className="text-xs text-muted-foreground">{detail}</p> : null}
     </div>
     <div className="min-w-0 space-y-1 text-muted-foreground">
@@ -167,7 +168,7 @@ function evidenceBullet(title: string, reason: string) {
 
 function ClaimLimitations({ id, claims, experiments, byExperiment, unassigned, materialsOwner }: {
   id: Claim["outcome"]; claims: Claim[]; experiments: Experiment[];
-  byExperiment: ExperimentEvidence["byExperiment"]; unassigned: Run[]; materialsOwner?: MaterialsOwner;
+  byExperiment: ReadonlyMap<Experiment, Run[]>; unassigned: Run[]; materialsOwner?: MaterialsOwner;
 }) {
   const indexedExperiments = experiments.map((experiment, index) => ({ experiment, index }));
 
@@ -188,19 +189,16 @@ function ClaimLimitations({ id, claims, experiments, byExperiment, unassigned, m
           <h4 id={headingId} className="font-medium">{title}</h4>
           <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
             {claimExperiments.map(({ experiment, index }) => {
-              const target = skillExperimentHeadingId(index);
               const saved = experiment.claim_evidence?.find(item => item.claim_id === claim.id);
               const measurements = (byExperiment.get(experiment) ?? []).flatMap(run =>
                 run.measurements.filter(measurement => measurement.claim_id === claim.id));
               const prerequisite = measurements.length ? undefined : recordedPrerequisites(experiment)
                 .find(note => followUpLanguage.test(note) && words(note).length <= 11);
               const bullet = saved?.summary ?? evidenceBullet(experiment.title, prerequisite ?? finding ?? measurementSummary(measurements));
-              return <li key={target}><a href={`#${target}`} title={experiment.title} className={resultLink}>{bullet}</a></li>;
+              return <li key={`experiment:${index}`} title={experiment.title}>{bullet}</li>;
             })}
-            {standaloneRuns.map(({ run, measurements }) => <li key={run.id}>
-              <a href={`#${skillRunHeadingId(run.id)}`} className={resultLink}>
-                {evidenceBullet(`Run ${run.id}`, finding ?? measurementSummary(measurements))}
-              </a>
+            {standaloneRuns.map(({ run, measurements }) => <li key={`run:${run.id}`}>
+              {evidenceBullet(`Run ${run.id}`, finding ?? measurementSummary(measurements))}
             </li>)}
             {!groupCount ? <li>{briefFinding(claim.finding, evidenceWordLimit) ?? "No separate evidence was saved for this claim."}</li> : null}
           </ul>
@@ -215,16 +213,17 @@ function ClaimLimitations({ id, claims, experiments, byExperiment, unassigned, m
   </details>;
 }
 
-export function SkillReproducibilitySummary({ summary, claims, runs, limitations, limitationSummaries, experiments, byExperiment, unassigned, materialsOwner }: {
+export function SkillReproducibilitySummary({ summary, claims, runs, limitations, limitationSummaries, experiments, byExperiment, unassigned, materialsOwner, children }: {
   summary: string;
   claims: Claim[];
   runs: Run[];
   limitations: string[];
   limitationSummaries?: string[];
   experiments: Experiment[];
-  byExperiment: ExperimentEvidence["byExperiment"];
+  byExperiment: ReadonlyMap<Experiment, Run[]>;
   unassigned: Run[];
   materialsOwner?: MaterialsOwner;
+  children?: ReactNode;
 }) {
   const claimsByOutcome: Record<Claim["outcome"], Claim[]> = { reproduced: [], discrepant: [], inconclusive: [], untested: [] };
   for (const claim of claims) claimsByOutcome[claim.outcome].push(claim);
@@ -255,7 +254,7 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
   const brief = narrative.length <= 480 ? narrative : narrative.match(/^[\s\S]{1,479}[.!?](?=\s|$)/u)?.[0];
 
   return <>
-    <section className="content-panel space-y-4 rounded-lg border p-4 sm:p-5" aria-labelledby="skill-reproducibility-summary">
+    <section className="min-w-0 space-y-4" aria-labelledby="skill-reproducibility-summary">
       <div className="space-y-1.5">
         <h3 id="skill-reproducibility-summary" className="font-semibold">Reproducibility summary</h3>
         <p className="text-lg font-semibold leading-snug">{verdict(claims.length, reproduced.length, discrepant.length, untested.length)}</p>
@@ -294,7 +293,6 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
               <p className="line-clamp-2 text-muted-foreground">{claim.finding}</p>
             </li>)}
           </ul> : null}
-          {runs.length || reproduced.length ? <a className={`inline-block text-sm ${resultLink}`} href="#skill-results-evidence">View experiment results</a> : null}
         </section>
         {gaps.length ? <section className="min-w-0 space-y-2 border-t pt-3 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6"
           aria-labelledby="skill-summary-gaps">
@@ -310,26 +308,26 @@ export function SkillReproducibilitySummary({ summary, claims, runs, limitations
         </section> : null}
       </div> : null}
       {runs.length ? <ExperimentSummaryTable id="skill-summary-measured" title="Experiments that ran"
-        noteHeading="What would help complete each comparison"
-        caption={runs.some(run => run.finished_at) ? "A run can contribute time to multiple claims. Overlapping runs count once within each total." : undefined}>
-        {measuredExperiments.map(({ experiment, index, linkedRuns }) => <ExperimentSummaryRow key={skillExperimentHeadingId(index)}
-          title={experiment.title} href={`#${skillExperimentHeadingId(index)}-title`}
+        noteHeading="What would help complete each comparison">
+        {measuredExperiments.map(({ experiment, index, linkedRuns }) => <ExperimentSummaryRow key={`experiment:${index}`}
+          title={experiment.title}
           detail={[
             `${linkedRuns.length} measurement ${linkedRuns.length === 1 ? "run" : "runs"}`,
             experiment.execution_time_ms === undefined ? null : recordedRunTimeLabel(experiment.execution_time_ms),
           ].filter(Boolean).join(" · ")}
           notes={completionNotes(experiment.claim_ids, openClaims, waitingExperiments)} />)}
-        {unassigned.map(run => <ExperimentSummaryRow key={skillRunHeadingId(run.id)}
-          title={`Run ${run.id}`} href={`#${skillRunHeadingId(run.id)}`} detail="Assessment-level run"
+        {unassigned.map(run => <ExperimentSummaryRow key={`run:${run.id}`}
+          title={`Run ${run.id}`} detail="Assessment-level run"
           notes={completionNotes(run.measurements.map(item => item.claim_id), openClaims, waitingExperiments)} />)}
       </ExperimentSummaryTable> : null}
       {unrunExperiments.length ? <ExperimentSummaryTable id="skill-summary-unrun" title="Experiments that didn't run"
         noteHeading="Why they didn't run" caption="Planned experiments with no recorded run.">
-        {unrunExperiments.map(({ experiment, index }) => <ExperimentSummaryRow key={skillExperimentHeadingId(index)}
-          title={experiment.title} href={`#${skillExperimentHeadingId(index)}-title`} emptyNote="No reason was recorded."
+        {unrunExperiments.map(({ experiment, index }) => <ExperimentSummaryRow key={`experiment:${index}`}
+          title={experiment.title} emptyNote="No reason was recorded."
           {...unrunNotes(experiment, openClaims)} />)}
       </ExperimentSummaryTable> : null}
     </section>
+    {children}
     {gaps.length || limitations.length ? <section className="space-y-1" aria-labelledby="skill-results-limitations">
       <h3 id="skill-results-limitations" className="font-medium">Limitations and discrepancies</h3>
       {gaps.map(({ id, claims: group }) => <ClaimLimitations key={id} id={id} claims={group} experiments={experiments}

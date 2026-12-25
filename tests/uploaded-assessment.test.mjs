@@ -456,7 +456,8 @@ test('worker history pages are owner-only and project only validated status fiel
     origin + '/research-verification/api/assessment-source?action=worker-history&assessment_id=' + assessmentId + cursor, {
       headers: bearer ? { Authorization: 'Bearer ' + bearer } : {},
     }));
-  const reads = t.mock.method(globalThis, 'fetch', async input => {
+  let historySize = 6;
+  const reads = t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = new URL(input);
     assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
     if (url.pathname.endsWith('/research_uploaded_assessment_runs')) {
@@ -464,13 +465,21 @@ test('worker history pages are owner-only and project only validated status fiel
     }
     if (url.pathname.endsWith('/research_uploaded_worker_history_chronological')) {
       assert.equal(url.searchParams.get('select'), 'id,event');
+      const ordered = [6, 1, 2, 3, 4, 5].slice(0, historySize).map((id, index) => ({
+        id, event: { at: new Date(Date.parse(at) + index * 1000).toISOString(), status: 'command_started' },
+      }));
+      if (new Headers(options.headers).get('prefer') === 'count=exact') {
+        assert.equal(url.searchParams.get('order'), 'occurred_at.desc,id.desc');
+        assert.equal(url.searchParams.get('limit'), '5');
+        assert.equal(url.searchParams.has('offset'), false);
+        const rows = ordered.toReversed().slice(0, 5);
+        const range = rows.length ? `0-${rows.length - 1}` : '*';
+        return Response.json(rows, { headers: { 'Content-Range': `${range}/${historySize}` } });
+      }
       assert.equal(url.searchParams.get('order'), 'occurred_at.asc,id.asc');
       assert.equal(url.searchParams.get('limit'), '6');
       const offset = Number(url.searchParams.get('offset'));
       assert.ok(offset === 0 || offset === 5);
-      const ordered = [6, 1, 2, 3, 4, 5].map((id, index) => ({
-        id, event: { at: new Date(Date.parse(at) + index * 1000).toISOString(), status: 'command_started' },
-      }));
       return Response.json(ordered.slice(offset));
     }
     assert.equal(url.pathname, '/rest/v1/research_uploaded_worker_history');
@@ -490,7 +499,7 @@ test('worker history pages are owner-only and project only validated status fiel
   });
   assert.equal((await get(undefined)).status, 401);
   assert.equal((await get('uploader-access', '&before=4&after=3')).status, 400);
-  for (const invalidPage of ['&page=', '&page=-1', '&page=1.5', '&page=0&after=60', '&page=9007199254740991']) {
+  for (const invalidPage of ['&page=', '&page=-1', '&page=1.5', '&page=0&after=60', '&page=last&before=11', '&page=9007199254740991']) {
     assert.equal((await get('uploader-access', invalidPage)).status, 400);
   }
   assert.equal(reads.mock.callCount(), 0);
@@ -513,6 +522,12 @@ test('worker history pages are owner-only and project only validated status fiel
   assert.equal(oldest.hasMore, true);
   assert.deepEqual(next.entries.map(entry => entry.id), [5]);
   assert.equal(next.hasMore, false);
+  assert.equal((await get('other-access', '&page=last')).status, 404);
+  assert.deepEqual(await (await get('uploader-access', '&page=last')).json(), { ...next, page: 1 });
+  historySize = 5;
+  assert.deepEqual(await (await get('uploader-access', '&page=last')).json(), { ...oldest, hasMore: false, page: 0 });
+  historySize = 0;
+  assert.deepEqual(await (await get('uploader-access', '&page=last')).json(), { entries: [], hasMore: false, page: 0 });
 });
 
 test('worker summaries can roll out after the existing upload progress projection', async t => {

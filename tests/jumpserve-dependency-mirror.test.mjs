@@ -7,6 +7,10 @@ import { createDependencyMirror, dependencySource, publicMirrorAddress } from '.
 test('dependency URLs stay on approved public HTTPS registries across redirects', () => {
   assert.equal(dependencySource('https://deb.debian.org/debian/pool/main/a/a/a_1_amd64.deb').hostname, 'deb.debian.org');
   assert.equal(dependencySource('https://github.com/example/source/archive/refs/tags/v1.zip').hostname, 'github.com');
+  assert.equal(dependencySource('https://api.github.com/repos/example/tool/commits/feature/setup').hostname, 'api.github.com');
+  assert.equal(dependencySource(`https://api.github.com/repos/example/tool/git/trees/${'a'.repeat(40)}?recursive=1`).hostname, 'api.github.com');
+  assert.equal(dependencySource('https://gitlab.com/group/tool/-/archive/v1/tool-v1.tar.gz').hostname, 'gitlab.com');
+  assert.equal(dependencySource('https://zenodo.org/records/12345/files/results.zip').hostname, 'zenodo.org');
   assert.equal(dependencySource('https://release-assets.githubusercontent.com/github-production-release-asset/123/file?sig=fixture', true).hostname,
     'release-assets.githubusercontent.com');
   for (const url of [
@@ -15,6 +19,9 @@ test('dependency URLs stay on approved public HTTPS registries across redirects'
     'https://deb.debian.org.evil.example/debian/pool/tool.deb', 'https://deb.debian.org/not-a-package',
     'https://deb.debian.org:444/debian/pool/tool.deb', 'https://user@deb.debian.org/debian/pool/tool.deb',
     'https://github.com/example/source/issues/1', 'https://deb.debian.org/debian/pool/tool.deb?token=x',
+    'https://api.github.com/repos/example/tool/issues',
+    'https://api.github.com/repos/example/tool/commits/main?recursive=1',
+    `https://api.github.com/repos/example/tool/git/trees/${'a'.repeat(40)}?recursive=1&token=fixture`,
     'https://deb.debian.org/debian/pool/foo%2fbar.deb', 'https://release-assets.githubusercontent.com/github-production-release-asset/123/file?sig=fixture',
   ]) assert.throws(() => dependencySource(url), /unavailable/);
   for (const address of ['10.0.0.1', '172.16.0.1', '192.168.1.1', '127.0.0.1', '169.254.169.254', '100.100.100.200', '224.0.0.1', '::1']) {

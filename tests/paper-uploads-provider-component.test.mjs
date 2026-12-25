@@ -243,11 +243,12 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    assert.equal(url.searchParams.get('assessment_id'), assessmentId);
    assert.equal(options.cache, 'no-store');
    if (action === 'worker-history') {
-     const page = url.searchParams.get('page');
-     assert.match(page, /^\d+$/);
-     const offset = Number(page) * 5;
+     const selection = url.searchParams.get('page');
+     assert.match(selection, /^(last|\d+)$/);
      const ordered = history.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);
-     return Response.json({ entries: ordered.slice(offset, offset + 5), hasMore: offset + 5 < ordered.length });
+     const page = selection === 'last' ? Math.max(0, Math.ceil(ordered.length / 5) - 1) : Number(selection);
+     const offset = page * 5;
+     return Response.json({ page, entries: ordered.slice(offset, offset + 5), hasMore: offset + 5 < ordered.length });
    }
    if (action === 'title') {
      titleReads++;
@@ -366,7 +367,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  history = [
    { id: 1, status: 'queued', at: historyTime(1) },
    { id: 2, status: 'running', at: historyTime(2) },
-   ...Array.from({ length: 9 }, (_, index) => ({ id: index + 3, status: 'checkpoint_saved', at: historyTime(index + 3) })),
+   ...Array.from({ length: 7 }, (_, index) => ({ id: index + 3, status: 'checkpoint_saved', at: historyTime(index + 3) })),
    { id: 12, status: 'codex_started', at: historyTime(6.5) },
  ];
  const readsBeforeRunning = progressReads;
@@ -387,17 +388,25 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const previousHistory = within(workerHistory).getByRole('button', { name: 'Previous' });
  const nextHistory = within(workerHistory).getByRole('button', { name: 'Next' });
  const visibleHistoryTimes = () => [...workerHistory.querySelectorAll('time')].map(time => time.dateTime);
+ assert.equal(previousHistory.disabled, false);
+ assert.equal(nextHistory.disabled, true);
+ assert.ok(within(workerHistory).getByText('Page 2'));
+ assert.deepEqual(visibleHistoryTimes(), [6, 6.5, 7, 8, 9].map(historyTime));
+ history.push({ id: 10, status: 'checkpoint_saved', at: historyTime(10) },
+   { id: 11, status: 'checkpoint_saved', at: historyTime(11) });
+ await act(async () => poll());
+ assert.ok(within(workerHistory).getByText('Page 3'));
+ assert.deepEqual(visibleHistoryTimes(), [10, 11].map(historyTime));
+ await act(async () => fireEvent.click(previousHistory));
+ assert.ok(within(workerHistory).getByText('Started the Generator'));
+ assert.deepEqual(visibleHistoryTimes(), [6, 6.5, 7, 8, 9].map(historyTime));
+ await act(async () => fireEvent.click(previousHistory));
  assert.equal(previousHistory.disabled, true);
  assert.equal(nextHistory.disabled, false);
  assert.ok(within(workerHistory).getByText('Queued for a worker'));
  assert.deepEqual(visibleHistoryTimes(), [1, 2, 3, 4, 5].map(historyTime));
  await act(async () => fireEvent.click(nextHistory));
- assert.ok(within(workerHistory).getByText('Started the Generator'));
  assert.deepEqual(visibleHistoryTimes(), [6, 6.5, 7, 8, 9].map(historyTime));
- await act(async () => fireEvent.click(nextHistory));
- assert.deepEqual(visibleHistoryTimes(), [10, 11].map(historyTime));
- assert.equal(nextHistory.disabled, true);
- await act(async () => fireEvent.click(previousHistory));
  worker_heartbeat_at = new Date(now - 1000).toISOString();
  latest_activity = { kind:'command_started', at:worker_heartbeat_at };
  history.push({ id: 13, status: 'command_started', at: worker_heartbeat_at },
@@ -476,9 +485,11 @@ test('opening Step 1 for an already completed assessment shows its history witho
  const finished = '2026-12-15T12:05:00Z';
  globalThis.__uploadRouter = { refresh() {} };
  t.mock.method(globalThis, 'fetch', async path => {
-   const action = new URL(path, window.location.origin).searchParams.get('action');
+   const params = new URL(path, window.location.origin).searchParams;
+   const action = params.get('action');
    if (action === 'worker-history') {
-     return Response.json({ entries: [{ id: 1, status: 'completed', at: finished }], hasMore: false });
+     assert.equal(params.get('page'), 'last');
+     return Response.json({ page: 0, entries: [{ id: 1, status: 'completed', at: finished }], hasMore: false });
    }
    assert.equal(action, 'progress');
    return Response.json({ status: 'completed', requested_at: requested, started_at: requested,
@@ -560,7 +571,7 @@ test('an already verified PDF can start on the hosted queue from Step 1', async 
    }
    const action = new URL(path, window.location.origin).searchParams.get('action');
    if (action === 'title') return Response.json({ title: 'Previously uploaded paper' });
-   if (action === 'worker-history') return Response.json({ entries: [], hasMore: false });
+   if (action === 'worker-history') return Response.json({ page: 0, entries: [], hasMore: false });
    return Response.json({ status: 'queued', requested_at: new Date().toISOString(), milestones: {} });
  });
  render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {

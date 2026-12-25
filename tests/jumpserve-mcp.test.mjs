@@ -43,6 +43,30 @@ const fixture = () => ({
   methods: [{ title: 'Counter test', procedure: 'Record the counter in matched settings.' }],
   runs: [], limitations: ['This is a synthetic fixture.'],
 });
+
+test('paper figure references require a known figure and a crop within the source page', () => {
+  const bundle = fixture();
+  const figure = { id: 'fig-2a', label: 'Figure 2a', page: 6, crop: [0.1, 0.2, 0.8, 0.5] };
+  bundle.paper.figures = [figure];
+  bundle.claims[0].outcome = 'inconclusive';
+  const measurement = { claim_id: 'c1', metric: 'Packet count', units: 'count', paper_value: null,
+    observed_value: 0, paper_figure_id: figure.id };
+  bundle.runs.push({ id: 'run', configuration: 'Matched conditions', started_at: '2026-12-21T12:00:00Z',
+    artifact_sha256: hash, measurements: [measurement] });
+  assert.deepEqual(prepareAssessmentBundle(bundle).bundle.paper.figures, [figure]);
+
+  measurement.paper_figure_id = 'unverified';
+  assert.throws(() => prepareAssessmentBundle(bundle), /paper figure must be recorded/);
+  measurement.paper_figure_id = figure.id;
+  bundle.paper.figures.push({ ...figure, page: 7 });
+  assert.throws(() => prepareAssessmentBundle(bundle), /figure identifiers must be unique/);
+  bundle.paper.figures.pop();
+  figure.crop = [0.3, 0.2, 0.3, 0.5];
+  assert.throws(() => prepareAssessmentBundle(bundle), /nonempty crop/);
+  figure.crop = [0.1, 0.2, 1.1, 0.5];
+  assert.throws(() => prepareAssessmentBundle(bundle), /\/paper\/figures\/0\/crop\/2.*maximum/);
+});
+
 const wizard = () => ({
   breakdown: [{ section: 'data', description: 'The paper counts matching events.', pages: [5, 6] }],
   experiments: [{

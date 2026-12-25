@@ -19,10 +19,11 @@ type AssessmentBreakdownItem = {
   description: string;
   pages: number[];
 };
+export type AssessmentPaperFigure = { id: string; label: string; page: number; crop: [number, number, number, number] };
 export type AssessmentBundle = {
   version: "jumpserve-assessment-v1";
   skill_instructions?: SkillInstructionProvenance;
-  paper: { title: string; authors: string[]; domain: string; url?: string; sha256: string; byte_count: number; pdf_copy?: true };
+  paper: { title: string; authors: string[]; domain: string; url?: string; sha256: string; byte_count: number; pdf_copy?: true; figures?: AssessmentPaperFigure[] };
   summary: string;
   wizard?: {
     breakdown: AssessmentBreakdownItem[];
@@ -44,7 +45,7 @@ export type AssessmentBundle = {
   methods: Array<{ title: string; procedure: string; commands?: string }>;
   runs: Array<{
     id: string; experiment_id?: string; configuration: string; started_at: string; finished_at?: string; artifact_sha256: string;
-    measurements: Array<{ claim_id: string; metric: string; units: string; paper_value: number | null; observed_value: number }>;
+    measurements: Array<{ claim_id: string; metric: string; units: string; paper_value: number | null; observed_value: number; paper_figure_id?: string }>;
   }>;
   limitations: string[];
   limitation_summaries?: string[];
@@ -150,6 +151,13 @@ export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBun
   }
   const measured = new Set<string>();
   const compared = new Set<string>();
+  const figureIds = new Set<string>();
+  for (const figure of input.paper.figures ?? []) {
+    const [left, top, right, bottom] = figure.crop;
+    if (right <= left || bottom <= top) throw new Error("Paper figures must have a nonempty crop within the source page.");
+    if (figureIds.has(figure.id)) throw new Error("Paper figure identifiers must be unique.");
+    figureIds.add(figure.id);
+  }
   for (const run of input.runs) {
     if (run.experiment_id) {
       const experimentClaims = experimentsById.get(run.experiment_id);
@@ -164,6 +172,7 @@ export function prepareAssessmentBundle(input: unknown): { bundle: AssessmentBun
     }
     for (const entry of run.measurements) {
       if (!claims.has(entry.claim_id)) throw new Error("Every measurement must identify a claim in this bundle.");
+      if (entry.paper_figure_id && !figureIds.has(entry.paper_figure_id)) throw new Error("A measurement's paper figure must be recorded in the bundle.");
       measured.add(entry.claim_id);
       if (entry.paper_value !== null) compared.add(entry.claim_id);
     }

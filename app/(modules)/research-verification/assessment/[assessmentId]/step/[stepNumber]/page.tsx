@@ -98,10 +98,7 @@ export default async function AssessmentStepPage({ params, searchParams }: {
     return <main className={`${assessmentPageWidth} ${sharedSkill ? "py-6" : "py-8"}`} data-testid="assessment-detail">
       {!sharedSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
       <SkillAssessment bundle={bundle} assessmentId={assessmentId} current={current} query={query} pdfReady={privateSkill?.pdfReady}
-        chatInitiallyOpen={chatInitiallyOpen} {...(materials && user ? {
-          materialsOwner: materials.available ? { assessmentId, ownerId: user.id } : undefined,
-          materialsReceipt: materials.receipt, resumedFrom: materials.resumedFrom,
-        } : {})} />
+        chatInitiallyOpen={chatInitiallyOpen} {...(materials?.available && user ? { materialsOwner: { assessmentId, ownerId: user.id } } : {})} />
     </main>;
   }
   const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);

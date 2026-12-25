@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {afterEach,test} from 'node:test';
 import {registerHooks} from 'node:module';
 import React from 'react';
-import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 globalThis.__assessmentStepsReact=React;
 const hook=registerHooks({resolve(specifier,context,next){
  if(specifier==='next/link')return{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('export default function Link({prefetch,scroll,...props}){return globalThis.__assessmentStepsReact.createElement("a",props);}')} ;
@@ -23,6 +23,32 @@ function checkDisclosure(summary) {
  assert.equal(details.open,!wasOpen);
  fireEvent.click(summary);
  assert.equal(details.open,wasOpen);
+}
+
+function mockSourcePdf(t) {
+ const destroy=t.mock.fn(async()=>{});
+ globalThis.__assessmentFigurePdf={
+   numPages:4,
+   loadingTask:{destroy},
+   async getPage(page){
+     assert.ok(page>=1 && page<=4);
+     return {
+       getViewport:({scale})=>({width:600*scale,height:800*scale}),
+       render(){return{promise:Promise.resolve(),cancel(){}};},
+     };
+   },
+ };
+ const pdfModule=registerHooks({resolve(specifier,context,next){
+   if(specifier==='unpdf') return{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(
+     'export function registerImageDecoders() {} export async function getDocumentProxy() {return globalThis.__assessmentFigurePdf;}')};
+   return next(specifier,context);
+ }});
+ t.after(()=>{pdfModule.deregister();delete globalThis.__assessmentFigurePdf;});
+ const download=t.mock.method(globalThis,'fetch',async path=>{
+   assert.equal(path,'/research-verification/assessment/fixture/paper');
+   return new Response(new Uint8Array([37,80,68,70]));
+ });
+ return { destroy, download };
 }
 
 test('upload starts at step one with five stages visible and later stages disabled',()=>{
@@ -92,12 +118,87 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  assert.equal(screen.getByRole('button',{name:'Step 5: Experiment Results'}).getAttribute('aria-current'),'step');
  assert.equal(screen.queryByText('printf 0'),null);
  assert.ok(screen.getByText(bundle.summary));
- assert.ok(within(screen.getByRole('heading',{name:'Claim findings'}).closest('section')).getByText('Execution was outside scope.'));
- assert.ok(screen.getByText('No measurements were included in this assessment.'));
+ assert.equal(screen.getByRole('region',{name:'Limitations and discrepancies'}).nextElementSibling,null);
+ assert.equal(screen.queryByRole('region',{name:'Experiment measurements'}),null);
  assert.ok(screen.getByText('Fixture limitation.'));
 });
 
-test('the same experiment branches gain steps, commands and attributable results as the wizard advances',()=>{
+test('Step 5 displays the annotated PDF automatically and browses all saved outcomes',async t=>{
+ const {download,destroy}=mockSourcePdf(t);
+ const claims=[
+   {id:'C1',page:2,outcome:'reproduced',claim:'The baseline transfer improves.',finding:'Matched the saved baseline.'},
+   {id:'C2',page:4,outcome:'discrepant',claim:'The last placement is faster.',finding:'The live comparison differed.'},
+   {id:'C3',page:2,outcome:'inconclusive',claim:'A short burst improves throughput.',finding:'Too few samples qualified.'},
+   {id:'C4',page:1,outcome:'untested',claim:'The initial route remains stable.',finding:'The route was outside the test window.'},
+   {id:'C5',page:99,outcome:'untested',claim:'A missing appendix reports the control.',finding:'The source page is missing.'},
+ ].map(claim=>({...claim,criterion:'Compare matched settings.'}));
+ const bundle={
+   paper:{title:'Annotated paper fixture',authors:[],domain:'Networking',pdf_copy:true,
+     figures:[{id:'baseline-figure',label:'Figure 1',page:2,crop:[0.1,0.2,0.6,0.7]}]},summary:'Recorded assessment outcomes.',
+   methods:[],claims,limitations:['One control was unavailable.'],
+   runs:[{id:'baseline',configuration:'Matched settings',started_at:'2026-11-20T00:00:00Z',artifact_sha256:'a'.repeat(64),
+     measurements:[{claim_id:'C1',metric:'Time',units:'ms',observed_value:5,paper_value:5,paper_figure_id:'baseline-figure'}]}],
+ };
+ const props={bundle,assessmentId:'fixture',current:'results',query:{}};
+ const view=render(React.createElement(SkillAssessment,props));
+ const section=screen.getByRole('region',{name:'Annotated paper'});
+ const summary=screen.getByRole('region',{name:'Reproducibility summary'});
+ const limitations=screen.getByRole('region',{name:'Limitations and discrepancies'});
+ assert.equal(summary.nextElementSibling,section);
+ assert.equal(section.nextElementSibling,limitations);
+ assert.equal(limitations.nextElementSibling,null);
+ assert.equal(screen.queryByRole('region',{name:'Experiment measurements'}),null);
+ const viewer=within(section);
+ assert.ok(await viewer.findByRole('img',{name:'Source paper, PDF page 1'}));
+ assert.equal(viewer.queryByRole('button',{name:/^(Open|Close) annotated paper$/i}),null);
+ const pageOne=within(viewer.getByRole('region',{name:'Annotations on PDF page 1'}));
+ assert.ok(pageOne.getByRole('button',{name:'C4 · Untested'}));
+ assert.equal(viewer.getByRole('button',{name:'Previous page'}).disabled,true);
+ fireEvent.click(viewer.getByRole('button',{name:'Next page'}));
+ assert.ok(await viewer.findByRole('img',{name:'Source paper, PDF page 2'}));
+ const pageTwo=within(viewer.getByRole('region',{name:'Annotations on PDF page 2'}));
+ fireEvent.click(pageTwo.getByRole('button',{name:'C1 · Reproduced'}));
+ const sidebar=within(viewer.getByRole('complementary',{name:'Claim annotations'}));
+ assert.ok(sidebar.getByText('Matched the saved baseline.'));
+ assert.equal(within(sidebar.getByRole('list',{name:'Run evidence'})).getByRole('listitem').textContent,'Run baseline');
+ assert.equal(sidebar.queryByRole('link',{name:'Run baseline'}),null);
+ fireEvent.click(pageTwo.getByRole('button',{name:'C3 · Inconclusive'}));
+ assert.ok(sidebar.getByText('Too few samples qualified.'));
+ fireEvent.click(viewer.getByRole('button',{name:'Zoom in'}));
+ assert.equal(viewer.getByRole('button',{name:'Fit width'}).getAttribute('aria-pressed'),'true');
+
+ const filter=sidebar.getByRole('combobox',{name:'Filter claims by outcome'});
+ async function chooseOutcome(outcome){
+   await act(async()=>{fireEvent.click(filter);});
+   await act(async()=>{
+     const option=screen.getByRole('option',{name:outcome,exact:true});
+     fireEvent.pointerDown(option,{pointerType:'mouse',button:0});
+     fireEvent.click(option);
+   });
+ }
+ await chooseOutcome('Discrepant');
+ assert.ok(pageTwo.getByText('No matching annotations on this page.'));
+ fireEvent.click(sidebar.getByRole('button',{name:/The last placement is faster/}));
+ assert.ok(await viewer.findByRole('img',{name:'Source paper, PDF page 4'}));
+ assert.ok(sidebar.getByText('The live comparison differed.'));
+ assert.equal(viewer.getByRole('button',{name:'Next page'}).disabled,true);
+ const pageInput=viewer.getByRole('spinbutton',{name:'Go to PDF page'});
+ fireEvent.change(pageInput,{target:{value:'1'}});
+ fireEvent.submit(pageInput.closest('form'));
+ assert.ok(await viewer.findByRole('img',{name:'Source paper, PDF page 1'}));
+
+ await chooseOutcome('Untested');
+ fireEvent.click(sidebar.getByRole('button',{name:/A missing appendix reports the control/}));
+ assert.ok(sidebar.getByText('The recorded page is outside this PDF.'));
+ assert.ok(viewer.getByRole('img',{name:'Source paper, PDF page 1'}));
+ assert.equal(download.mock.callCount(),1);
+ view.rerender(React.createElement(SkillAssessment,{...props,pdfReady:false}));
+ assert.equal(screen.queryByRole('region',{name:'Annotated paper'}),null);
+ assert.equal(summary.nextElementSibling,limitations);
+ assert.equal(destroy.mock.callCount(),1);
+});
+
+test('the wizard keeps setup details on earlier steps and summarizes attributable results on Step 5',()=>{
  const assessmentId='fixture';
  const bundle={
    paper:{title:'Assessment outline',authors:[],domain:'Networking'},
@@ -142,7 +243,7 @@ test('the same experiment branches gain steps, commands and attributable results
  const page=step=>React.createElement(SkillAssessment,{bundle,assessmentId,current:step,query:{}});
  const view=render(page('breakdown'));
  const experiment=name=>within(screen.getByRole('region',{name}));
- function checkOutline(includeExperimentSteps, expectCollapsed = false) {
+ function checkOutline(includeExperimentSteps) {
    for (const [sectionTitle, subsectionTitles] of [
      ['1. Access',['Local shell']],
      ['2. Experiment',['Paper testbed','Calibrate the topology','Baseline',...(includeExperimentSteps ? ['Capture counters'] : [])]],
@@ -151,7 +252,6 @@ test('the same experiment branches gain steps, commands and attributable results
    ]) {
      const summary=screen.getByText(sectionTitle,{exact:true,selector:'summary'});
      const section=summary.parentElement;
-     if (expectCollapsed) assert.equal(section.open,false,`${sectionTitle} starts collapsed`);
      checkDisclosure(summary);
      const wasOpen=section.open;
      if (!wasOpen) fireEvent.click(summary);
@@ -182,15 +282,15 @@ test('the same experiment branches gain steps, commands and attributable results
  assert.equal(screen.queryByRole('table'),null);
 
  view.rerender(page('results'));
- checkOutline(true, true);
- fireEvent.click(screen.getByText('2. Experiment',{exact:true,selector:'summary'}));
+ for (const title of ['1. Access','2. Experiment','3. Data','4. Validate','Paper testbed']) {
+   assert.equal(screen.queryByText(title,{exact:true,selector:'summary'}),null);
+ }
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('The assessment reproduced some of the recorded claims.'));
  assert.ok(overview.getByText('3 measurement runs recorded across 2 claims.'));
  const measured=within(overview.getByRole('region',{name:'Experiments that ran'}));
- assert.deepEqual(measured.getAllByRole('link').map(link=>link.textContent),['Baseline','Follow-up','Run ambiguous']);
- assert.equal(measured.getByRole('link',{name:'Run ambiguous'}).hash,'#skill-results-run-ambiguous');
- assert.ok(document.getElementById('skill-results-run-ambiguous'));
+ for (const title of ['Baseline','Follow-up','Run ambiguous']) assert.ok(measured.getByText(title));
+ assert.equal(measured.queryByRole('link'),null);
  const details=within(screen.getByRole('region',{name:'Limitations and discrepancies'}));
  const reason=details.getByText('1 inconclusive claim',{selector:'summary'});
  assert.equal(overview.getByRole('link',{name:'1 inconclusive claim'}).hash,`#${reason.nextElementSibling.id}`);
@@ -208,28 +308,13 @@ test('the same experiment branches gain steps, commands and attributable results
  assert.equal(finding.parentElement.open,false);
  fireEvent.click(finding);
  assert.ok(discussion.getByText('The shared claim remains inconclusive.'));
- const evidenceLink=discussion.getByRole('link',{name:/^Follow-up\./});
- const evidenceTarget=document.getElementById(evidenceLink.hash.slice(1));
- assert.equal(evidenceTarget.parentElement.querySelector('summary').textContent.trim(),'2.3 Follow-up');
- assert.ok(evidenceTarget.textContent.includes('The shared claim remains inconclusive.'));
+ assert.equal(discussion.queryByRole('link',{name:/^Follow-up\./}),null);
  const unrunSummary=within(overview.getByRole('region',{name:"Experiments that didn't run"}));
- const unrunLink=unrunSummary.getByRole('link',{name:'Unrun experiment'});
- assert.ok(document.querySelector(unrunLink.hash).textContent.includes('Unrun experiment'));
+ assert.ok(unrunSummary.getByText('Unrun experiment'));
  assert.ok(unrunSummary.getByText('No reason was recorded.'));
- assert.equal(unrunSummary.queryByRole('link',{name:'Unassigned comparison'}),null);
- baseline=experiment('2.2 Baseline');
- const followUp=experiment('2.3 Follow-up');
- const unrun=experiment('2.4 Unrun experiment');
- assert.ok(capture().getByLabelText('Commands for step 2.2.1'));
- assert.ok(baseline.getByText('The baseline claim matched.'));
- assert.ok(baseline.getByText('Matched to this experiment by recorded claim references.'));
- assert.equal(within(baseline.getByRole('table',{name:'Measurements for run unique'})).getAllByRole('cell',{name:'0'}).length,2);
- assert.ok(followUp.getByRole('table',{name:'Measurements for run explicit'}));
- assert.equal(baseline.queryByRole('table',{name:'Measurements for run explicit'}),null);
- assert.equal(followUp.queryByRole('table',{name:'Measurements for run ambiguous'}),null);
- assert.ok(unrun.getByText('No measurement runs are linked to this experiment.'));
- const assessmentResults=screen.getByRole('heading',{name:'Assessment-level measurements'}).closest('section');
- assert.ok(within(assessmentResults).getByRole('table',{name:'Measurements for run ambiguous'}));
+ assert.equal(unrunSummary.queryByText('Unassigned comparison'),null);
+ assert.ok(overview.getByText('The baseline claim matched.'));
+ assert.equal(screen.getByRole('region',{name:'Limitations and discrepancies'}).nextElementSibling,null);
 });
 
 test('reproducibility summary distinguishes no recorded verdicts from reproduction within tested conditions',()=>{
@@ -298,9 +383,7 @@ test('Step 5 starts with a concise summary of measured work and unresolved claim
      measurements:[{claim_id:'paired',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:2},
        {claim_id:'partial',metric:'Throughput',units:'Mbps',paper_value:1,observed_value:1}]}],
  };
- render(React.createElement(SkillAssessment,{bundle,assessmentId:'fixture',current:'results',query:{},
-   resumedFrom:'11111111-1111-4111-8111-111111111111',
-   materialsReceipt:{fileName:'support.zip',snapshotReady:false,clarificationProvided:false}}));
+ render(React.createElement(SkillAssessment,{bundle,assessmentId:'fixture',current:'results',query:{}}));
  const summary=screen.getByRole('region',{name:'Reproducibility summary'});
  assert.equal(screen.getByRole('heading',{name:'Experiment Results'}).nextElementSibling,summary);
  const overview=within(summary);
@@ -313,11 +396,10 @@ test('Step 5 starts with a concise summary of measured work and unresolved claim
  const success=within(overview.getByRole('region',{name:'What worked'}));
  assert.ok(success.getByText('1 measurement run recorded across 2 claims.'));
  const measured=within(overview.getByRole('region',{name:'Experiments that ran'}));
- assert.equal(document.querySelector(measured.getByRole('link',{name:'Guest comparison'}).hash).tagName,'SUMMARY');
+ assert.ok(measured.getByText('Guest comparison'));
  assert.ok(measured.getByText('1 measurement run · Recorded run time 1 minute 35 seconds'));
- assert.ok(screen.getAllByText('paired · Discrepant · Recorded run time 1 minute 35 seconds').length);
  assert.ok(measured.getByText('A complete comparison requires the second workload.'));
- assert.equal(success.getByRole('link',{name:'View experiment results'}).hash,'#skill-results-evidence');
+ assert.equal(success.queryByRole('link',{name:'View experiment results'}),null);
  const gaps=within(overview.getByRole('region',{name:'Discrepancies and open claims'}));
  for (const { id, outcome, claim } of bundle.claims) {
    const label=`1 ${outcome} claim`;
@@ -362,9 +444,7 @@ test('the Step 5 summary lists every measured experiment with its recorded compl
  };
  render(React.createElement(SkillAssessment,{bundle,assessmentId:'fixture',current:'results',query:{}}));
  const measured=within(screen.getByRole('region',{name:'Experiments that ran'}));
- const row=name=>within(measured.getByRole('link',{name}).closest('li'));
- assert.deepEqual(measured.getAllByRole('link').map(link=>link.textContent),
-   ['Isolated comparison','Rate comparison','Baseline','Repeatability check']);
+ const row=name=>within(measured.getByText(name).closest('li'));
  assert.ok(row('Isolated comparison').getByText('Use the original path and complete workload.'));
  assert.equal(row('Isolated comparison').queryByText('Network namespaces'),null);
  assert.ok(row('Rate comparison').getByText('Test all rate assignments.'));
@@ -373,7 +453,8 @@ test('the Step 5 summary lists every measured experiment with its recorded compl
  assert.ok(row('Repeatability check').getByText('No additional requirements were recorded.'));
  const unrun=within(screen.getByRole('region',{name:"Experiments that didn't run"}));
  assert.ok(unrun.getByRole('heading',{name:"Why they didn't run"}));
- assert.deepEqual(unrun.getAllByRole('link').map(link=>link.textContent),['Original comparison','Full rate sweep']);
+ assert.ok(unrun.getByText('Original comparison'));
+ assert.ok(unrun.getByText('Full rate sweep'));
  assert.ok(unrun.getByText('Use the original path and complete workload.'));
  assert.ok(unrun.getByText('Reserve six hours for the complete sweep.'));
 });

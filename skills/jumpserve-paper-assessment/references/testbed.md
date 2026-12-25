@@ -48,17 +48,35 @@ when choosing the claim outcome.
 
 ## Prepare the hosted experiment environment
 
-Stage public dependencies from the isolated executor with
-`jumpserve-dependencies apt inputs/packages <package> [<package>=<version> ...]`
-or `jumpserve-dependencies fetch <https-url> inputs/<filename> --sha256 <digest>`.
+Use the dependency mirror from the isolated executor for every experiment that
+needs public inputs. Check the paper's linked repositories and supplements
+while drafting the protocol. Attempt to stage each relevant public prerequisite
+before calling it unavailable. Record the source and the returned error if
+staging fails, then continue comparisons that have the required inputs.
+
+```sh
+jumpserve-dependencies github <repository-or-tree-url> inputs/source --revision <ref>
+jumpserve-dependencies apt inputs/packages <package> [<package>=<version> ...]
+jumpserve-dependencies fetch <https-url> inputs/<filename> --sha256 <digest>
+```
+
+`github` resolves the requested branch or tag to a commit and stages that
+commit's archive and any public GitHub submodules at the commits pinned in the
+parent tree. Omit `--revision` to use the linked tree ref or the repository's
+default branch. Read `inputs/source/manifest.json` for each archive's filename,
+commit, digest and checkout path. Inspect the archives before unpacking them in
+the guest. Unpack the root archive at the source root and unpack each submodule
+into its recorded path, stripping the top-level archive directory in each case.
+Use `--no-submodules` only when the experiment does not use them.
+
 Debian staging resolves transitive packages from signed Bookworm indexes
-against the guest's installed package inventory. The dependency mirror also
-serves public Python, npm, Go and Rust registries and public GitHub source or
-release archives. Keep the resolver manifest and returned file digests with the
-private protocol evidence. A previously unknown download digest can be
-recorded at staging and must be pinned before measurement. Stage the bytes for
-other ecosystems and custom builds in the same way. Use owner-supplied
-materials when an original dependency requires credentials or a private source.
+against the guest's installed package inventory. `fetch` serves files from the
+supported package registries, language toolchain archives, GitHub and GitLab
+source archives, and Zenodo records. Resolve dependencies from the project's
+lockfile when available. Keep the manifests and file digests in private protocol
+evidence and freeze the input hashes before measurement. Use owner-supplied
+materials for sources requiring credentials or outside the mirror's supported
+hosts.
 
 Put staged Debian packages under `packages/` in the guest inputs. The guest
 installs them on its per-run writable disk before launching the experiment.
