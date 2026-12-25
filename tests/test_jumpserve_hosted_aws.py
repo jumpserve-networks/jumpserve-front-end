@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location("hosted_aws", ROOT / "scripts/jumpserve-hosted-aws.py")
 broker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(broker)
@@ -118,6 +119,102 @@ class HostedAwsTest(unittest.TestCase):
         self.assertEqual(receipt["cleanup"], "verified")
         self.assertEqual(receipt["request_id"], contract.digest(request))
         self.assertEqual(receipt["assessment_id"], assessment)
+
+    def managed_fixture(self):
+        account = "123456789012"
+        self.plan = {
+            "version": contract.RUNBOOK_VERSION, "lease_minutes": 10, "region": "us-west-2",
+            "capability": "S3RoundTrip", "revision": "2", "document_sha256": "e" * 64,
+            "inputs": {"InputBytes": "4096"},
+        }
+        entry = {key: self.plan[key] for key in ("capability", "revision", "document_sha256")}
+        entry.update(regions=["us-west-2"], inputs=["InputBytes"], services=["s3"])
+        request, protocol = self.frozen_request()
+        (self.directory / "request.json").write_bytes(request)
+        (self.directory / "protocol.json").write_bytes(protocol)
+        return account, entry, contract.digest(request)
+
+    def test_managed_experiment_runs_a_frozen_document_and_preserves_raw_observations(self):
+        account, entry, request_id = self.managed_fixture()
+        runbooks = broker.runbooks
+        document = runbooks.DOCUMENT_PREFIX + entry["capability"]
+        execution = str(uuid4())
+        assessment = str(uuid4())
+        calls = []
+
+        def ssm(region, operation, **params):
+            calls.append(operation)
+            self.assertEqual(region, "us-west-2")
+            if operation == "describe-document":
+                self.assertEqual(params, {"Name": document, "DocumentVersion": "2"})
+                return {"Document": {"Name": document, "Owner": account, "DocumentVersion": "2",
+                                     "DocumentType": "Automation", "Status": "Active",
+                                     "HashType": "Sha256", "Hash": entry["document_sha256"]}}
+            if operation == "start-automation-execution":
+                self.assertEqual(params["DocumentName"], document)
+                self.assertEqual(params["DocumentVersion"], "2")
+                self.assertEqual(params["Parameters"]["JumpServeAssessment"], [assessment])
+                self.assertEqual(params["Parameters"]["JumpServeRequest"], [request_id])
+                self.assertEqual(params["Parameters"]["InputBytes"], ["4096"])
+                self.assertNotIn("AutomationAssumeRole", params["Parameters"])
+                self.assertTrue((self.directory / "lease" / "state.json").is_file())
+                return {"AutomationExecutionId": execution}
+            self.assertEqual(operation, "get-automation-execution")
+            self.assertEqual(params, {"AutomationExecutionId": execution})
+            return {"AutomationExecution": {
+                "AutomationExecutionId": execution, "DocumentName": document, "DocumentVersion": "2",
+                "Parameters": {"JumpServeRequest": [request_id]}, "AutomationExecutionStatus": "Success",
+                "Outputs": {"Observe.PutMilliseconds": ["0.000000"], "Cleanup.Verified": ["true"], "Internal": ["omit"]},
+            }}
+
+        with patch.object(runbooks, "load_catalog", return_value=(account, [entry])), \
+                patch.object(runbooks, "configure_profile"), patch.object(runbooks, "ssm", side_effect=ssm):
+            broker.execute(self.directory, assessment, self.paper, time.time() + 650, recover=False)
+            broker.execute(self.directory, assessment, self.paper, time.time() + 650, recover=True)
+
+        receipt = json.loads((self.directory / "receipt.json").read_bytes())
+        self.assertEqual(receipt["status"], "completed")
+        self.assertEqual(receipt["cleanup"], "verified")
+        self.assertEqual(receipt["workloads"][0]["observations"], {"Observe.PutMilliseconds": ["0.000000"]})
+        self.assertEqual(calls, ["describe-document", "start-automation-execution",
+                                 "get-automation-execution", "get-automation-execution"])
+
+    def test_managed_experiments_cannot_choose_a_role_or_change_the_registered_revision(self):
+        account, entry, _ = self.managed_fixture()
+        self.plan["inputs"]["AutomationAssumeRole"] = "arbitrary"
+        with self.assertRaisesRegex(ValueError, "bounded string inputs"):
+            self.frozen_request()
+        with patch.object(broker.runbooks, "load_catalog", return_value=(account, [{**entry, "revision": "3"}])), \
+                patch.object(broker.runbooks, "configure_profile") as profile:
+            broker.execute(self.directory, str(uuid4()), self.paper, time.time() + 650, recover=False)
+            profile.assert_not_called()
+        receipt = json.loads((self.directory / "receipt.json").read_bytes())
+        self.assertEqual(receipt["status"], "blocked")
+        self.assertEqual(receipt["cleanup"], "no_lease")
+
+    def test_managed_recovery_cancels_a_running_execution_without_replaying_it(self):
+        account, entry, request_id = self.managed_fixture()
+        document = broker.runbooks.DOCUMENT_PREFIX + entry["capability"]
+        execution = str(uuid4())
+        lease = self.directory / "lease"
+        lease.mkdir()
+        (lease / "state.json").write_bytes(contract.json_bytes({
+            "account": account, "request": request_id, "region": "us-west-2", "document": document,
+            "revision": "2", "execution": execution,
+        }))
+        result = {"AutomationExecution": {
+            "AutomationExecutionId": execution, "DocumentName": document, "DocumentVersion": "2",
+            "Parameters": {"JumpServeRequest": [request_id]}, "AutomationExecutionStatus": "InProgress",
+        }}
+        with patch.object(broker.runbooks, "load_catalog", return_value=(account, [entry])), \
+                patch.object(broker.runbooks, "configure_profile"), \
+                patch.object(broker.runbooks, "ssm", return_value=result) as ssm:
+            broker.execute(self.directory, str(uuid4()), self.paper, time.time() + 650, recover=True)
+        self.assertEqual([call.args[1] for call in ssm.call_args_list],
+                         ["get-automation-execution", "stop-automation-execution"])
+        receipt = json.loads((self.directory / "receipt.json").read_bytes())
+        self.assertEqual(receipt["status"], "incomplete")
+        self.assertEqual(receipt["cleanup"], "pending")
 
     def test_raw_streams_keep_their_bytes_and_an_overrun_is_explicit(self):
         code = "import sys; sys.stdout.buffer.write(b'hello\\x00'); sys.stderr.buffer.write(b'info')"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit a frozen, peer-only EC2 experiment to the hosted coordinator."""
+"""Submit a frozen AWS experiment to the hosted coordinator."""
 
 import argparse
 import base64
@@ -15,9 +15,12 @@ import time
 
 EXCHANGE = Path("/aws-testbed")
 VERSION = "jumpserve-hosted-aws-v1"
+RUNBOOK_VERSION = "jumpserve-hosted-aws-runbook-v1"
 IDENTIFIER = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,39}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+")
+RUNBOOK_REVISION = re.compile(r"[1-9][0-9]{0,8}")
+RUNBOOK_INPUT = re.compile(r"Input[A-Za-z0-9]{1,40}")
 INSTANCE_AMIS = {
     "t3.small": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
     "t3.medium": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
@@ -28,6 +31,7 @@ MAX_PLAN = 96 * 1024
 MAX_REQUEST = 140 * 1024
 MAX_RESULT = 6 * 1024 * 1024
 MAX_PROTOCOL = 2_000_000
+MAX_CAPABILITIES = 64 * 1024
 
 
 def file_bytes(path, maximum):
@@ -65,11 +69,27 @@ def atomic_write(path, data):
 
 def read_plan(data):
     plan = json.loads(data)
-    if not isinstance(plan, dict) or set(plan) != {"version", "lease_minutes", "nodes", "links"} or plan["version"] != VERSION:
-        raise ValueError("Use a versioned hosted AWS plan with nodes, links, and a lease duration.")
-    minutes = plan["lease_minutes"]
+    if not isinstance(plan, dict):
+        raise ValueError("Use a versioned hosted AWS experiment plan.")
+    minutes = plan.get("lease_minutes")
     if type(minutes) is not int or not 5 <= minutes <= 45:
         raise ValueError("A hosted AWS lease must last between 5 and 45 minutes.")
+    if plan.get("version") == RUNBOOK_VERSION:
+        fields = {"version", "lease_minutes", "region", "capability", "revision", "document_sha256", "inputs"}
+        if (set(plan) != fields or not identifier(plan["capability"]) or
+                not isinstance(plan["region"], str) or not REGION.fullmatch(plan["region"]) or
+                not isinstance(plan["revision"], str) or not RUNBOOK_REVISION.fullmatch(plan["revision"]) or
+                not isinstance(plan["document_sha256"], str) or not DIGEST.fullmatch(plan["document_sha256"])):
+            raise ValueError("Select a published AWS capability, exact revision, document hash, and Region.")
+        inputs = plan["inputs"]
+        if (not isinstance(inputs, dict) or len(inputs) > 16 or any(
+                not RUNBOOK_INPUT.fullmatch(name) or not isinstance(value, str) or
+                not 1 <= len(value.encode("utf-8")) <= 1024 or any(ord(char) < 32 for char in value)
+                for name, value in inputs.items())):
+            raise ValueError("Supply bounded string inputs declared by the AWS capability.")
+        return plan
+    if set(plan) != {"version", "lease_minutes", "nodes", "links"} or plan["version"] != VERSION:
+        raise ValueError("Use a versioned hosted AWS plan with nodes, links, and a lease duration.")
     nodes = plan["nodes"]
     if not isinstance(nodes, list) or not 1 <= len(nodes) <= 4:
         raise ValueError("Request one to four EC2 endpoints per experiment lease.")
@@ -106,7 +126,7 @@ def read_plan(data):
 
 def request_bytes(protocol, experiment, plan):
     if not identifier(experiment) or len(plan) > MAX_PLAN:
-        raise ValueError("Use a protocol experiment ID and a bounded EC2 plan.")
+        raise ValueError("Use a protocol experiment ID and a bounded AWS plan.")
     read_plan(plan)
     return json_bytes({
         "version": VERSION, "experiment_id": experiment, "protocol_sha256": digest(protocol),
@@ -164,13 +184,23 @@ def submit(protocol_path, experiment, plan_path, output, wait_seconds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list-managed", action="store_true", help="List managed AWS experiment capabilities.")
     parser.add_argument("--protocol", type=Path, default=Path("experiment-protocol.json"))
-    parser.add_argument("--experiment", required=True)
-    parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--experiment")
+    parser.add_argument("--plan", type=Path)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--wait-seconds", type=int, default=2700)
     args = parser.parse_args()
     try:
+        if args.list_managed:
+            path = EXCHANGE / "responses" / "capabilities.json"
+            try:
+                sys.stdout.buffer.write(file_bytes(path, MAX_CAPABILITIES))
+            except FileNotFoundError:
+                print("[]")
+            return 0
+        if not all((args.experiment, args.plan, args.output)):
+            parser.error("--experiment, --plan, and --output are required to submit a plan")
         if not 0 <= args.wait_seconds <= 3600:
             raise ValueError("Use a bounded wait in seconds.")
         return submit(args.protocol, args.experiment, args.plan, args.output, args.wait_seconds)

@@ -1,4 +1,4 @@
-"""Coordinator-side provisioning for frozen, peer-only EC2 experiments."""
+"""Coordinator-side provisioning for frozen AWS experiments."""
 
 import argparse
 import base64
@@ -23,6 +23,7 @@ SKILL = Path(__file__).resolve().parents[1] / "skills/jumpserve-paper-assessment
 sys.path.insert(0, str(SKILL))
 import aws_testbed as aws  # noqa: E402
 import hosted_aws_testbed as contract  # noqa: E402
+import jumpserve_hosted_aws_runbooks as runbooks  # noqa: E402
 
 PROFILE = "jumpserve-hosted-experiment"
 CONTROL_REGION = "us-east-1"
@@ -310,10 +311,13 @@ def execute(directory, assessment, paper_sha, deadline, recover):
     protocol = contract.file_bytes(directory / "protocol.json", contract.MAX_PROTOCOL)
     request, plan = contract.read_request(envelope, protocol, paper_sha)
     request_id = contract.digest(envelope)
-    status, reason = "blocked", None
-    configure_profile(directory)
+    status, reason, cleanup = "blocked", None, None
+    managed = plan["version"] == contract.RUNBOOK_VERSION
     try:
-        if recover:
+        if managed:
+            status, reason, cleanup = runbooks.execute(directory, plan, assessment, request_id, deadline, recover)
+        elif recover:
+            configure_profile(directory)
             if cleanup_state(directory) == "pending":
                 with aws.lock(directory / "lease"):
                     state = json.loads((directory / "lease" / "state.json").read_bytes())
@@ -322,6 +326,7 @@ def execute(directory, assessment, paper_sha, deadline, recover):
                     aws.cleanup(directory / "lease", state)
             reason = "The previous AWS attempt was interrupted. Its lease was reconciled without replaying the workload."
         else:
+            configure_profile(directory)
             placement = check_regions(plan["nodes"])
             coordinator = coordinator_ipv4()
             key = directory / "identity"
@@ -335,7 +340,7 @@ def execute(directory, assessment, paper_sha, deadline, recover):
                 stacks.append(node["region"] + "=" + str(path))
             minutes = min(plan["lease_minutes"], int((deadline - time.time()) // 60))
             if minutes < 5:
-                raise ValueError("The remaining assessment time cannot accommodate a new AWS lease.")
+                raise ValueError(runbooks.DEADLINE_REASON)
             args = argparse.Namespace(assessment_id=assessment, stack=stacks, ttl_minutes=minutes, profile=PROFILE,
                                       scope=aws.HOSTED_SCOPE, driver=[sys.executable, "-B", str(Path(__file__).resolve()),
                                                                      "workloads", str(directory)])
@@ -345,17 +350,21 @@ def execute(directory, assessment, paper_sha, deadline, recover):
                 failure = directory / "workload-failure.json"
                 reason = (json.loads(failure.read_bytes())["reason"] if failure.is_file() else
                           "At least one endpoint workload failed. Consult the retained observations and exit statuses.")
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as error:
         reason = failure_reason(error)
         status = "incomplete" if (directory / "ready.json").is_file() else "blocked"
         print(reason, file=sys.stderr)
-    cleanup = cleanup_state(directory)
+    if cleanup is None:
+        if managed:
+            cleanup = "pending" if (directory / "lease" / "state.json").is_file() else "no_lease"
+        else:
+            cleanup = cleanup_state(directory)
     if cleanup == "pending":
         status = "incomplete"
     result = {"version": contract.VERSION, "request_id": request_id, "experiment_id": request["experiment_id"],
               "protocol_sha256": request["protocol_sha256"], "assessment_id": assessment, "status": status,
               "plan_sha256": contract.digest(base64.b64decode(request["plan"])), "reason": reason, "cleanup": cleanup}
-    if status == "blocked" and cleanup == "no_lease" and reason == "The remaining assessment time cannot accommodate a new AWS lease.":
+    if status == "blocked" and cleanup == "no_lease" and reason == runbooks.DEADLINE_REASON:
         result["deferred_deadline_ms"] = round(deadline * 1000)
     for field in ("ready", "workloads"):
         path = directory / f"{field}.json"
@@ -366,7 +375,16 @@ def execute(directory, assessment, paper_sha, deadline, recover):
 
 def main():
     os.umask(0o077)
-    action, name, *args = sys.argv[1:]
+    action, *arguments = sys.argv[1:]
+    if action == "catalog":
+        try:
+            _, entries = runbooks.load_catalog()
+            sys.stdout.buffer.write(contract.json_bytes(entries))
+            return 0
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
+    name, *args = arguments
     directory = Path(name)
     if action == "workloads":
         plan = contract.read_plan(base64.b64decode(json.loads((directory / "request.json").read_bytes())["plan"]))

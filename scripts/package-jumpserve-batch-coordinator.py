@@ -14,6 +14,7 @@ FILES = (
     "scripts/jumpserve-synthetic-ec2-worker.mjs", "scripts/jumpserve-synthetic-ec2.py",
     "scripts/jumpserve-assessment-checkpoint.py",
     "scripts/jumpserve-hosted-aws.py", "scripts/jumpserve-hosted-aws-exchange.py",
+    "scripts/jumpserve_hosted_aws_runbooks.py",
     "scripts/jumpserve-collect-worker-output.py",
     "scripts/run-jumpserve-synthetic-batch.mjs",
     "scripts/jumpserve-training-batch@.service", "scripts/run-jumpserve-training-batch.py",

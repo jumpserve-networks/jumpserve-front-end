@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile
 CASE = Path("case")
 LIMIT = 140 * 1024
 RECEIPT_LIMIT = 6 * 1024 * 1024
+CATALOG_LIMIT = 64 * 1024
 TOKEN = re.compile(r"[a-f0-9]{64}")
 
 
@@ -27,10 +28,27 @@ def read_file(path, limit):
     return contents
 
 
+def write_file(path, data):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def main():
     root = CASE / "hosted-aws"
     inbox, outbox = root / "requests", root / "responses"
     action, *args = sys.argv[1:]
+    if action == "catalog" and not args:
+        data = sys.stdin.buffer.read(CATALOG_LIMIT + 1)
+        if len(data) > CATALOG_LIMIT or not isinstance(json.loads(data), list):
+            raise ValueError("Expected a bounded AWS capability catalog.")
+        write_file(outbox / "capabilities.json", data)
+        return
     if action == "list" and not args:
         pending = (path.stem for path in inbox.iterdir()
                    if path.suffix == ".json" and TOKEN.fullmatch(path.stem) and
@@ -57,14 +75,7 @@ def main():
         if len(data) > limit or identity != args[0]:
             raise ValueError("The AWS exchange file exceeds its limit or has the wrong identity.")
         directory = inbox if action == "reopen" else outbox
-        with NamedTemporaryFile(dir=directory, delete=False) as stream:
-            temporary = Path(stream.name)
-            try:
-                stream.write(data)
-                stream.close()
-                temporary.replace(directory / name)
-            finally:
-                temporary.unlink(missing_ok=True)
+        write_file(directory / name, data)
         if action == "reopen":
             (outbox / name).unlink(missing_ok=True)
     else:

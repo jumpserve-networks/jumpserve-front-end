@@ -311,6 +311,11 @@ bound to the leased peer addresses. The coordinator retains the request and
 receipt in its private assessment workspace. The Generator can use live
 observations to calibrate a separate Linux emulation run.
 
+Managed AWS service experiments use versioned Systems Manager Automation
+documents in a separate member account. The same exchange exposes the
+coordinator's configured capability catalog and returns private receipts. See
+[managed AWS account setup](https://github.com/jumpserve-networks/jumpserve-infra/blob/main/docs/assessment-managed-aws.md).
+
 ### Resume uploaded assessments
 
 The uploaded-assessment coordinator copies changed workspace files to a private

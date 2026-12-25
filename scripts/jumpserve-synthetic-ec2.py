@@ -542,6 +542,16 @@ class HostedAwsExchange:
             return deadline
         return None
 
+    def publish_catalog(self):
+        if not os.environ.get("JUMPSERVE_AWS_RUNBOOK_CATALOG"):
+            return
+        try:
+            result = subprocess.run([sys.executable, "-B", str(HOSTED_AWS), "catalog"],
+                                    capture_output=True, check=True, timeout=min(10, self.remaining()))
+            self.transfer("catalog", data=result.stdout)
+        except (OSError, subprocess.SubprocessError):
+            print("The managed AWS capability catalog could not be published.", file=sys.stderr)
+
     def reopen_deferred_requests(self):
         if not self.config.get("extension_budget"):
             return
@@ -639,6 +649,7 @@ def run_checkpointed_worker(argv, command, stage, instance, remaining):
             if ssh_command(argv, folders, min(25, remaining())):
                 raise checkpoint.CheckpointError("Could not open the hosted AWS experiment exchange.")
             exchange = HostedAwsExchange(argv, stage, config, remaining)
+            exchange.publish_catalog()
             exchange.reopen_deferred_requests()
 
         def service():
