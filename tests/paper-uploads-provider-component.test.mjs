@@ -223,7 +223,6 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  let latest_activity;
  let worker_summary;
  let history = [];
- let olderHistoryReads = 0;
  const historyTime = id => new Date(Date.parse(started) + id * 1000).toISOString();
  t.mock.method(globalThis, 'fetch', async (path, options) => {
    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
@@ -244,15 +243,11 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    assert.equal(url.searchParams.get('assessment_id'), assessmentId);
    assert.equal(options.cache, 'no-store');
    if (action === 'worker-history') {
-     const after = Number(url.searchParams.get('after'));
-     if (url.searchParams.has('before')) {
-       assert.equal(url.searchParams.get('before'), '3');
-       olderHistoryReads++;
-       return Response.json({ entries: [{ id: 2, status: 'running', at: historyTime(2) },
-         { id: 1, status: 'queued', at: historyTime(1) }], hasMore: false });
-     }
-     const entries = history.filter(entry => entry.id > after);
-     return Response.json(after ? { entries, hasMore: false } : { entries: entries.reverse(), hasMore: entries.length > 0 });
+     const page = url.searchParams.get('page');
+     assert.match(page, /^\d+$/);
+     const offset = Number(page) * 5;
+     const ordered = history.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);
+     return Response.json({ entries: ordered.slice(offset, offset + 5), hasMore: offset + 5 < ordered.length });
    }
    if (action === 'title') {
      titleReads++;
@@ -261,7 +256,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
    progressReads++;
    if (!currentStatus || detailError) return Response.json({}, {status:503});
    return Response.json({status:currentStatus, requested_at:started, started_at:started, finished_at:null,
-     milestones:{provisioning:started, generating:started}, worker_heartbeat_at, latest_activity, max_experiment_minutes:2880,
+     milestones:{provisioning:historyTime(4), generating:historyTime(3)}, worker_heartbeat_at, latest_activity, max_experiment_minutes:2880,
      worker_summary, worker_summary_current: Boolean(worker_summary)});
  });
  const polls = new Map();
@@ -368,18 +363,25 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  await act(async () => poll());
  assert.ok(screen.getByText('Status is temporarily unavailable. Retrying…'));
  currentStatus = 'running';
- history = Array.from({ length: 10 }, (_, index) => ({
-   id: index + 3, status: index === 9 ? 'codex_started' : 'checkpoint_saved', at: historyTime(index + 3),
- }));
+ history = [
+   { id: 1, status: 'queued', at: historyTime(1) },
+   { id: 2, status: 'running', at: historyTime(2) },
+   ...Array.from({ length: 9 }, (_, index) => ({ id: index + 3, status: 'checkpoint_saved', at: historyTime(index + 3) })),
+   { id: 12, status: 'codex_started', at: historyTime(6.5) },
+ ];
  const readsBeforeRunning = progressReads;
  await act(async () => poll());
  assert.equal(progressReads - readsBeforeRunning, 1);
  assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
  const timeline = screen.getByRole('region',{name:'Assessment timeline'});
- assert.ok(await within(timeline).findByText('4 hours 34 minutes 11 seconds elapsed'));
- assert.ok(within(timeline).getByText('48 hours'));
- assert.equal(timeline.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
- assert.equal(timeline.querySelectorAll('time').length, 4);
+ const overview = within(timeline).getByRole('heading', { name: 'Current stage' }).parentElement.parentElement;
+ assert.ok(within(overview).getByText('Running the Generator'));
+ assert.ok(await within(overview).findByText('4 hours 34 minutes 11 seconds elapsed'));
+ assert.ok(within(overview).getByText('48 hours'));
+ const stages = within(timeline).getByText('Run stages').closest('details');
+ assert.equal(stages.open, false);
+ assert.equal(stages.querySelector('[aria-current="step"] span').textContent, 'Running the Generator');
+ assert.deepEqual([...stages.querySelectorAll('time')].map(time => time.dateTime), [started, started, historyTime(3), historyTime(4)]);
  assert.ok(within(notice).getByText('Running the Generator'));
  const workerHistory = screen.getByRole('region', { name: 'Worker activity history' });
  const previousHistory = within(workerHistory).getByRole('button', { name: 'Previous' });
@@ -387,16 +389,15 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const visibleHistoryTimes = () => [...workerHistory.querySelectorAll('time')].map(time => time.dateTime);
  assert.equal(previousHistory.disabled, true);
  assert.equal(nextHistory.disabled, false);
- assert.ok(within(workerHistory).getByText('Started the Generator'));
- assert.deepEqual(visibleHistoryTimes(), [12, 11, 10, 9, 8].map(historyTime));
- await act(async () => fireEvent.click(nextHistory));
- assert.deepEqual(visibleHistoryTimes(), [7, 6, 5, 4, 3].map(historyTime));
- assert.equal(olderHistoryReads, 0);
- await act(async () => fireEvent.click(nextHistory));
  assert.ok(within(workerHistory).getByText('Queued for a worker'));
- assert.deepEqual(visibleHistoryTimes(), [2, 1].map(historyTime));
+ assert.deepEqual(visibleHistoryTimes(), [1, 2, 3, 4, 5].map(historyTime));
+ await act(async () => fireEvent.click(nextHistory));
+ assert.ok(within(workerHistory).getByText('Started the Generator'));
+ assert.deepEqual(visibleHistoryTimes(), [6, 6.5, 7, 8, 9].map(historyTime));
+ await act(async () => fireEvent.click(nextHistory));
+ assert.deepEqual(visibleHistoryTimes(), [10, 11].map(historyTime));
  assert.equal(nextHistory.disabled, true);
- assert.equal(olderHistoryReads, 1);
+ await act(async () => fireEvent.click(previousHistory));
  worker_heartbeat_at = new Date(now - 1000).toISOString();
  latest_activity = { kind:'command_started', at:worker_heartbeat_at };
  history.push({ id: 13, status: 'command_started', at: worker_heartbeat_at },
@@ -405,24 +406,29 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  const heartbeat = screen.getByRole('complementary', { name: 'Worker heartbeat' });
  assert.ok(within(heartbeat).getByText('Fresh'));
  assert.equal(timeline.contains(heartbeat), false);
- assert.ok(within(timeline).getByText('Started a command'));
- assert.equal(within(timeline).getByText('Started a command').nextElementSibling.dateTime, latest_activity.at);
- assert.deepEqual(visibleHistoryTimes(), [2, 1].map(historyTime));
- await act(async () => fireEvent.click(previousHistory));
- assert.deepEqual(visibleHistoryTimes(), [7, 6, 5, 4, 3].map(historyTime));
- await act(async () => fireEvent.click(previousHistory));
- assert.equal(previousHistory.disabled, true);
+ assert.equal(Boolean(within(timeline).queryByRole('heading', { name: 'Latest worker activity' })), false);
+ assert.deepEqual(visibleHistoryTimes(), [6, 6.5, 7, 8, 9].map(historyTime));
+ await act(async () => fireEvent.click(nextHistory));
+ assert.deepEqual(visibleHistoryTimes(), [historyTime(10), historyTime(11), worker_heartbeat_at, worker_heartbeat_at]);
  assert.deepEqual([...workerHistory.querySelectorAll('li span')].map(element => element.textContent),
-   ['Finished a command', 'Started a command', 'Started the Generator', 'Saved a checkpoint', 'Saved a checkpoint']);
- assert.equal(workerHistory.querySelector('time').dateTime, worker_heartbeat_at);
+   ['Saved a checkpoint', 'Saved a checkpoint', 'Started a command', 'Finished a command']);
+ assert.equal(within(workerHistory).getByText('Started a command').nextElementSibling.dateTime, latest_activity.at);
+ const earlierTask = new Date(now - 2000).toISOString();
  worker_summary = { at: worker_heartbeat_at, task: 'generating', claims_identified: 5, claims_identified_at: started,
-   protocol_frozen_at: started, campaigns: [{ experiment: 2, planned: 12, trial: 5, completed: 4, state: 'running',
-     at: worker_heartbeat_at, last_completed_at: worker_heartbeat_at }] };
+   protocol_frozen_at: started, campaigns: [
+     { experiment: 2, planned: 12, trial: 5, completed: 4, state: 'running', at: worker_heartbeat_at, last_completed_at: worker_heartbeat_at },
+     { experiment: 3, planned: 2, trial: 1, completed: 0, state: 'running', at: earlierTask, last_completed_at: null },
+   ] };
  await act(async () => poll());
- assert.ok(within(timeline).getByText('Working on'));
- assert.ok(within(timeline).getByText('Running experiment 2, trial 5 of 12'));
- assert.ok(within(timeline).getByText('Froze the experiment protocol'));
- assert.ok(within(timeline).getByText('Experiment 2 · Evidence saved for 4 of 12 trials'));
+ assert.ok(within(overview).getByRole('heading', { name: 'Working on' }));
+ assert.ok(within(overview).getByText('Running experiment 2, trial 5 of 12'));
+ assert.deepEqual([...overview.querySelectorAll('time')].map(time => time.dateTime), [earlierTask, worker_heartbeat_at]);
+ const completedMilestones = within(timeline).getByRole('heading', { name: 'Completed milestones' }).parentElement;
+ assert.ok(within(completedMilestones).getByText('Identified 5 primary claims'));
+ assert.ok(within(completedMilestones).getByText('Froze the experiment protocol'));
+ assert.ok(within(completedMilestones).getByText('Experiment 2 · Evidence saved for 4 of 12 trials'));
+ assert.deepEqual([...completedMilestones.querySelectorAll('time')].map(time => time.dateTime), [started, started, worker_heartbeat_at]);
+ assert.deepEqual(within(timeline).queryAllByRole('heading', { name: /^(Worker summary|Run progress)$/ }), []);
  worker_summary = { ...worker_summary, task: 'repairing_report' };
  await act(async () => poll());
  assert.ok(within(timeline).getByText('Repairing the assessment report'));
@@ -450,6 +456,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.deepEqual(destinations, [progressPath]);
  assert.ok(screen.getByRole('region',{name:'Assessment timeline'}));
  assert.ok(within(workerHistory).getByText('Saved the assessment'));
+ await act(async () => fireEvent.click(previousHistory));
  assert.ok(within(workerHistory).getByText('Started the Generator'));
  assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(polls.size, 0);
@@ -460,6 +467,33 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  assert.equal(titleReads, 1);
  await click('Dismiss assessment status for Saved paper');
  assert.equal(screen.queryByRole('heading',{name:'Assessment complete'}), null);
+});
+
+test('opening Step 1 for an already completed assessment shows its history without a notification', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const requested = '2026-12-15T12:00:00Z';
+ const finished = '2026-12-15T12:05:00Z';
+ globalThis.__uploadRouter = { refresh() {} };
+ t.mock.method(globalThis, 'fetch', async path => {
+   const action = new URL(path, window.location.origin).searchParams.get('action');
+   if (action === 'worker-history') {
+     return Response.json({ entries: [{ id: 1, status: 'completed', at: finished }], hasMore: false });
+   }
+   assert.equal(action, 'progress');
+   return Response.json({ status: 'completed', requested_at: requested, started_at: requested,
+     finished_at: finished, milestones: { generating: requested } });
+ });
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, status: 'completed', hosted: true, paper: { title: 'Previously completed paper' },
+ })));
+ assert.ok(screen.getByText('Assessment complete.'));
+ assert.equal(Boolean(screen.queryByRole('complementary', { name: 'Paper notifications' })), false);
+ const timeline = await screen.findByRole('region', { name: 'Assessment timeline' });
+ assert.ok(await within(timeline).findByText('5 minutes 0 seconds elapsed'));
+ const history = screen.getByRole('region', { name: 'Worker activity history' });
+ assert.ok(await within(history).findByText('Saved the assessment'));
+ assert.equal(Boolean(screen.queryByRole('complementary', { name: 'Paper notifications' })), false);
 });
 
 test('a verified PDF has a disabled start and no device handoff when hosted starts are unavailable', () => {
@@ -495,12 +529,13 @@ test('a public viewer sees live milestones and opens the completed assessment wi
    assessmentId, viewerId, initialProgress: { ...next, status: 'queued', started_at: null, milestones: {} }, title: 'Public networking paper',
  }));
  assert.ok(screen.getByRole('heading', { name: 'Public networking paper' }));
- assert.ok(screen.getByText('Queued for a worker'));
+ const stage = screen.getByRole('heading', { name: 'Current stage' }).parentElement;
+ assert.ok(within(stage).getByText('Queued for a worker'));
  assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(screen.queryByRole('link', { name: 'Download source PDF' }), null);
  assert.equal(screen.queryByRole('button', { name: 'Start assessment' }), null);
  await act(async () => poll());
- assert.ok(screen.getByText('Running the Generator'));
+ assert.ok(within(stage).getByText('Running the Generator'));
  assert.ok(screen.getByRole('complementary', { name: 'Worker heartbeat' }));
  next = { ...next, status: 'completed', finished_at: at };
  await act(async () => poll());
@@ -523,8 +558,10 @@ test('an already verified PDF can start on the hosted queue from Step 1', async 
      starts.push(JSON.parse(options.body));
      return Response.json({ status: 'queued' });
    }
-   return String(path).includes('action=title') ? Response.json({ title: 'Previously uploaded paper' })
-     : Response.json({ status: 'queued', requested_at: new Date().toISOString(), milestones: {} });
+   const action = new URL(path, window.location.origin).searchParams.get('action');
+   if (action === 'title') return Response.json({ title: 'Previously uploaded paper' });
+   if (action === 'worker-history') return Response.json({ entries: [], hasMore: false });
+   return Response.json({ status: 'queued', requested_at: new Date().toISOString(), milestones: {} });
  });
  render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
    assessmentId, ownerId, source, status: null, hosted: true,
