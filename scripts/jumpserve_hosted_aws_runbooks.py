@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
-from uuid import NAMESPACE_OID, UUID, uuid5
+from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 
 import aws_testbed as aws
 import hosted_aws_testbed as contract
@@ -58,15 +58,16 @@ def load_catalog():
 
 def configure_profile(directory, account, region):
     config = directory / "managed-aws-config"
+    session = f"JumpServeManaged-{uuid4().hex}"
     contract.atomic_write(config, (
         f"[profile {PROFILE}]\nrole_arn = arn:aws:iam::{account}:role/{ROLE}\n"
-        f"credential_source = Ec2InstanceMetadata\nregion = {region}\n"
+        f"credential_source = Ec2InstanceMetadata\nregion = {region}\nrole_session_name = {session}\n"
     ).encode())
     os.environ["AWS_CONFIG_FILE"] = str(config)
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
     identity = aws.aws(PROFILE, region, "sts", "get-caller-identity")
-    prefix = f"arn:aws:sts::{account}:assumed-role/{ROLE}/"
-    if identity.get("Account") != account or not identity.get("Arn", "").startswith(prefix):
+    expected = f"arn:aws:sts::{account}:assumed-role/{ROLE}/{session}"
+    if identity.get("Account") != account or identity.get("Arn") != expected:
         raise ValueError("The AWS credentials do not belong to the configured experiment account and role.")
 
 

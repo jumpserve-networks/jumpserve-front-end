@@ -2,7 +2,9 @@
 
 import importlib.util
 import base64
+from configparser import ConfigParser
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -191,6 +193,24 @@ class HostedAwsTest(unittest.TestCase):
         receipt = json.loads((self.directory / "receipt.json").read_bytes())
         self.assertEqual(receipt["status"], "blocked")
         self.assertEqual(receipt["cleanup"], "no_lease")
+
+    def test_managed_requests_verify_a_fresh_named_role_session(self):
+        runbooks = broker.runbooks
+        account = "123456789012"
+        sessions = []
+
+        def identity(profile, region, service, operation):
+            self.assertEqual((profile, region, service, operation), (runbooks.PROFILE, "us-west-2", "sts", "get-caller-identity"))
+            options = ConfigParser()
+            options.read(os.environ["AWS_CONFIG_FILE"])
+            session = options[f"profile {profile}"]["role_session_name"]
+            sessions.append(session)
+            return {"Account": account, "Arn": f"arn:aws:sts::{account}:assumed-role/{runbooks.ROLE}/{session}"}
+
+        with patch.dict(os.environ), patch.object(broker.aws, "aws", side_effect=identity):
+            runbooks.configure_profile(self.directory, account, "us-west-2")
+            runbooks.configure_profile(self.directory, account, "us-west-2")
+        self.assertEqual(len(set(sessions)), 2)
 
     def test_managed_recovery_cancels_a_running_execution_without_replaying_it(self):
         account, entry, request_id = self.managed_fixture()
