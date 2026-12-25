@@ -225,8 +225,11 @@ only into the isolated experiment executor and its capability probe. Guest
 workloads have no network interface and receive only their staged trial files.
 Each hosted Generator can stage public dependencies through its own read-only
 dependency mirror. The mirror has no case mounts or model credentials, and
-its upstream sources are restricted to dependency registries and public code
-archives. The executor and guest retain isolated experiment networking. A
+its upstream sources are restricted to supported registries and public archive
+hosts. `jumpserve-dependencies github` stages public repositories and their
+pinned GitHub submodule archives with a commit and checksum manifest. Generators
+use the mirror during setup for both emulated and AWS experiments. The executor
+and guest retain isolated experiment networking. A
 writable guest disk is discarded after a run requiring package installation
 or a setup script. Qualify the launcher and collection pipeline before
 publishing the exact campaign protocol bytes.

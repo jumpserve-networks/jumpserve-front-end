@@ -45,6 +45,15 @@ same assessment steps. Record the [guidance version](instruction-loading.md) in
   and evidence digests. Keep values extracted from the paper as
   reference values in `paper_value`. Leave `runs` empty if no trial produced
   eligible measurements and use the claim findings to explain coverage.
+  When fresh measurements match an original chart or graph, visually inspect
+  the original PDF and record that figure in `paper.figures`. Give it a unique
+  `id`, its printed figure or panel `label`, its one-based PDF `page`, and a
+  `crop` of `[left, top, right, bottom]` as fractions of the displayed page
+  width and height measured from its top left. Include axes and legends in the
+  crop. Set `paper_figure_id` on the corresponding run measurements only when
+  the figure shows the same metric and comparable conditions. Omit the link
+  for values taken only from text or tables, or when the figure or crop cannot
+  be verified. Keep the original figure in the source PDF.
   For each experiment or source comparison linked to a discrepant, inconclusive,
   or untested claim, add a `claim_evidence` entry with that `claim_id` and a
   `summary` of at most 15 words. In everyday language, identify the check and

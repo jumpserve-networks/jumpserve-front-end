@@ -331,7 +331,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
         const remaining = input.deadline === undefined ? timeoutMs : expiresAt - Date.now();
         if (remaining < 1) throw new Error('The assessment deadline elapsed before Codex started.');
         const timedPrompt = isGenerator ? `${prompt}\n` +
-          (mirrorUrl ? 'Use jumpserve-dependencies apt or fetch to stage public dependencies without requesting approval. Run setup and the selected launcher in the offline guest before freezing campaign inputs. Keep case data and dependency identities in private evidence.\n'
+          (mirrorUrl ? 'Use jumpserve-dependencies github for public GitHub repositories and pinned submodules, apt for Debian packages, or fetch for public dependency files. Invoke these tools as soon as the paper identifies a public prerequisite. Before declaring it unavailable, record the source, attempted acquisition and exact error. Stage and qualify the selected launcher before freezing campaign inputs. Keep case data and dependency identities in private evidence.\n'
             : isolatedNetwork && canStageDependencies ? 'Public dependency staging is unavailable. Use installed tools and supplied assets, and record any remaining dependency blockers.\n' : '') +
           `This worker ends the Codex session at ${new Date(expiresAt).toISOString()} (UTC). Check the UTC clock before starting long work. ` +
           'Reserve time to finish, validate, and hand off the bundle before the deadline. ' +

@@ -1,25 +1,23 @@
-import Link from "next/link";
-import type { MaterialsReceipt } from "@/lib/assessment-materials";
 import { assessmentBreakdownSteps, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { EXPERIMENT_SETUP_TITLE } from "@/lib/paper-assessment-wizard";
 import { paperDetailTree } from "@/lib/paper-detail-dependencies";
 import { PAPER_BREAKDOWN_SECTIONS } from "@/lib/research-paper-breakdown";
-import { researchAssessmentPath, researchAssessmentStepPath, researchSearchSuffix } from "@/lib/research-pathways";
+import { researchAssessmentPath, researchSearchSuffix } from "@/lib/research-pathways";
+import { AnnotatedPaper } from "./annotated-paper";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { PaperDetailOutline } from "./paper-detail-outline";
-import { ClaimFindings, groupExperimentRuns, RunMeasurements, SharedCommands, SkillExperimentOutline, type ExperimentEvidence } from "./skill-assessment-experiments";
+import { PaperPdfSource } from "./paper-pdf-source";
+import { groupExperimentRuns, SharedCommands, SkillExperimentOutline } from "./skill-assessment-experiments";
 import { SkillAssessmentHeader } from "./skill-assessment-header";
 import { SkillReproducibilitySummary, type MaterialsOwner } from "./skill-assessment-reproducibility";
 
 type Wizard = NonNullable<AssessmentBundle["wizard"]>;
 type Stage = "breakdown" | "implementation" | "execution" | "results";
 
-function AssessmentOutline({ wizard, stage, evidence }: {
+function AssessmentOutline({ wizard, stage }: {
   wizard: Wizard;
-  stage: Stage;
-  evidence?: ExperimentEvidence;
+  stage: Exclude<Stage, "results">;
 }) {
-  const isResults = stage === "results";
   return <div className="space-y-5">{PAPER_BREAKDOWN_SECTIONS.map((section, index) => {
     const prefix = String(index + 1);
     const title = `${prefix}. ${section.title}`;
@@ -35,11 +33,11 @@ function AssessmentOutline({ wizard, stage, evidence }: {
     const content = <>
       {sourceSteps}
       {isExperiment ? <SkillExperimentOutline
-        experiments={wizard.experiments} prefix={prefix} sourceCount={nodes.length} stage={stage} evidence={evidence}
+        experiments={wizard.experiments} prefix={prefix} sourceCount={nodes.length} stage={stage}
       /> : null}
     </>;
-    return <details key={section.id} open={!isResults && (stage === "breakdown" || isExperiment)}>
-      <summary id={id} className={`cursor-pointer font-semibold${isResults ? " text-lg" : ""}`}>{title}</summary>
+    return <details key={section.id} open={stage === "breakdown" || isExperiment}>
+      <summary id={id} className="cursor-pointer font-semibold">{title}</summary>
       <div className="space-y-3 pt-3">{content}</div>
     </details>;
   })}</div>;
@@ -82,59 +80,37 @@ function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "meth
   </section>;
 }
 
-type AssessmentMaterialsProps = { materialsOwner?: MaterialsOwner; materialsReceipt?: MaterialsReceipt; resumedFrom?: string | null };
-
-function ExperimentResults({ summary, claims, runs, limitations, limitation_summaries, wizard, materialsOwner, materialsReceipt, resumedFrom }: Pick<AssessmentBundle,
-  "summary" | "claims" | "runs" | "limitations" | "limitation_summaries" | "wizard"> & AssessmentMaterialsProps) {
-  const claimsById = new Map(claims.map(claim => [claim.id, claim]));
+function ExperimentResults({ summary, claims, runs, limitations, limitation_summaries, wizard, materialsOwner, pdfHref }: Pick<AssessmentBundle,
+  "summary" | "claims" | "runs" | "limitations" | "limitation_summaries" | "wizard"> & { materialsOwner?: MaterialsOwner; pdfHref?: string }) {
   const experiments = wizard?.experiments ?? [];
   const { byExperiment, unassigned } = groupExperimentRuns(experiments, runs);
-  const experimentClaims = new Set(wizard?.experiments.flatMap(experiment => experiment.claim_ids));
-  const otherClaims = claims.filter(claim => !experimentClaims.has(claim.id));
   return <section className="max-w-5xl space-y-6" aria-labelledby="skill-results">
     <h2 id="skill-results" className="text-lg font-semibold">Experiment Results</h2>
     <SkillReproducibilitySummary summary={summary} claims={claims} runs={runs} limitations={limitations}
-      limitationSummaries={limitation_summaries} experiments={experiments} byExperiment={byExperiment} unassigned={unassigned} materialsOwner={materialsOwner} />
-    {resumedFrom ? <Link className="inline-block text-sm text-primary underline underline-offset-4"
-      href={researchAssessmentStepPath(resumedFrom, "results")}>View original assessment results</Link> : null}
-    {materialsReceipt ? <details className="space-y-2 text-sm">
-      <summary className="cursor-pointer font-medium">Supporting materials supplied for this run</summary>
-      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-        {materialsReceipt.repository ? <li>{materialsReceipt.snapshotReady ? "Code snapshot staged" : "Code reference"} · {materialsReceipt.repository.url}
-          {materialsReceipt.repository.revision ? <> · <code>{materialsReceipt.repository.revision}</code></> : null}</li> : null}
-        {materialsReceipt.fileName ? <li>File staged · {materialsReceipt.fileName}</li> : null}
-        {materialsReceipt.clarificationProvided ? <li>Setup clarification supplied</li> : null}
-      </ul>
-    </details> : null}
-    <div id="skill-results-evidence" tabIndex={-1} className="scroll-mt-24 space-y-6">
-      {wizard ? <AssessmentOutline wizard={wizard} stage="results" evidence={{ claims: claimsById, byExperiment }} /> : null}
-      {otherClaims.length ? <section className="space-y-3">
-        <h3 className="font-semibold">Claim findings</h3>
-        <ClaimFindings claims={otherClaims} />
-      </section> : null}
-      {unassigned.length || !wizard ? <section className="space-y-4">
-        <h3 className="font-semibold">{wizard ? "Assessment-level measurements" : "Local measurements"}</h3>
-        {wizard ? <p className="text-sm text-muted-foreground">These runs stay at assessment level because their saved claim references are insufficient to identify one experiment.</p> : null}
-        {runs.length === 0 ? <p>No measurements were included in this assessment.</p> : null}
-        {unassigned.map(run => <RunMeasurements key={run.id} run={run} claims={claimsById} />)}
-      </section> : null}
-    </div>
+      limitationSummaries={limitation_summaries} experiments={experiments} byExperiment={byExperiment} unassigned={unassigned} materialsOwner={materialsOwner}>
+      {pdfHref ? <PaperPdfSource key={pdfHref} sourceHref={pdfHref}>
+        <AnnotatedPaper pdfHref={pdfHref} annotations={claims.map(claim => ({
+          ...claim,
+          runIds: runs.filter(run => run.measurements.some(entry => entry.claim_id === claim.id)).map(run => run.id),
+        }))} />
+      </PaperPdfSource> : null}
+    </SkillReproducibilitySummary>
   </section>;
 }
 
-export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen, materialsOwner, materialsReceipt, resumedFrom }: {
+export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen, materialsOwner }: {
   bundle: AssessmentBundle; assessmentId: string; current: Stage; query: Record<string, string | string[] | undefined>; pdfReady?: boolean; chatInitiallyOpen?: boolean;
-} & AssessmentMaterialsProps) {
+  materialsOwner?: MaterialsOwner;
+}) {
   const { paper, claims, methods, wizard, summary, runs, limitations, limitation_summaries } = bundle;
   const path = researchAssessmentPath(assessmentId);
+  const pdfHref = paper.pdf_copy && pdfReady ? `${path}/paper` : undefined;
   return <article className="min-w-0 space-y-7 break-words">
     <PaperAssessmentSteps current={current} assessment implementation execution results path={path} suffix={researchSearchSuffix(query)} />
-    <SkillAssessmentHeader paper={paper} assessmentId={assessmentId} step={current} chatInitiallyOpen={chatInitiallyOpen}
-      pdfHref={paper.pdf_copy && pdfReady ? `${path}/paper` : undefined} />
+    <SkillAssessmentHeader paper={paper} assessmentId={assessmentId} step={current} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref} />
     {current === "breakdown" ? <PaperBreakdown claims={claims} wizard={wizard} /> : null}
     {current === "implementation" || current === "execution" ? <ExperimentPlan methods={methods} wizard={wizard} stage={current} /> : null}
     {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations}
-      limitation_summaries={limitation_summaries} wizard={wizard}
-      materialsOwner={materialsOwner} materialsReceipt={materialsReceipt} resumedFrom={resumedFrom} /> : null}
+      limitation_summaries={limitation_summaries} wizard={wizard} materialsOwner={materialsOwner} pdfHref={pdfHref} /> : null}
   </article>;
 }

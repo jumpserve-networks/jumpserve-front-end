@@ -19,6 +19,12 @@ const replacements = {
   '@/lib/assessment-chat-server': "export async function readAssessmentForChat(viewer,id){globalThis.__routeState.chatRead={viewer,id};return globalThis.__routeState.skillAssessment??null;}",
   '@/lib/jumpserve-mcp-store': `
     export async function readSharedSkillAssessment(){return globalThis.__routeState.skillAssessment??null;}
+    export async function assessmentPdfDownload(id,owner){
+      const state=globalThis.__routeState;
+      state.pdfReads??=[];state.pdfReads.push({owner,id});
+      const available=owner===undefined ? state.sharedPdf : owner===state.previewOwner && !state.preview?.studyId && state.preview?.pdfReady;
+      return available ? new Response(null,{status:303,headers:{Location:'https://storage.example.test/verified.pdf'}}) : new Response(null,{status:404});
+    }
     export async function readCompletedSkillAssessment(viewerId,id,ownerOnly){
       const state=globalThis.__routeState;
       state.previewReads??=[];state.previewReads.push({viewerId,id});
@@ -70,6 +76,7 @@ const paths = {
   home: 'app/page.tsx', module: 'app/(modules)/[moduleId]/page.tsx', login: 'app/login/page.tsx', profile: 'app/profile/page.tsx',
   assessments: 'app/(modules)/research-verification/assessments/page.tsx', review: 'app/(modules)/research-verification/assessment/[assessmentId]/page.tsx', newPaper: 'app/(modules)/research-verification/new-assessment/page.tsx',
   reviewStep: 'app/(modules)/research-verification/assessment/[assessmentId]/step/[stepNumber]/page.tsx',
+  assessmentPdf: 'app/(modules)/research-verification/assessment/[assessmentId]/paper/route.ts',
   assessmentChat: 'app/(modules)/research-verification/assessment/[assessmentId]/chat/page.tsx',
   myAssessments: 'app/(modules)/research-verification/my-assessments/page.tsx',
   inProgressAssessments: 'app/(modules)/research-verification/in-progress/assessments/page.tsx',
@@ -128,6 +135,35 @@ test('shared skill assessments use the canonical page and its approved projectio
   await renderPage('reviewStep', stepProps(4, query));
   assert.deepEqual(capture('SkillAssessment'), { bundle: state.skillAssessment, assessmentId: ID, current: 'execution', query, pdfReady: undefined, chatInitiallyOpen: false });
   assert.equal(capture('PaperAssessment'), undefined);
+});
+
+test('the browser PDF route serves verified owner attachments with the MCP connector disabled', async () => {
+  process.env.JUMPSERVE_MCP_ENABLED = 'false';
+  const owner = google();
+  state.previewOwner = owner.id;
+  state.preview = { pdfReady: true, studyId: null };
+  const request = new Request(`http://localhost:6001${assessmentPath}/paper`);
+  const read = () => pages.assessmentPdf.GET(request, props({ assessmentId: ID }));
+
+  assert.equal((await read()).status, 404);
+  assert.deepEqual(state.pdfReads, [{ owner: undefined, id: ID }]);
+  state.user = { ...owner, id: OTHER };
+  assert.equal((await read()).status, 404);
+  assert.deepEqual(state.pdfReads.at(-1), { owner: OTHER, id: ID });
+
+  state.user = owner;
+  const response = await read();
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get('location'), 'https://storage.example.test/verified.pdf');
+  assert.deepEqual(state.pdfReads.at(-1), { owner: owner.id, id: ID });
+  state.preview.pdfReady = false;
+  assert.equal((await read()).status, 404);
+
+  state.pdfReads = [];
+  state.user = null;
+  state.sharedPdf = true;
+  assert.equal((await read()).status, 303);
+  assert.deepEqual(state.pdfReads, [{ owner: undefined, id: ID }]);
 });
 
 test('signed-in viewers can read completed assessments and only the owner gets the PDF link', async () => {
