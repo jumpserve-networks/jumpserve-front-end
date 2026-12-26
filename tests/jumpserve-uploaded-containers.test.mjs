@@ -22,7 +22,12 @@ fs.appendFileSync(journal, JSON.stringify(args) + '\\n');
 if (args.filter(arg => arg === '--network').length > 1) process.exit(125);
 if (process.env.FIXTURE_DEPENDENCIES_UNAVAILABLE && args.includes('/usr/local/lib/jumpserve-dependency-mirror.mjs')) process.exit(1);
 if (args.includes('--version')) console.log('codex-cli 0.171.0');
+if (args[0] === 'logs') console.error('Error [ERR_MODULE_NOT_FOUND]: private path');
 if (args[0] === 'inspect') {
+  if (args[2].includes('State.Status')) {
+    console.log('exited exit=1');
+    process.exit(0);
+  }
   const calls = fs.readFileSync(journal, 'utf8').trim().split('\\n').map(JSON.parse);
   const network = calls.findLast(call => call[0] === 'network' && call[1] === 'create').at(-1);
   const address = args.at(-1).endsWith('-dependencies') ? '172.19.0.3' : '172.19.0.2';
@@ -37,8 +42,10 @@ if (args[0] === 'start' && args.includes('--attach')) {
   const path = process.env.PATH;
   process.env.PATH = directory + ':' + path;
   t.after(() => { process.env.PATH = path; });
+  const activity = [];
   const worker = createContainerWorkers({ image: 'fixture', snapshot: directory, workflowFiles: { generator: 'guidance.md' },
-    timeoutMs: 15_000, chatgptAuthDirectory: auth, offlineExperiments: true, kvmGroup: 107 });
+    timeoutMs: 15_000, chatgptAuthDirectory: auth, offlineExperiments: true, kvmGroup: 107,
+    onActivity: event => activity.push(event) });
   const authorArtifacts = join(directory, 'author-artifacts');
   await worker.generate({ paper: join(directory, 'paper.pdf'), output, paperSha256: 'a'.repeat(64), guidance: {}, authorArtifacts });
 
@@ -58,6 +65,7 @@ if (args[0] === 'start' && args.includes('--attach')) {
   assert.ok(calls.indexOf(mirror) < calls.indexOf(mirrorAttach));
   assert.ok(calls.indexOf(mirrorAttach) < calls.findIndex(call => call[0] === 'start' && call.at(-1) === mirrorName));
   assert.ok(mirror.includes('--read-only'));
+  assert.ok(!mirror.includes('--rm'));
   assert.ok(!mirror.includes('--mount') && !mirror.includes('--env') && !mirror.includes('--publish'));
   assert.equal(executor[executor.indexOf('--network') + 1], isolated);
   assert.equal(client[client.indexOf('--network') + 1], 'bridge');
@@ -80,14 +88,25 @@ if (args[0] === 'start' && args.includes('--attach')) {
 
   const limitedOutput = join(directory, 'no-mirror', 'generator');
   await mkdir(limitedOutput, { recursive: true });
-  t.mock.method(console, 'warn', () => {});
+  const warn = t.mock.method(console, 'warn', () => {});
   process.env.FIXTURE_DEPENDENCIES_UNAVAILABLE = '1';
   try {
-    await worker.generate({ paper: join(directory, 'paper.pdf'), output: limitedOutput, paperSha256: 'a'.repeat(64), guidance: {} });
+    await worker.generate({ paper: join(directory, 'paper.pdf'), output: limitedOutput, paperSha256: 'a'.repeat(64), guidance: {},
+      durableCheckpoint: join(directory, 'hosted-checkpoint') });
   } finally {
     delete process.env.FIXTURE_DEPENDENCIES_UNAVAILABLE;
   }
   const limited = (await readFile(journal, 'utf8')).trim().split('\n').map(JSON.parse).slice(calls.length);
   assert.ok(limited.some(call => call[0] === 'start' && call.includes('--attach')));
   assert.ok(!limited.some(call => call.some(arg => arg.includes('shell_environment_policy.set.JUMPSERVE_DEPENDENCY_MIRROR'))));
+  const failedMirror = limited.find(call => call.includes('/usr/local/lib/jumpserve-dependency-mirror.mjs'));
+  const failedMirrorName = failedMirror[failedMirror.indexOf('--name') + 1];
+  const logs = limited.findIndex(call => call[0] === 'logs' && call.at(-1) === failedMirrorName);
+  const cleanup = limited.findIndex(call => call[0] === 'rm' && call.at(-1) === failedMirrorName);
+  assert.ok(logs >= 0 && logs < cleanup);
+  const [diagnostic] = warn.mock.calls[0].arguments;
+  assert.match(diagnostic, /exited exit=1.*ERR_MODULE_NOT_FOUND/);
+  assert.doesNotMatch(diagnostic, /private path/);
+  assert.ok((await readFile(join(directory, 'hosted-dependency-staging.log'), 'utf8')).includes(diagnostic));
+  assert.deepEqual(activity.map(event => event.kind), ['codex_started', 'dependency_staging_unavailable', 'codex_started']);
 });

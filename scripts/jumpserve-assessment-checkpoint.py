@@ -28,7 +28,8 @@ UUID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
 INDEX = "checkpoint.json"
 REQUESTS = ".checkpoint-requests"
 HOST_FILES = {"hosted-finalization.json", "hosted-capabilities.json", "hosted-claim-recovery.json",
-              "hosted-worker.log", "hosted-build.log", "hosted-extension-complete.json"}
+              "hosted-worker.log", "hosted-build.log", "hosted-dependency-staging.log",
+              "hosted-extension-complete.json"}
 FROZEN_FILES = {"hosted-checkpoint/primary-claims.json", "hosted-checkpoint/campaign-protocol.sha256",
                 "hosted-checkpoint/experiment-protocol.json", "hosted-checkpoint/continuation.json"}
 EXTENSION_PLAN = re.compile(r"hosted-checkpoint/continuation-[1-9][0-9]{0,3}\.json")

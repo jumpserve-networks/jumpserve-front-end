@@ -65,7 +65,8 @@ test('campaign and command transitions survive the interval between status polls
     .map(item => JSON.stringify(item)).join('\n'));
   const activity = join(directory, 'activity.jsonl');
   const frames = [{ kind: 'command_started', at, program: 'private command' }, { kind: 'command_completed', at },
-    { kind: 'worker_heartbeat', at }, { kind: 'completed', at }];
+    { kind: 'worker_heartbeat', at }, { kind: 'completed', at },
+    { kind: 'dependency_staging_unavailable', at, detail: 'private startup diagnostic' }];
   const cursors = new Map();
   const frozen = { digest, experiments: [experiment] };
   const collect = event => frames.push({ at, ...event });
@@ -74,10 +75,12 @@ test('campaign and command transitions survive the interval between status polls
   await publishCampaignHistory(directory, frozen, cursors, Date.parse(at), collect);
   await writeFile(activity, frames.map(item => JSON.stringify(item)).join('\n'));
   const first = await readWorkerHistory(activity);
-  assert.deepEqual(first.events.map(({ event }) => event.status), ['command_started', 'command_completed', 'campaign', 'campaign']);
-  assert.deepEqual(first.events.slice(2).map(({ event }) => event.campaign.state), ['running', 'collecting']);
+  assert.deepEqual(first.events.map(({ event }) => event.status),
+    ['command_started', 'command_completed', 'dependency_staging_unavailable', 'campaign', 'campaign']);
+  assert.deepEqual(first.events.slice(3).map(({ event }) => event.campaign.state), ['running', 'collecting']);
   assert.equal(first.events[0].event.program, undefined);
-  assert.equal(first.events[2].event.campaign.private, undefined);
+  assert.deepEqual(first.events[2].event, { at, status: 'dependency_staging_unavailable' });
+  assert.equal(first.events[3].event.campaign.private, undefined);
   await writeFile(activity, '\n', { flag: 'a' });
   const second = await readWorkerHistory(activity, first.state);
   assert.deepEqual(second.events.map(({ event }) => event.campaign.state), ['saving']);
