@@ -47,8 +47,8 @@ function mount(source, destination, readOnly = true) {
   return ['--mount', `type=bind,source=${source},destination=${destination}${readOnly ? ',readonly' : ''}`];
 }
 
-function containerArgs(name, network, workdir, { detached = false, nestedSandbox = false, create = false } = {}) {
-  return [create ? 'create' : 'run', '--rm', '--init', detached ? '--detach' : '--interactive', '--name', name, '--pull', 'never', '--read-only',
+function containerArgs(name, network, workdir, { detached = false, nestedSandbox = false, create = false, autoRemove = true } = {}) {
+  return [create ? 'create' : 'run', ...(autoRemove ? ['--rm'] : []), '--init', detached ? '--detach' : '--interactive', '--name', name, '--pull', 'never', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '3g',
     // The Verifier's nested, read-only bubblewrap sandbox needs user namespaces.
     ...(nestedSandbox ? ['--security-opt', 'seccomp=unconfined'] : []),
@@ -94,6 +94,37 @@ function observeDocker(args, { env, input, timeout }, onActivity) {
 
 function removeContainer(name) {
   docker(['rm', '-f', name], { timeout: 15_000, stdio: 'ignore' });
+}
+
+function createExperimentNetwork(network) {
+  const created = docker(['network', 'create', '--internal',
+    '--opt', 'com.docker.network.bridge.name=js-assessment', network], { timeout: 15_000 });
+  if (created.status !== 0) throw new Error('Could not create the isolated experiment network.');
+}
+
+async function recordDependencyMirrorFailure(name, error, durableCheckpoint) {
+  const inspect = docker(['inspect', '--format', '{{.State.Status}} exit={{.State.ExitCode}}', name], { timeout: 3_000 });
+  const state = inspect.stdout?.trim();
+  const logs = docker(['logs', '--tail', '12', name], { timeout: 3_000, maxBuffer: 8_192 });
+  // Retain startup error identifiers without copying URLs, paths, or arbitrary Docker output.
+  const errors = new Set();
+  for (const match of (logs.stderr ?? '').matchAll(
+    /^(Error|TypeError|ReferenceError|SyntaxError)(?: \[(ERR_[A-Z0-9_]+)\])?:|^\s+code: '([A-Z][A-Z0-9_]{1,60})',?\s*$/gm,
+  )) {
+    errors.add(match[2] ?? match[3] ?? match[1]);
+  }
+  const detail = /^(created|running|exited|dead) exit=\d+$/.test(state) ? state : 'state unavailable';
+  const message = `Public dependency staging is unavailable. ${error.message} Mirror ${detail}.` +
+    (errors.size ? ` Mirror logged ${[...errors].join(', ')}.` : '');
+  console.warn(message);
+  if (durableCheckpoint) {
+    const file = join(dirname(durableCheckpoint), 'hosted-dependency-staging.log');
+    try {
+      await writeFile(file, `${new Date().toISOString()} ${message}\n`, { flag: 'wx', mode: 0o600, flush: true });
+    } catch (error) {
+      if (error.code !== 'EEXIST') console.warn('Could not save the dependency staging diagnostic in the private checkpoint.');
+    }
+  }
 }
 
 function startTerminalProxy(name, executor, image, onTerminal) {
@@ -204,27 +235,35 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
   }
 
   function startDependencyMirror(name, network) {
-    const created = docker([...containerArgs(name, 'bridge', '/tmp', { create: true }),
+    const created = docker([...containerArgs(name, 'bridge', '/tmp', { create: true, autoRemove: false }),
       image, 'node', '/usr/local/lib/jumpserve-dependency-mirror.mjs'], { timeout: 15_000 });
-    if (created.status !== 0) throw new Error('Could not create the isolated dependency mirror.');
+    if (created.status !== 0) throw new Error(`Could not create the isolated dependency mirror (${errorCode(created)}).`);
     const connected = docker(['network', 'connect', network, name], { timeout: 15_000 });
-    if (connected.status !== 0) throw new Error('Could not connect the dependency mirror to the private experiment network.');
+    if (connected.status !== 0) throw new Error(`Could not connect the dependency mirror to the private experiment network (${errorCode(connected)}).`);
     const started = docker(['start', name], { timeout: 15_000 });
-    if (started.status !== 0) throw new Error('Could not start the dependency mirror.');
+    if (started.status !== 0) throw new Error(`Could not start the dependency mirror (${errorCode(started)}).`);
     return `http://${internalAddress(name, network)}:${dependencyMirrorPort}`;
   }
 
   async function waitForDependencyMirror(executor, url) {
     const deadline = Date.now() + 10_000;
     const probe = `fetch(process.argv[1], { signal: AbortSignal.timeout(1_500) })
-      .then(response => { if (response.status !== 204) process.exitCode = 1; })
-      .catch(() => { process.exitCode = 1; });`;
+      .then(response => {
+        if (response.status !== 204) { console.log('HTTP ' + response.status); process.exitCode = 1; }
+      })
+      .catch(error => {
+        console.log(error.cause?.code ?? error.name);
+        process.exitCode = 1;
+      });`;
+    let failure;
     do {
       const ready = docker(['exec', executor, 'node', '--eval', probe, url + '/ready'], { timeout: 2_500 });
       if (ready.status === 0) return;
+      const result = ready.stdout?.trim();
+      failure = /^(HTTP \d{3}|[A-Za-z][A-Za-z0-9_]{1,60})$/.test(result) ? result : errorCode(ready);
       await delay(200);
     } while (Date.now() < deadline);
-    throw new Error('The isolated executor could not reach its dependency mirror.');
+    throw new Error(`Readiness probe failed (${failure}).`);
   }
 
   async function startExecutor(name, input, workdir, publish = false, isolatedNetwork) {
@@ -289,23 +328,24 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
       let messageDirectory;
       try {
         if (isolatedNetwork) {
-          const created = docker(['network', 'create', '--internal',
-            '--opt', 'com.docker.network.bridge.name=js-assessment', isolatedNetwork], { timeout: 15_000 });
-          if (created.status !== 0) throw new Error('Could not create the isolated experiment network.');
+          createExperimentNetwork(isolatedNetwork);
           if (canStageDependencies) {
             try { mirrorUrl = startDependencyMirror(mirrorName, isolatedNetwork); }
-            catch { console.warn('Public dependency staging could not start. Continuing with installed and supplied tools.'); }
+            catch (error) { await recordDependencyMirrorFailure(mirrorName, error, input.durableCheckpoint); }
           }
         }
         await startExecutor(executor, input, workdir, false, isolatedNetwork);
         if (mirrorUrl) {
           try { await waitForDependencyMirror(executor, mirrorUrl); }
-          catch {
-            console.warn('Public dependency staging is unreachable. Continuing with installed and supplied tools.');
+          catch (error) {
+            await recordDependencyMirrorFailure(mirrorName, error, input.durableCheckpoint);
             mirrorUrl = undefined;
           }
         }
-        if (canStageDependencies && isolatedNetwork && !mirrorUrl) removeContainer(mirrorName);
+        if (canStageDependencies && isolatedNetwork && !mirrorUrl) {
+          removeContainer(mirrorName);
+          onActivity?.({ kind: 'dependency_staging_unavailable' });
+        }
         let serverUrl = isolatedNetwork ? `ws://${internalAddress(executor, isolatedNetwork)}:${executorPort}` : executorUrl;
         if (onTerminal && useChatgpt) {
           proxy = startTerminalProxy(proxyName, executor, image, onTerminal);
@@ -332,7 +372,7 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
         if (remaining < 1) throw new Error('The assessment deadline elapsed before Codex started.');
         const timedPrompt = isGenerator ? `${prompt}\n` +
           (mirrorUrl ? 'Use jumpserve-dependencies github for public GitHub repositories and pinned submodules, apt for Debian packages, or fetch for public dependency files. Invoke these tools as soon as the paper identifies a public prerequisite. Before declaring it unavailable, record the source, attempted acquisition and exact error. Stage and qualify the selected launcher before freezing campaign inputs. Keep case data and dependency identities in private evidence.\n'
-            : isolatedNetwork && canStageDependencies ? 'Public dependency staging is unavailable. Use installed tools and supplied assets, and record any remaining dependency blockers.\n' : '') +
+            : isolatedNetwork && canStageDependencies ? 'Public dependency staging is unavailable due to a worker infrastructure failure. Use installed tools and supplied assets where feasible. For experiments you cannot run because required dependencies could not be staged, record the missing prerequisite and mark affected claims untested if they have no eligible observations.\n' : '') +
           `This worker ends the Codex session at ${new Date(expiresAt).toISOString()} (UTC). Check the UTC clock before starting long work. ` +
           'Reserve time to finish, validate, and hand off the bundle before the deadline. ' +
           'Record any acquisition that cannot finish in time and preserve its limitations and available evidence.' : prompt;
@@ -378,6 +418,36 @@ export function createContainerWorkers({ image, snapshot, workflowFiles, timeout
   }
 
   return {
+    async probeHostedDependencies(input, repository, revision) {
+      if (!offlineExperiments || !/^[a-f0-9]{40}$/.test(revision)) {
+        throw new Error('Use an isolated worker image and a full GitHub commit SHA.');
+      }
+      const name = `jumpserve-dependency-probe-${randomUUID()}`;
+      const executor = `${name}-executor`;
+      const mirror = `${name}-mirror`;
+      const network = `${name}-internal`;
+      createExperimentNetwork(network);
+      try {
+        let mirrorUrl;
+        try {
+          mirrorUrl = startDependencyMirror(mirror, network);
+          await startExecutor(executor, { ...input, role: 'generator' }, '/work', false, network);
+          await waitForDependencyMirror(executor, mirrorUrl);
+        } catch (error) {
+          await recordDependencyMirrorFailure(mirror, error);
+          throw error;
+        }
+        const staged = docker(['exec', '--env', `JUMPSERVE_DEPENDENCY_MIRROR=${mirrorUrl}`, executor,
+          'jumpserve-dependencies', 'github', repository, '/work/staged-source', '--revision', revision],
+        { timeout: timeoutMs });
+        if (staged.status !== 0) throw new Error(staged.stderr?.trim() || `Dependency download failed (${errorCode(staged)}).`);
+        return JSON.parse(staged.stdout);
+      } finally {
+        removeContainer(executor);
+        removeContainer(mirror);
+        docker(['network', 'rm', network], { timeout: 15_000, stdio: 'ignore' });
+      }
+    },
     serve: async (input, workdir) => {
       const name = `jumpserve-batch-${randomUUID()}-executor`;
       try {

@@ -234,6 +234,20 @@ writable guest disk is discarded after a run requiring package installation
 or a setup script. Qualify the launcher and collection pipeline before
 publishing the exact campaign protocol bytes.
 
+For changes to dependency staging, run the smoke check as the worker account
+on a disposable EC2 worker using the candidate Generator image and production
+bootstrap. Supply a public GitHub repository and a full commit SHA. The check
+starts the isolated executor and mirror, probes readiness, and verifies the
+archive size and SHA-256 for the repository and each staged submodule.
+
+```sh
+node-24 scripts/verify-jumpserve-worker-dependencies.mjs jumpserve-batch REPOSITORY COMMIT_SHA
+```
+
+When staging fails, Worker Activity History shows that public dependency
+staging is unavailable. The private checkpoint retains the first failure's
+probe result, mirror container state, and any startup error identifiers.
+
 Compare measured instrument behavior under load before selecting a testbed
 for a campaign. A worker's capability receipt records which profiles booted.
 

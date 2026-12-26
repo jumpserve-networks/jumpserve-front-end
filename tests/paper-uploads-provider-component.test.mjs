@@ -489,7 +489,10 @@ test('opening Step 1 for an already completed assessment shows its history witho
    const action = params.get('action');
    if (action === 'worker-history') {
      assert.equal(params.get('page'), 'last');
-     return Response.json({ page: 0, entries: [{ id: 1, status: 'completed', at: finished }], hasMore: false });
+     return Response.json({ page: 0, entries: [
+       { id: 1, status: 'dependency_staging_unavailable', at: '2026-12-15T12:00:15Z' },
+       { id: 2, status: 'completed', at: finished },
+     ], hasMore: false });
    }
    assert.equal(action, 'progress');
    return Response.json({ status: 'completed', requested_at: requested, started_at: requested,
@@ -503,6 +506,7 @@ test('opening Step 1 for an already completed assessment shows its history witho
  const timeline = await screen.findByRole('region', { name: 'Assessment timeline' });
  assert.ok(await within(timeline).findByText('5 minutes 0 seconds elapsed'));
  const history = screen.getByRole('region', { name: 'Worker activity history' });
+ assert.ok(await within(history).findByText('Public dependency staging unavailable'));
  assert.ok(await within(history).findByText('Saved the assessment'));
  assert.equal(Boolean(screen.queryByRole('complementary', { name: 'Paper notifications' })), false);
 });

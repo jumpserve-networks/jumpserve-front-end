@@ -47,6 +47,7 @@ COPY --from=guest /artifacts/ /opt/jumpserve-linux-testbed/
 COPY linux-testbed.py /usr/local/bin/jumpserve-linux-testbed
 COPY worker-dependencies.py /usr/local/bin/jumpserve-dependencies
 COPY hosted_aws_testbed.py /usr/local/bin/jumpserve-aws-testbed
-COPY dependency-mirror.mjs /usr/local/lib/jumpserve-dependency-mirror.mjs
+# The private build context can have owner-only modes. The node user reads this file directly.
+COPY --chmod=0444 dependency-mirror.mjs /usr/local/lib/jumpserve-dependency-mirror.mjs
 RUN chmod 755 /usr/local/bin/jumpserve-linux-testbed /usr/local/bin/jumpserve-dependencies /usr/local/bin/jumpserve-aws-testbed
 USER node

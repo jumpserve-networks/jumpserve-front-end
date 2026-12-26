@@ -17,6 +17,7 @@ const workerLabels = {
   protocol_frozen: "Froze the experiment protocol",
   checkpoint_saved: "Saved a checkpoint",
   checkpoint_paused: "Paused for checkpoint storage",
+  dependency_staging_unavailable: "Public dependency staging unavailable",
   aws_testbed_started: "Requested a live AWS experiment lease",
   aws_testbed_completed: "Collected live AWS evidence and verified cleanup",
   aws_testbed_incomplete: "Live AWS experiment ended before completion",

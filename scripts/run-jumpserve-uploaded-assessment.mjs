@@ -182,6 +182,7 @@ export async function readWorkerHistory(filename, previous) {
         event.push({ at, status: 'claims_identified', count: parsePrimaryClaimInventory(inventory).length });
       } else if (isUploadedAssessmentActivityKind(kind) ||
           ['environment_building', 'codex_started', 'worker_completed', 'checkpoint_saved', 'checkpoint_paused',
+            'dependency_staging_unavailable',
             'aws_testbed_started', 'aws_testbed_completed', 'aws_testbed_incomplete'].includes(kind)) {
         event.push({ at: kind === 'checkpoint_saved' && isWorkerTelemetryTimestamp(saved_at) ? saved_at : at, status: kind });
       }
