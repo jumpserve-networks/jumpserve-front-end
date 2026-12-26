@@ -572,6 +572,46 @@ test('Step 1 scopes private source and live progress to the signed-in uploader',
  assert.equal(capture('UploadedAssessmentProgress').pdfHref,assessmentPath+'/paper');
 });
 
+test('an uploader remains on Step 1 until the follow-up clears a recorded dependency', async () => {
+ const owner = google();
+ const blocked = { id:'C1', claim:'The emulator matches the browser.', outcome:'inconclusive',
+  finding:'The comparison needs paired observations.\n\nThe next planned comparison requires a supporting file or dataset. Use Provide missing inputs to supply it for this claim.' };
+ const timed = { id:'C2', claim:'The emulator scales to larger sites.', outcome:'untested',
+  finding:'The next planned acquisition required an estimated 180 seconds. The worker had 60 seconds available for it.' };
+ const bundle = { paper:{title:'Browser emulation'}, claims:[blocked, timed] };
+ state.user = owner;
+ state.previewOwner = owner.id;
+ state.preview = { bundle, visibility:'public' };
+ state.skillAssessment = bundle;
+ state.hostedStarts = true;
+ state.uploadRun = { status:'completed', followUp:false };
+ state.materialsContext = { available:true, followUpId:OTHER };
+
+ for (const step of [2, 3, 4, 5]) {
+   await assert.rejects(pages.reviewStep.default(stepProps(step, {chat:'1'})),
+    { code:'NEXT_REDIRECT', url:stepPath(1)+'?chat=1' });
+ }
+ await renderPage('reviewStep', stepProps(1));
+ assert.deepEqual(capture('UploadedAssessmentProgress').dependencyWait, {
+   claims:[{id:'C1',claim:blocked.claim,requirement:'This comparison requires a supporting file or dataset.',
+    finding:'The comparison needs paired observations.'}],
+   canProvide:true,followUpId:OTHER,
+ });
+
+ state.captures = [];
+ state.user = null;
+ await renderPage('reviewStep', stepProps(5));
+ assert.deepEqual(capture('SkillAssessment').bundle, bundle);
+
+ state.captures = [];
+ state.user = owner;
+ state.uploadRun = { status:'completed', followUp:true };
+ state.preview.bundle = { ...bundle, claims:[timed, {...blocked, finding:'The trial ran using the supplied dataset.'}] };
+ state.skillAssessment = null;
+ await renderPage('reviewStep', stepProps(5));
+ assert.equal(capture('SkillAssessment').current, 'results');
+});
+
 test('Step 1 shows a public progress timeline to a signed-in non-uploader', async () => {
  state.user=google();
  state.publicProgress={status:'running',requested_at:'2026-12-15T15:00:00Z',started_at:null,finished_at:null,milestones:{}};

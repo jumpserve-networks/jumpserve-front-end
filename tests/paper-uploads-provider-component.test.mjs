@@ -522,6 +522,28 @@ test('a verified PDF has a disabled start and no device handoff when hosted star
  assert.ok(screen.getByRole('link',{name:'Download source PDF'}));
 });
 
+test('Step 1 shows missing inputs and disables later steps while waiting for them', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const followUpId = '22222222-2222-4222-8222-222222222222';
+ t.mock.method(globalThis, 'fetch', async () => Response.json({ entries: [], hasMore: false, page: 0 }));
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, status: 'completed', hosted: true, paper: { title: 'Browser emulation' },
+   dependencyWait: { canProvide: true, followUpId, claims: [
+     {id:'C1',claim:'The emulator matches the browser.',requirement:'This comparison requires a supporting file or dataset.'},
+   ] },
+ })));
+ assert.ok(screen.getByText('Waiting for required inputs'));
+ assert.ok(screen.getByText('This comparison requires a supporting file or dataset.'));
+ assert.equal(screen.queryByText('Assessment complete.'), null);
+ assert.equal(screen.getByRole('button', {name:/Step 5.*Experiment Results/}).disabled, true);
+ assert.equal(screen.getByRole('link', {name:'View follow-up assessment'}).getAttribute('href'),
+   `/research-verification/assessment/${followUpId}/step/1`);
+ await act(async () => fireEvent.click(screen.getByRole('button', {name:'Provide missing inputs for Required inputs'})));
+ const drawer = screen.getByRole('dialog', {name:'Provide missing inputs'});
+ assert.equal(within(drawer).getByRole('checkbox', {name:'The emulator matches the browser.'}).getAttribute('aria-checked'),'true');
+});
+
 test('a public viewer sees live milestones and opens the completed assessment without uploader controls', async t => {
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const at = '2026-12-15T12:00:00Z';

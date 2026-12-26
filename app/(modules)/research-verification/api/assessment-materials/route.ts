@@ -1,5 +1,5 @@
 import { getGoogleUser } from "@/lib/auth";
-import { claimIdPattern, githubMaterialRepository, MAX_CLARIFICATION_LENGTH, parseMaterialFile, parseMaterialRepository } from "@/lib/assessment-materials";
+import { claimIdPattern, githubMaterialRepository, MAX_CLARIFICATION_LENGTH, MAX_MATERIAL_CLAIMS, parseMaterialFile, parseMaterialRepository } from "@/lib/assessment-materials";
 import { RepositorySnapshotError } from "@/lib/assessment-materials-github";
 import { checkAssessmentText } from "@/lib/jumpserve-assessment-bundle";
 import { BoundedBodyError, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
@@ -62,7 +62,7 @@ export async function POST(request: Request) {
       return reply({ error: "Keep credentials and private access URLs out of the setup clarification." }, 400);
     }
     const ids: unknown = input.claim_ids ?? [];
-    if (!Array.isArray(ids) || ids.length > 50 || ids.some(id => typeof id !== "string" || !claimIdPattern.test(id)) ||
+    if (!Array.isArray(ids) || ids.length > MAX_MATERIAL_CLAIMS || ids.some(id => typeof id !== "string" || !claimIdPattern.test(id)) ||
         new Set(ids).size !== ids.length || (ids.length > 0) !== (sourceId !== assessmentId)) {
       return reply({ error: "Select the untested or inconclusive claims to resume." }, 400);
     }

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { assessmentDependencyFinding } from '../../lib/assessment-dependencies.ts';
 import { canonicalJson, MAX_BUNDLE_BYTES } from '../../lib/jumpserve-assessment-bundle.ts';
 import { primaryCoverageFile, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 
@@ -177,18 +178,12 @@ async function recordBlockedClaims(report, coverage, plan, output, checkpointDir
   for (const claim of report.claims) {
     if (scheduled.has(claim.id)) continue;
     const row = plan.decisions.find(item => item.decision === 'insufficient-time' && item.claim_ids.includes(claim.id));
-    const material = plan.decisions.find(item => item.claim_ids.includes(claim.id) &&
-      item.blockers?.some(blocker => ['material', 'artifact', 'tool', 'capability'].includes(blocker.kind)))?.blockers.find(
-      blocker => ['material', 'artifact', 'tool', 'capability'].includes(blocker.kind));
-    const needs = { file: 'a supporting file or dataset', archive: 'the specified code archive and revision',
-      clarification: 'a setup clarification' };
-    const prerequisite = material?.kind === 'material' ? needs[material.id]
-      : { artifact: 'the pinned artifact required by its protocol', tool: 'a required tool',
-        capability: 'a compatible testbed' }[material?.kind];
-    const explanation = prerequisite
-      ? `The next planned comparison requires ${prerequisite}.` + (material.kind === 'material' ? ' Use Provide missing inputs to supply it for this claim.' : '')
-      : row && `The next planned acquisition required an estimated ${row.estimated_seconds} seconds. The worker had ${row.available_seconds} seconds available for it.`;
+    const prerequisite = plan.decisions.filter(item => item.claim_ids.includes(claim.id))
+      .flatMap(item => item.blockers ?? []).map(assessmentDependencyFinding).find(Boolean);
+    const explanation = prerequisite ??
+      (row && `The next planned acquisition required an estimated ${row.estimated_seconds} seconds. The worker had ${row.available_seconds} seconds available for it.`);
     if (!explanation) continue;
+    if (claim.finding.trim().split(/\n\s*\n/).includes(explanation)) continue;
     const finding = `${claim.finding}\n\n${explanation}`;
     const extraBytes = Buffer.byteLength(JSON.stringify(finding)) - Buffer.byteLength(JSON.stringify(claim.finding));
     if ([...finding].length > 2000 || extraBytes > spareBytes) continue;
