@@ -6,6 +6,7 @@ export const ASSESSMENT_MATERIALS_BUCKET = "research-assessment-materials";
 export const MAX_MATERIAL_BYTES = 32_000_000;
 export const MAX_REPOSITORY_BYTES = 16_000_000;
 export const MAX_CLARIFICATION_LENGTH = 2000;
+export const MAX_MATERIAL_CLAIMS = 50;
 export const claimIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/;
 
 export type MaterialFile = { name: string; sha256: string; byte_count: number };

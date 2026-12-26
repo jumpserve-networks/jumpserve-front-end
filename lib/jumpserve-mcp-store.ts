@@ -417,15 +417,22 @@ export async function assessmentMaterialsAvailable() {
   return !error;
 }
 
-export async function assessmentMaterialsContext(owner: string, assessmentId: string) {
+export async function assessmentMaterialsContext(owner: string, assessmentId: string, includeFollowUp = false) {
   const db = await serviceDatabase();
-  const [source, run] = await Promise.all([sourceIdentity(db, owner, assessmentId), storedMaterials(db, assessmentId, owner, false)]);
+  const [source, run, followUp] = await Promise.all([
+    sourceIdentity(db, owner, assessmentId),
+    storedMaterials(db, assessmentId, owner, false),
+    includeFollowUp ? db.from("research_uploaded_assessment_runs").select("assessment_id")
+      .eq("owner_id", owner).eq("resumed_from", assessmentId).order("requested_at", { ascending: false }).limit(1)
+      .maybeSingle().overrideTypes<{ assessment_id: string }, { merge: false }>() : null,
+  ]);
   const snapshot = run?.supporting_materials;
   const receipt: MaterialsReceipt | undefined = snapshot ? {
     fileName: snapshot.file?.name, repository: snapshot.repository,
     snapshotReady: Boolean(snapshot.archive), clarificationProvided: Boolean(snapshot.clarification),
   } : undefined;
-  return { available: Boolean(source), resumedFrom: run?.resumed_from ?? null, receipt };
+  return { available: Boolean(source), resumedFrom: run?.resumed_from ?? null, receipt,
+    followUpId: isResearchId(followUp?.data?.assessment_id) ? followUp.data.assessment_id : undefined };
 }
 
 export async function reserveAssessmentMaterialFile(owner: string, sourceId: string, assessmentId: string, file: MaterialFile) {

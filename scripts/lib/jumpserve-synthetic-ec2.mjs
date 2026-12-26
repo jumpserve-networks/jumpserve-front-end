@@ -36,7 +36,7 @@ async function stageHostedAssessmentValidators(payload) {
     'jumpserve-hosted-assessment-handoff.mjs', 'jumpserve-hosted-claim-continuation.mjs']) {
     await copyFile(join(scripts, 'lib', name), join(workerScripts, name));
   }
-  for (const name of ['assessment-execution-time.ts', 'assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
+  for (const name of ['assessment-dependencies.ts', 'assessment-execution-time.ts', 'assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
     'paper-detail-dependencies.ts', 'paper-field-limits.ts', 'platform-worker-heartbeat.ts', 'research-paper-breakdown.ts',
     'uploaded-worker-summary.ts']) {
     await copyFile(join(scripts, '..', 'lib', name), join(payload, 'lib', name));

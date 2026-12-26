@@ -5,6 +5,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Button } from "@/app/components/ui/button";
 import { Checkbox } from "@/app/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
+import { MAX_MATERIAL_CLAIMS } from "@/lib/assessment-materials";
 import { requireAccessToken } from "@/lib/browser-auth";
 import { EXPERIMENT_TIME_ERROR, isExperimentMinutes, localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
 import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
@@ -39,6 +40,10 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
       setError("Choose at least one claim to resume.");
       return;
     }
+    if (claimIds.length > MAX_MATERIAL_CLAIMS) {
+      setError(`Choose up to ${MAX_MATERIAL_CLAIMS} claims per follow-up.`);
+      return;
+    }
     setBusy(true);
     setError("");
     const assessment = attempt.current ??= crypto.randomUUID();
@@ -66,8 +71,11 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
       <form className="space-y-5 px-4 pb-6" onSubmit={resume} onChange={() => { attempt.current = null; }}>
         <fieldset className="space-y-2" disabled={busy}>
           <legend className="mb-2 text-sm font-medium">Claims to resume</legend>
+          {claims.length > MAX_MATERIAL_CLAIMS ? <p className="text-sm text-muted-foreground">
+            Select up to {MAX_MATERIAL_CLAIMS} claims per follow-up.
+          </p> : null}
           {claims.map(claim => <label key={claim.id} className="flex items-start gap-2 text-sm">
-            <Checkbox name="claim" value={claim.id} defaultChecked disabled={busy} className="mt-0.5" />
+            <Checkbox name="claim" value={claim.id} defaultChecked={claims.length <= MAX_MATERIAL_CLAIMS} disabled={busy} className="mt-0.5" />
             <span>{claim.claim}</span>
           </label>)}
         </fieldset>

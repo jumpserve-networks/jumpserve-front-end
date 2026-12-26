@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type FormEvent, type ReactNode, type Ref } from "react";
 import { WorkerHeartbeat } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
+import type { AssessmentDependency } from "@/lib/assessment-dependencies";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
 import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
@@ -15,6 +17,7 @@ import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { campaignProgressText, workerTaskLabels, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 import { cn } from "@/lib/utils";
 import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
+import { AssessmentMaterialsDrawer } from "./assessment-materials-drawer";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
@@ -142,7 +145,7 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
   );
 }
 
-export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref, chatInitiallyOpen }: {
+export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref, chatInitiallyOpen, dependencyWait }: {
   assessmentId: string;
   ownerId: string;
   source: LocalAssessmentSource | null;
@@ -153,6 +156,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   paper?: SkillAssessmentHeaderPaper;
   pdfHref?: string;
   chatInitiallyOpen?: boolean;
+  dependencyWait?: { claims: AssessmentDependency[]; canProvide: boolean; followUpId?: string };
 }) {
   const router = useRouter();
   const { runs, track, progressRequest, clearProgressRequest } = useUploadedAssessments();
@@ -173,6 +177,8 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const missingStatus = unavailable && !upload && (hosted || !verifiedSource);
   const refresh = missingStatus && !currentStatus;
   const completed = currentStatus === "completed";
+  const waitingForDependencies = completed && dependencyWait;
+  const stepsAvailable = completed && !waitingForDependencies;
   const active = currentStatus === "queued" || currentStatus === "running";
   const paperTitle = paper?.title;
   const readSourceTitle = !paperTitle && !currentStatus && Boolean(verifiedSource);
@@ -246,13 +252,31 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const path = researchAssessmentPath(assessmentId);
   const sourceDownload = currentStatus || verifiedSource ? `${LOCAL_ASSESSMENT_SOURCE_API}?assessment_id=${assessmentId}` : undefined;
   return <>
-    <PaperAssessmentSteps path={path} assessment={completed} implementation={completed} execution={completed} results={completed} />
+    <PaperAssessmentSteps path={path} assessment={stepsAvailable} implementation={stepsAvailable} execution={stepsAvailable} results={stepsAvailable} />
     <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
       step="upload" chatReady={Boolean(paper)} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref ?? sourceDownload} />
     <AssessmentProgressPanel progress={currentStatus === "running" ? detail : null}
       panelRef={progressPanel} borderRef={progressBorder}>
       {currentStatus ? <>
-        {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {waitingForDependencies ? <div className="space-y-3">
+          <p role="status" className="text-sm font-medium">Waiting for required inputs</p>
+          <ul className="list-disc space-y-2 pl-5 text-sm">
+            {waitingForDependencies.claims.map(({ id, claim, requirement, finding }) => <li key={id}>
+              <span className="font-medium">{claim}</span>
+              <p className="text-muted-foreground">{requirement}</p>
+              {finding ? <details className="text-muted-foreground">
+                <summary className="cursor-pointer">Worker finding</summary>
+                <p className="whitespace-pre-wrap">{finding}</p>
+              </details> : null}
+            </li>)}
+          </ul>
+          <div className="flex flex-wrap items-center gap-3">
+            {waitingForDependencies.canProvide ? <AssessmentMaterialsDrawer assessmentId={assessmentId} ownerId={ownerId}
+              title="Required inputs" claims={waitingForDependencies.claims} /> : null}
+            {waitingForDependencies.followUpId ? <Link href={localAssessmentSourcePage(waitingForDependencies.followUpId)}
+              className="text-sm text-primary underline underline-offset-4">View follow-up assessment</Link> : null}
+          </div>
+        </div> : completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
           isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
             key={detail.experiment_extension_requested_at} assessmentId={assessmentId} ownerId={ownerId}
