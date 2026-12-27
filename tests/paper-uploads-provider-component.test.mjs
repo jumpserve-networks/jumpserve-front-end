@@ -526,22 +526,31 @@ test('Step 1 shows missing inputs and disables later steps while waiting for the
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const ownerId = globalThis.__uploadPreferences.userId;
  const followUpId = '22222222-2222-4222-8222-222222222222';
+ const studyData = {title:'Data from the study',guidance:'Upload the measurements or files needed to check the paper’s results.'};
  t.mock.method(globalThis, 'fetch', async () => Response.json({ entries: [], hasMore: false, page: 0 }));
  render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
    assessmentId, ownerId, status: 'completed', hosted: true, paper: { title: 'Browser emulation' },
    dependencyWait: { canProvide: true, followUpId, claims: [
-     {id:'C1',claim:'The emulator matches the browser.',requirement:'This comparison requires a supporting file or dataset.'},
+     {id:'C1',claim:'About 80% of sampled page loads have absolute relative PLT error below 0.25.',
+       summary:'The load times for the original websites are missing.', finding:'Figure 4a reports about 80% within ±0.25.', ...studyData},
+     {id:'C2',claim:'The emulator matches each transaction phase.', ...studyData},
    ] },
  })));
- assert.ok(screen.getByText('Waiting for required inputs'));
- assert.ok(screen.getByText('This comparison requires a supporting file or dataset.'));
+ const inputs = within(screen.getByRole('region', {name:'Waiting for required inputs'}));
+ assert.equal(inputs.getAllByText(studyData.title).length, 1);
+ assert.ok(inputs.getByText(studyData.guidance));
+ assert.ok(inputs.getByText('The load times for the original websites are missing.'));
+ const details = inputs.getByText('Technical details').closest('details');
+ assert.equal(details.open, false);
+ assert.match(details.textContent, /absolute relative PLT error/);
+ assert.match(details.textContent, /Figure 4a/);
  assert.equal(screen.queryByText('Assessment complete.'), null);
  assert.equal(screen.getByRole('button', {name:/Step 5.*Experiment Results/}).disabled, true);
  assert.equal(screen.getByRole('link', {name:'View follow-up assessment'}).getAttribute('href'),
    `/research-verification/assessment/${followUpId}/step/1`);
  await act(async () => fireEvent.click(screen.getByRole('button', {name:'Provide missing inputs for Required inputs'})));
  const drawer = screen.getByRole('dialog', {name:'Provide missing inputs'});
- assert.equal(within(drawer).getByRole('checkbox', {name:'The emulator matches the browser.'}).getAttribute('aria-checked'),'true');
+ assert.equal(within(drawer).getByRole('checkbox', {name:/absolute relative PLT error/}).getAttribute('aria-checked'),'true');
 });
 
 test('a public viewer sees live milestones and opens the completed assessment without uploader controls', async t => {
