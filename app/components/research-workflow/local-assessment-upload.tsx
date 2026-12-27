@@ -145,6 +145,51 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
   );
 }
 
+type PendingAssessmentInputs = { claims: AssessmentDependency[]; canProvide: boolean; followUpId?: string };
+
+function WaitingForInputs({ assessmentId, ownerId, claims, canProvide, followUpId }: PendingAssessmentInputs & {
+  assessmentId: string;
+  ownerId: string;
+}) {
+  const groups = new Map<string, { guidance: string; summaries: Set<string> }>();
+  for (const { title, guidance, summary } of claims) {
+    const group = groups.get(title) ?? { guidance, summaries: new Set<string>() };
+    if (summary) group.summaries.add(summary);
+    groups.set(title, group);
+  }
+
+  return <section className="space-y-4" aria-labelledby="waiting-for-required-inputs">
+    <div role="status" className="space-y-1">
+      <h3 id="waiting-for-required-inputs" className="font-semibold">Waiting for required inputs</h3>
+      <p className="text-sm text-muted-foreground">The remaining checks are on hold. Any completed work is saved.</p>
+    </div>
+    <ul className="space-y-3 border-l pl-4 text-sm">
+      {[...groups].map(([title, { guidance, summaries }]) => <li key={title} className="space-y-1">
+        <p className="font-medium">{title}</p>
+        <p>{guidance}</p>
+        {summaries.size ? <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+          {[...summaries].map(summary => <li key={summary}>{summary}</li>)}
+        </ul> : null}
+      </li>)}
+    </ul>
+    {canProvide || followUpId ? <div className="flex flex-wrap items-center gap-3">
+      {canProvide ? <AssessmentMaterialsDrawer assessmentId={assessmentId} ownerId={ownerId}
+        title="Required inputs" claims={claims} /> : null}
+      {followUpId ? <Link href={localAssessmentSourcePage(followUpId)}
+        className="text-sm text-primary underline underline-offset-4">View follow-up assessment</Link> : null}
+    </div> : null}
+    <details className="text-sm text-muted-foreground">
+      <summary className="cursor-pointer">Technical details</summary>
+      <ul className="mt-2 space-y-3">
+        {claims.map(({ id, claim, finding }) => <li key={id} className="space-y-1">
+          <p className="font-medium text-foreground">{claim}</p>
+          {finding ? <p className="whitespace-pre-wrap">{finding}</p> : null}
+        </li>)}
+      </ul>
+    </details>
+  </section>;
+}
+
 export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref, chatInitiallyOpen, dependencyWait }: {
   assessmentId: string;
   ownerId: string;
@@ -156,7 +201,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   paper?: SkillAssessmentHeaderPaper;
   pdfHref?: string;
   chatInitiallyOpen?: boolean;
-  dependencyWait?: { claims: AssessmentDependency[]; canProvide: boolean; followUpId?: string };
+  dependencyWait?: PendingAssessmentInputs;
 }) {
   const router = useRouter();
   const { runs, track, progressRequest, clearProgressRequest } = useUploadedAssessments();
@@ -258,25 +303,8 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     <AssessmentProgressPanel progress={currentStatus === "running" ? detail : null}
       panelRef={progressPanel} borderRef={progressBorder}>
       {currentStatus ? <>
-        {waitingForDependencies ? <div className="space-y-3">
-          <p role="status" className="text-sm font-medium">Waiting for required inputs</p>
-          <ul className="list-disc space-y-2 pl-5 text-sm">
-            {waitingForDependencies.claims.map(({ id, claim, requirement, finding }) => <li key={id}>
-              <span className="font-medium">{claim}</span>
-              <p className="text-muted-foreground">{requirement}</p>
-              {finding ? <details className="text-muted-foreground">
-                <summary className="cursor-pointer">Worker finding</summary>
-                <p className="whitespace-pre-wrap">{finding}</p>
-              </details> : null}
-            </li>)}
-          </ul>
-          <div className="flex flex-wrap items-center gap-3">
-            {waitingForDependencies.canProvide ? <AssessmentMaterialsDrawer assessmentId={assessmentId} ownerId={ownerId}
-              title="Required inputs" claims={waitingForDependencies.claims} /> : null}
-            {waitingForDependencies.followUpId ? <Link href={localAssessmentSourcePage(waitingForDependencies.followUpId)}
-              className="text-sm text-primary underline underline-offset-4">View follow-up assessment</Link> : null}
-          </div>
-        </div> : completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {waitingForDependencies ? <WaitingForInputs assessmentId={assessmentId} ownerId={ownerId} {...waitingForDependencies} />
+          : completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
           isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
             key={detail.experiment_extension_requested_at} assessmentId={assessmentId} ownerId={ownerId}

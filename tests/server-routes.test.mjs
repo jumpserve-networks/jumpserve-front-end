@@ -578,7 +578,14 @@ test('an uploader remains on Step 1 until the follow-up clears a recorded depend
   finding:'The comparison needs paired observations.\n\nThe next planned comparison requires a supporting file or dataset. Use Provide missing inputs to supply it for this claim.' };
  const timed = { id:'C2', claim:'The emulator scales to larger sites.', outcome:'untested',
   finding:'The next planned acquisition required an estimated 180 seconds. The worker had 60 seconds available for it.' };
- const bundle = { paper:{title:'Browser emulation'}, claims:[blocked, timed] };
+ const bundle = {
+   paper:{title:'Browser emulation'}, claims:[blocked, timed],
+   runs:[{experiment_id:'local-control'}],
+   wizard:{experiments:[
+     {id:'local-control',claim_evidence:[{claim_id:'C1',summary:'The worker tested one local page.'}]},
+     {id:'study-data',claim_evidence:[{claim_id:'C1',summary:'The load times for the original websites are missing.'}]},
+   ]},
+ };
  state.user = owner;
  state.previewOwner = owner.id;
  state.preview = { bundle, visibility:'public' };
@@ -593,7 +600,9 @@ test('an uploader remains on Step 1 until the follow-up clears a recorded depend
  }
  await renderPage('reviewStep', stepProps(1));
  assert.deepEqual(capture('UploadedAssessmentProgress').dependencyWait, {
-   claims:[{id:'C1',claim:blocked.claim,requirement:'This comparison requires a supporting file or dataset.',
+   claims:[{id:'C1',claim:blocked.claim,title:'Data from the study',
+    guidance:'Upload the measurements or files needed to check the paper’s results.',
+    summary:'The load times for the original websites are missing.',
     finding:'The comparison needs paired observations.'}],
    canProvide:true,followUpId:OTHER,
  });

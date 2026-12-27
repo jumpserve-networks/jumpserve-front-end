@@ -95,7 +95,7 @@ export default async function AssessmentStepPage({ params, searchParams }: {
     current === "upload" && user ? readUploadedAssessmentRun(user.id, assessmentId).catch(() => undefined) : null,
   ]);
   const bundle = privateSkill?.owner ? privateSkill.bundle : sharedSkill ?? privateSkill?.bundle;
-  const dependencies = user ? assessmentMissingDependencies(bundle?.claims ?? []) : [];
+  const dependencies = user && bundle?.claims?.length ? assessmentMissingDependencies(bundle) : [];
   const ownRun = current !== "upload" && user && dependencies.length
     ? await readUploadedAssessmentRun(user.id, assessmentId).catch(() => undefined) : uploadedRun;
   const waitingForDependencies = ownRun?.status === "completed" && dependencies.length > 0;
