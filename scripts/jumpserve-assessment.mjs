@@ -14,6 +14,7 @@ import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from '../lib/rese
 import { isResearchId } from '../lib/research-experiment-queue.ts';
 import { PRODUCTION_SITE_ORIGIN } from '../lib/site-url.ts';
 import { isVerifierVersion } from '../lib/jumpserve-verification.ts';
+import { assessmentCoordinatorPost } from './lib/jumpserve-coordinator-api.mjs';
 
 const root = join(homedir(), '.jumpserve');
 const uploadAccess = { client: CLI_CLIENT_ID, scope: CLI_SCOPE, resource: LOCAL_ASSESSMENT_SOURCE_API, flag: '' };
@@ -233,9 +234,9 @@ async function start(origin, filename, id) {
     prompt: localAssessmentPrompt(id) };
 }
 
-export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTION_SITE_ORIGIN) {
+export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTION_SITE_ORIGIN, { coordinatorApi } = {}) {
   const origin = originUrl(url);
-  const post = connectorPost(origin, resultAccess);
+  const post = coordinatorApi ? assessmentCoordinatorPost(coordinatorApi) : connectorPost(origin, resultAccess);
   const receipt = async (input, field, coordinatorKey) => {
     const response = await post(input, coordinatorKey);
     if (response.status !== 'saved_private' || !isResearchId(response[field])) {

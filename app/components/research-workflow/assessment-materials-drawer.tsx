@@ -1,17 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, type FormEvent } from "react";
+import type { FormEvent } from "react";
 import { Button } from "@/app/components/ui/button";
-import { Checkbox } from "@/app/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/app/components/ui/sheet";
-import { MAX_MATERIAL_CLAIMS } from "@/lib/assessment-materials";
-import { requireAccessToken } from "@/lib/browser-auth";
-import { EXPERIMENT_TIME_ERROR, isExperimentMinutes, localAssessmentSourcePage, type AssessmentVisibility } from "@/lib/local-assessment-source";
-import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
-import { AssessmentMaterialsFields, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
+import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
+import { AssessmentAdvancedOptions } from "./assessment-advanced-options";
+import { AssessmentFollowUpClaims, useAssessmentFollowUp } from "./assessment-follow-up";
+import { AssessmentMaterialsFields } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
-import { useUploadedAssessments } from "./paper-uploads-provider";
 
 export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims }: {
   ownerId: string;
@@ -20,43 +17,12 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
   claims: Array<{ id: string; claim: string }>;
 }) {
   const router = useRouter();
-  const { track } = useUploadedAssessments();
-  const attempt = useRef<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [visibility, setVisibility] = useState<AssessmentVisibility>("public");
-  const [error, setError] = useState("");
+  const { busy, error, visibility, setVisibility, edit, submit } = useAssessmentFollowUp(assessmentId, ownerId);
 
   async function resume(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    const form = new FormData(event.currentTarget);
-    const maxExperimentMinutes = experimentMinutesFromForm(form);
-    if (!isExperimentMinutes(maxExperimentMinutes)) {
-      setError(EXPERIMENT_TIME_ERROR);
-      return;
-    }
-    const claimIds = form.getAll("claim").map(String);
-    if (!claimIds.length) {
-      setError("Choose at least one claim to resume.");
-      return;
-    }
-    if (claimIds.length > MAX_MATERIAL_CLAIMS) {
-      setError(`Choose up to ${MAX_MATERIAL_CLAIMS} claims per follow-up.`);
-      return;
-    }
-    setBusy(true);
-    setError("");
-    const assessment = attempt.current ??= crypto.randomUUID();
-    try {
-      const token = await requireAccessToken("Sign in to resume an experiment.", ownerId);
-      const status = await startWithSupportingMaterials({ values: materialsFormValues(form), sourceId: assessmentId,
-        assessmentId: assessment, claimIds, token, visibility, maxExperimentMinutes });
-      track({ assessmentId: assessment, ownerId, status, followUp: true });
-      router.push(localAssessmentSourcePage(assessment));
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "JumpServe could not start the follow-up. Try again.");
-      setBusy(false);
-    }
+    const result = await submit(new FormData(event.currentTarget));
+    if (result) router.push(localAssessmentSourcePage(result.assessmentId));
   }
 
   return <Sheet>
@@ -68,17 +34,8 @@ export function AssessmentMaterialsDrawer({ ownerId, assessmentId, title, claims
         <SheetTitle>Provide missing inputs</SheetTitle>
         <SheetDescription>{title}. JumpServe saves a follow-up assessment linked to the original.</SheetDescription>
       </SheetHeader>
-      <form className="space-y-5 px-4 pb-6" onSubmit={resume} onChange={() => { attempt.current = null; }}>
-        <fieldset className="space-y-2" disabled={busy}>
-          <legend className="mb-2 text-sm font-medium">Claims to resume</legend>
-          {claims.length > MAX_MATERIAL_CLAIMS ? <p className="text-sm text-muted-foreground">
-            Select up to {MAX_MATERIAL_CLAIMS} claims per follow-up.
-          </p> : null}
-          {claims.map(claim => <label key={claim.id} className="flex items-start gap-2 text-sm">
-            <Checkbox name="claim" value={claim.id} defaultChecked={claims.length <= MAX_MATERIAL_CLAIMS} disabled={busy} className="mt-0.5" />
-            <span>{claim.claim}</span>
-          </label>)}
-        </fieldset>
+      <form className="space-y-5 px-4 pb-6" onSubmit={resume} onChange={edit}>
+        <AssessmentFollowUpClaims claims={claims} disabled={busy} />
         <AssessmentMaterialsFields disabled={busy} />
         <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
         <AssessmentAdvancedOptions disabled={busy} />

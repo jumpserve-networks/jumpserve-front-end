@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { isAssessmentChatPrompt, type AssessmentChatStep } from "@/lib/assessment-chat";
 import { parseRunEvidenceWrite, runEvidencePage, RUN_EVIDENCE_PAGES_PER_OBJECT, type RunEvidenceIndex } from "@/lib/assessment-chat-evidence";
+import { assessmentMissingDependencies } from "@/lib/assessment-dependencies";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
@@ -230,6 +231,17 @@ export async function canCoordinateUploadedAssessments(owner: string, provided: 
   return isPaperSha256(key) && timingSafeEqual(Buffer.from(key, "hex"), Buffer.from(provided, "hex"));
 }
 
+export async function oldestUnstartedAssessmentSeconds() {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_uploaded_assessment_runs").select("requested_at")
+    .eq("status", "queued").is("started_at", null).order("requested_at").limit(1).maybeSingle();
+  if (error) throw new Error("JumpServe could not read assessment queue health.");
+  if (!data) return 0;
+  const requested = Date.parse(data.requested_at);
+  if (!Number.isFinite(requested)) throw new Error("Invalid assessment queue timestamp.");
+  return Math.max(0, Math.floor((Date.now() - requested) / 1000));
+}
+
 export async function readUploadedAssessmentRun(owner: string, assessmentId: string) {
   const db = await serviceDatabase();
   const read = (columns: string) => db.from("research_uploaded_assessment_runs")
@@ -324,12 +336,21 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   if (!data) return null;
   const summary = column === "owner_id" ? parseUploadedWorkerSummary(data.worker_summary) : null;
   const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at, max_experiment_minutes } = data;
+  const report = column === "owner_id" && status === "completed"
+    ? await db.from("research_skill_submissions").select("claims:bundle->claims")
+      .eq("owner_id", value).eq("id", assessmentId).not("completed_at", "is", null)
+      .abortSignal(AbortSignal.timeout(4000)).maybeSingle()
+      .overrideTypes<{ claims: AssessmentBundle["claims"] }, { merge: false }>()
+    : null;
+  const needsInputs = Array.isArray(report?.data?.claims) &&
+    assessmentMissingDependencies({ claims: report.data.claims, runs: [] }).length > 0;
   const milestones: UploadedAssessmentRunProgress["milestones"] = {};
   for (const stage of uploadedAssessmentStages) {
     const at = data.milestones?.[stage];
     if (typeof at === "string" && Number.isFinite(Date.parse(at))) milestones[stage] = at;
   }
   return { status, requested_at, started_at, finished_at, milestones,
+    ...(needsInputs && { needs_inputs: true as const }),
     ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
     ...(column === "owner_id" && status === "awaiting_extension" &&
       isWorkerTelemetryTimestamp(data.experiment_extension_requested_at) &&

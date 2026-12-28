@@ -36,6 +36,7 @@
     "eval:models": "node --import ./scripts/lib/register-typescript.mjs scripts/benchmark-paper-models.mjs"
   },
   "dependencies": {
+    "@aws-sdk/checksums": "3.1002.7",
     "@aws-sdk/client-apigatewaymanagementapi": "3.1132.0",
     "@aws-sdk/client-dynamodb": "3.1132.0",
     "@aws-sdk/client-s3": "3.1132.0",
@@ -44,6 +45,8 @@
     "@aws-sdk/credential-provider-ini": "3.973.29",
     "@base-ui/react": "^1.8.0",
     "@modelcontextprotocol/sdk": "1.30.0",
+    "@smithy/credential-provider-imds": "4.5.2",
+    "@smithy/signature-v4": "5.7.5",
     "@supabase/ssr": "^0.8.0",
     "@supabase/supabase-js": "2.118.0",
     "@tailwindcss/typography": "^0.5.19",

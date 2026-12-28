@@ -602,8 +602,7 @@ test('an uploader remains on Step 1 until the follow-up clears a recorded depend
  assert.deepEqual(capture('UploadedAssessmentProgress').dependencyWait, {
    claims:[{id:'C1',claim:blocked.claim,title:'Data from the study',
     guidance:'Upload the measurements or files needed to check the paper’s results.',
-    summary:'The load times for the original websites are missing.',
-    finding:'The comparison needs paired observations.'}],
+    summary:'The load times for the original websites are missing.'}],
    canProvide:true,followUpId:OTHER,
  });
 

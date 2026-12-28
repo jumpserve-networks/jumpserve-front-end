@@ -465,18 +465,47 @@ The service takes the training batch lock to protect the shared session pool.
 Uploaded assessments wait during an active training batch, and training start
 reports the coordinator busy while uploaded assessments are running.
 
-Set `JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY` to the same random
-64-character lowercase hexadecimal value in the website's existing
-`PAPER_INTAKE_SECRET_ID` Secrets Manager value and the coordinator's root-owned
-`/etc/jumpserve-uploaded-assessment.env` with mode `0600`.
-The website that serves the coordinator API also needs
-`JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID` for the results account. For browser testing
+#### Coordinator authentication and queue alarms
+
+Deploy `assessment-coordinator-api.yaml` from `jumpserve-infra` with the
+website's HTTPS origin, the coordinator's EC2 role name, and a confirmed operator
+SNS topic. The IAM route accepts just the coordinator's role. Its Lambda bridge
+uses a dedicated KMS signing key to sign requests to the site's existing
+assessment results API. The site verifies the signature and limits this identity
+to hosted claim, progress, result and evidence operations and queue health.
+Supabase still enforces the existing claim and lease rules.
+
+1. After creating the API stack, retrieve the KMS public key for the
+   `CoordinatorSigningKeyId` output with
+   `aws kms get-public-key --key-id <key-id> --query PublicKey --output text`.
+   Set the base64 result as `JUMPSERVE_COORDINATOR_SIGNING_PUBLIC_KEY` on the
+   matching Amplify branch and release the site.
+2. Install the matching coordinator package and set
+   `JUMPSERVE_COORDINATOR_API_URL` to the stack's `AssessmentCoordinatorApiUrl`
+   in `/etc/jumpserve-uploaded-assessment.env`. The worker launcher uses the EC2
+   instance profile through instance metadata. Allow any active upload service
+   invocation to finish before letting the timer pick up the new configuration.
+   On a fresh installation enable the timer with `sudo systemctl daemon-reload`
+   and `sudo systemctl enable --now jumpserve-uploaded-assessment.timer`.
+3. In staging, queue a smoke-test PDF with no private-results session available
+   to the uploaded-assessment service. Check that the lease, progress, final
+   save and evidence use the original assessment ID. Repeat after EC2 role
+   credentials rotate and after restarting the coordinator. Verify the
+   successful queue activity metric and confirm that another IAM role is denied.
+4. Set the stack's `EnableQueueMonitoring` parameter to `true` after verifying
+   the website's signing configuration and the coordinator's IAM requests.
+   Check the CloudWatch alarms and operator subscription. The scheduled
+   measurement reports the oldest queued upload that is still waiting for its
+   first worker. Successful queue polls and active worker telemetry count as
+   activity. A prolonged initial wait can alert during a busy pool or a training
+   batch, and a quiet queue does not trigger the inactivity alarm.
+
+An existing installation without `JUMPSERVE_COORDINATOR_API_URL` continues to use
+the Google CLI results session and the existing
+`JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY` during rollout. A configured IAM
+endpoint determines the transport for the entire upload run. For browser testing
 at `localhost:6001`, set `JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED=true` in
 `.env.local` and use the Supabase project served by the hosted coordinator.
-Localhost queues those uploads for the same hosted worker pool. On the
-coordinator, reload systemd and enable the timer with
-`sudo systemctl daemon-reload` and
-`sudo systemctl enable --now jumpserve-uploaded-assessment.timer`.
 
 To smoke-test the live upload flow through MCP, set
 `JUMPSERVE_UPLOAD_SMOKE_SHA256` to the SHA-256 of a synthetic test PDF in the
