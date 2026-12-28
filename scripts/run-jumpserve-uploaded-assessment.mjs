@@ -23,6 +23,7 @@ import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from 
 import { hostedFinalizationFile, prepareTimedHostedAssessment } from './lib/jumpserve-hosted-assessment-handoff.mjs';
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from './lib/jumpserve-uploaded-assessment-recovery.mjs';
 import { archiveAssessmentChatEvidence } from './lib/jumpserve-chat-evidence.mjs';
+import { AssessmentCoordinatorRequestError } from './lib/jumpserve-coordinator-api.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
@@ -572,6 +573,7 @@ async function main() {
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   const { signal } = controller;
+  const coordinatorApi = process.env.JUMPSERVE_COORDINATOR_API_URL;
   const key = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
   // Keep the service credential out of worker, validator and Docker subprocess environments.
   delete process.env.JUMPSERVE_UPLOADED_ASSESSMENT_COORDINATOR_KEY;
@@ -582,8 +584,8 @@ async function main() {
     signal.throwIfAborted();
     console.log(`Validated retained evidence for ${assessmentId} (${checked.bundle.runs.length} runs).`);
     if (values.check) return;
-    if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
-    const results = privateResultsClient();
+    if (!coordinatorApi && !isPaperSha256(key)) throw new Error('Configure uploaded-assessment coordinator access.');
+    const results = privateResultsClient(undefined, { coordinatorApi });
     if (!values['archive-evidence']) {
       await finalizeRetainedUploadedAssessment({ results, key, assessmentId, lease: randomUUID(), ...checked });
       console.log(`Saved uploaded assessment ${assessmentId} from retained evidence.`);
@@ -594,11 +596,11 @@ async function main() {
     if (count < checked.bundle.runs.length) process.exitCode = 1;
     return;
   }
-  if (!isPaperSha256(key)) throw new Error('Configure the uploaded-assessment coordinator key.');
+  if (!coordinatorApi && !isPaperSha256(key)) throw new Error('Configure uploaded-assessment coordinator access.');
   const { volumes, settings, persistentAssessmentId } = workerSettings(process.env);
   const checkpointBucket = process.env.JUMPSERVE_UPLOADED_ASSESSMENT_CHECKPOINT_BUCKET;
   if (!/^[a-z0-9-]{3,63}$/.test(checkpointBucket ?? '')) throw new Error('Configure the private assessment checkpoint bucket.');
-  const results = privateResultsClient();
+  const results = privateResultsClient(undefined, { coordinatorApi });
   let runtime;
   const checkRuntime = () => runtime ??= Promise.resolve().then(() => inspectEc2Batch(settings));
   await retireAssessmentEvidenceDisks(settings.region).catch(() => {});
@@ -612,9 +614,10 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => {
+  main().catch(error => {
     // Keep signed URLs, paper text, and worker output out of the coordinator journal.
-    console.error('The uploaded-assessment coordinator could not complete its work.');
+    console.error(error instanceof AssessmentCoordinatorRequestError
+      ? error.message : 'The uploaded-assessment coordinator could not complete its work.');
     process.exitCode = 1;
   });
 }

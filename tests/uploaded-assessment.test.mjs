@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { decodeAssessmentCursor, encodeAssessmentCursor, newestAssessmentFirst } from '../lib/research-assessment-cursor.ts';
 import { experimentsNeedMoreTime } from '../scripts/run-jumpserve-uploaded-assessment.mjs';
+import { assessmentCoordinatorPost } from '../scripts/lib/jumpserve-coordinator-api.mjs';
 
 const owner = 'ca7f5020-6080-4ba1-997f-50b76041668c';
 const uploader = '007ff842-af84-47ee-bccd-df9e779ecb56';
@@ -44,9 +45,11 @@ const hook = registerHooks({ resolve(specifier, context, next) {
       if (maxExperimentMinutes !== 60 && maxExperimentMinutes !== 2880) throw new Error('Unexpected experiment time.');
       return 'queued';
     };
-    export const claimUploadedAssessment = async () => null;
+    export { oldestUnstartedAssessmentSeconds } from '${actualStore}';
+    export const claimUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture?.claim(...args) ?? null;
     export const claimUploadedFinalization = async (id, lease) => id === '${assessmentId}' && lease === '${leaseId}';
-    export const finishUploadedAssessment = async () => '${assessmentId}';
+    export const finishUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture
+      ? globalThis.__assessmentCoordinatorFixture.finish(...args) : '${assessmentId}';
     export const localAssessmentSourceDownload = () => {};
     export const reserveLocalAssessmentSource = () => {};
     export const failUploadedAssessment = () => {};
@@ -402,6 +405,13 @@ test('public progress shares only safe telemetry with verified viewers and priva
   let lease = leaseId;
   const reads = t.mock.method(globalThis, 'fetch', async input => {
     const url = new URL(input);
+    if (url.pathname === '/rest/v1/research_skill_submissions') {
+      assert.equal(url.searchParams.get('select'), 'claims:bundle->claims');
+      assert.equal(url.searchParams.get('owner_id'), 'eq.' + uploader);
+      assert.equal(url.searchParams.get('id'), 'eq.' + assessmentId);
+      return Response.json([{ claims:[{ id:'C1', claim:'An unverified claim.', outcome:'inconclusive',
+        finding:'The next planned comparison requires a supporting file or dataset. Use Provide missing inputs to supply it for this claim.' }] }]);
+    }
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
     const publicRead = url.searchParams.get('visibility') === 'eq.public';
@@ -436,6 +446,9 @@ test('public progress shares only safe telemetry with verified viewers and priva
   assert.equal((await get('other-access', 'public', 'status')).status, 404);
   status = 'completed';
   assert.deepEqual(await (await get('other-access', 'public')).json(), { ...progress, status });
+  assert.deepEqual(await (await get('uploader-access')).json(), {
+    ...progress, status, worker_summary, worker_summary_current:false, needs_inputs:true,
+  });
 });
 
 test('assessment progress preserves old records when the telemetry columns have yet to be installed', async t => {
@@ -688,6 +701,91 @@ test('worker operations require the coordinator key and its scoped CLI session',
   const finish = { action: 'finish_uploaded_assessment', assessment_id: assessmentId, lease_id: leaseId, bundle: {} };
   const response = await post(finish, '1'.repeat(43), key);
   assert.deepEqual(await response.json(), { status: 'saved_private', assessment_id: assessmentId, generator_result_id: assessmentId });
+});
+
+test('the hosted coordinator renews AWS credentials and retries a claim without a JumpServe session', async t => {
+  mockSupabaseEnvironment(t);
+  const publicKeyEnv = 'JUMPSERVE_COORDINATOR_SIGNING_PUBLIC_KEY';
+  const previous = process.env[publicKeyEnv];
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  process.env[publicKeyEnv] = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  const resource = origin + '/research-verification/api/assessment-results';
+  const signed = (body, { age = 0, audience = resource, sentBody = body } = {}) => {
+    const ts = String(Math.floor(Date.now() / 1000) - age);
+    const signature = sign('sha256', Buffer.from(`jumpserve-assessment-coordinator-v1\n${audience}\n${ts}\n${body}`), privateKey);
+    return new Request(resource, { method: 'POST', body: sentBody, headers: {
+      'content-type': 'application/json',
+      'x-jumpserve-coordinator-timestamp': ts,
+      'x-jumpserve-coordinator-signature': signature.toString('base64'),
+    } });
+  };
+  let activeLease;
+  let workerStarts = 0;
+  let saved = false;
+  globalThis.__assessmentCoordinatorFixture = {
+    claim(lease, materials, primary, timing, checkpoints, extensions) {
+      assert.ok(materials && primary && timing && checkpoints && extensions);
+      if (activeLease && activeLease !== lease) return null;
+      if (!activeLease) workerStarts++;
+      activeLease = lease;
+      return { assessment_id: assessmentId };
+    },
+    finish(id, lease) {
+      if (id !== assessmentId || lease !== activeLease) return null;
+      saved = true;
+      return assessmentId;
+    },
+  };
+  t.after(() => {
+    delete globalThis.__assessmentCoordinatorFixture;
+    if (previous === undefined) delete process.env[publicKeyEnv];
+    else process.env[publicKeyEnv] = previous;
+  });
+  const claim = { action: 'claim_uploaded_assessment', lease_id: leaseId, supports_materials: true,
+    supports_primary_claims: true, supports_experiment_time: true, supports_checkpoints: true, supports_extensions: true };
+  const raw = JSON.stringify(claim);
+  assert.equal((await worker(signed(raw, { age: 61 }))).status, 401);
+  assert.equal((await worker(signed(raw, { audience: 'https://wrong.example' }))).status, 401);
+  assert.equal((await worker(signed(raw, { sentBody: raw.replace(leaseId, assessmentId) }))).status, 401);
+  assert.equal((await worker(signed('{"action":"coach","report":{}}'))).status, 403);
+  assert.equal((await worker(signed('{"action":"claim_uploaded_finalization","lease_id":"invalid"}'))).status, 400);
+  const queueRead = t.mock.method(globalThis, 'fetch', async url => {
+    const parsed = new URL(url);
+    assert.equal(parsed.pathname, '/rest/v1/research_uploaded_assessment_runs');
+    assert.equal(parsed.searchParams.get('select'), 'requested_at');
+    assert.equal(parsed.searchParams.get('status'), 'eq.queued');
+    assert.equal(parsed.searchParams.get('started_at'), 'is.null');
+    assert.equal(parsed.searchParams.get('limit'), '1');
+    return Response.json([{ requested_at: new Date(Date.now() - 400_000).toISOString() }]);
+  });
+  const health = await worker(signed('{"action":"coordinator_queue_health"}'));
+  assert.equal(health.status, 200);
+  assert.ok((await health.json()).oldest_queued_seconds >= 400);
+  assert.equal(queueRead.mock.callCount(), 1);
+  queueRead.mock.restore();
+  let signedRequests = 0;
+  const client = () => assessmentCoordinatorPost('https://fixture.execute-api.us-east-1.amazonaws.com/assessment-coordinator', {
+    credentials: async () => ({ accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'fixture-only', sessionToken: `aws-session-${signedRequests}` }),
+    fetchRequest: async (url, options) => {
+      assert.equal(url.pathname, '/assessment-coordinator');
+      assert.match(options.headers.authorization, /^AWS4-HMAC-SHA256 .*\/us-east-1\/execute-api\/aws4_request/);
+      assert.equal(options.headers['x-amz-security-token'], `aws-session-${signedRequests}`);
+      assert.equal(options.headers['x-jumpserve-coordinator-key'], undefined);
+      const result = await worker(signed(options.body));
+      // The first claim reached JumpServe, but its reply did not reach the coordinator.
+      return ++signedRequests === 1 ? new Response(null, { status: 502 }) : result;
+    },
+  });
+  assert.deepEqual(await client()(claim), { job: { assessment_id: assessmentId } });
+  const restarted = client();
+  assert.deepEqual(await restarted({ ...claim, lease_id: assessmentId }), { job: null });
+  await assert.rejects(restarted({ action: 'finish_uploaded_assessment', assessment_id: assessmentId,
+    lease_id: assessmentId, bundle: {} }), /HTTP 409/);
+  assert.deepEqual(await restarted({ action: 'finish_uploaded_assessment', assessment_id: assessmentId, lease_id: leaseId,
+    bundle: {} }), { status: 'saved_private', assessment_id: assessmentId, generator_result_id: assessmentId });
+  assert.equal(workerStarts, 1);
+  assert.equal(saved, true);
+  assert.equal(signedRequests, 5);
 });
 
 test('run evidence is tied to a completed run and a private owner storage path', async t => {

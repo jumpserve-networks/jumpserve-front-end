@@ -1,4 +1,5 @@
 // Amplify build hook: persist the secret reference, never credential values.
+import {createPublicKey} from 'node:crypto';
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 const id=process.env.PAPER_INTAKE_SECRET_ID;
 const updates = {};
@@ -19,6 +20,7 @@ const batchOwnerKey = 'JUMPSERVE_SYNTHETIC_BATCH_OWNER_ID';
 const batchInstanceKey = 'JUMPSERVE_SYNTHETIC_BATCH_INSTANCE_ID';
 const batchBucketKey = 'JUMPSERVE_TRAINING_BATCH_BUCKET';
 const uploadedAssessmentKey = 'JUMPSERVE_UPLOADED_ASSESSMENTS_ENABLED';
+const coordinatorPublicKey = 'JUMPSERVE_COORDINATOR_SIGNING_PUBLIC_KEY';
 const uploadSmokeKey = 'JUMPSERVE_UPLOAD_SMOKE_SHA256';
 const batchOwner = process.env[batchOwnerKey]?.trim().toLowerCase();
 const batchInstance = process.env[batchInstanceKey]?.trim();
@@ -41,6 +43,14 @@ if (process.env[uploadedAssessmentKey] === 'true') {
   throw new Error('Uploaded assessments require the server secret reference and coordinator results account.');
  }
  updates[uploadedAssessmentKey] = 'true';
+ const publicKey = process.env[coordinatorPublicKey]?.trim();
+ if (publicKey) {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(publicKey) ||
+      createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+   throw new Error('Use the coordinator KMS P-256 public key encoded as base64 DER.');
+  }
+  updates[coordinatorPublicKey] = publicKey;
+ }
  const smokeHash = process.env[uploadSmokeKey]?.trim();
  if (smokeHash) {
   if (!/^[a-f0-9]{64}$/.test(smokeHash)) throw new Error('Set the uploaded-assessment smoke test PDF SHA-256.');
@@ -50,7 +60,7 @@ if (process.env[uploadedAssessmentKey] === 'true') {
 const path = '.env.production';
 const old = existsSync(path) ? readFileSync(path, 'utf8') : '';
 const lines = old.split(/\r?\n/);
-const batchKeys = [batchOwnerKey, batchInstanceKey, batchBucketKey, uploadedAssessmentKey, uploadSmokeKey];
+const batchKeys = [batchOwnerKey, batchInstanceKey, batchBucketKey, uploadedAssessmentKey, uploadSmokeKey, coordinatorPublicKey];
 if (Object.keys(updates).length || lines.some(line => batchKeys.includes(line.split('=')[0]))) {
  const replaced = new Set([...Object.keys(updates), ...batchKeys]);
  const retained = lines.filter(line => !replaced.has(line.split('=')[0])).join('\n').trimEnd();

@@ -522,40 +522,127 @@ test('a verified PDF has a disabled start and no device handoff when hosted star
  assert.ok(screen.getByRole('link',{name:'Download source PDF'}));
 });
 
-test('Step 1 shows missing inputs and disables later steps while waiting for them', async t => {
+test('Step 1 collects replies and starts a private follow-up only at the owner’s request', async t => {
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const ownerId = globalThis.__uploadPreferences.userId;
  const followUpId = '22222222-2222-4222-8222-222222222222';
  const studyData = {title:'Data from the study',guidance:'Upload the measurements or files needed to check the paper’s results.'};
- t.mock.method(globalThis, 'fetch', async () => Response.json({ entries: [], hasMore: false, page: 0 }));
+ const { FormData: OriginalFormData, File: OriginalFile } = globalThis;
+ globalThis.FormData = window.FormData;
+ globalThis.File = window.File;
+ t.after(() => { globalThis.FormData = OriginalFormData; globalThis.File = OriginalFile; });
+ const sent = [];
+ const uploads = [];
+ t.mock.method(globalThis, 'fetch', async (url, options) => {
+   if (options?.method === 'POST') {
+     assert.equal(url,'/research-verification/api/assessment-materials');
+     assert.equal(options.headers.Authorization,'Bearer test-access-token');
+     const body = JSON.parse(options.body);
+     if (body.action === 'upload') {
+       uploads.push(body);
+       return Response.json({ status: 'verified' });
+     }
+     sent.push(body);
+     return sent.length === 1 ? Response.json({error:'Try starting the follow-up again.'},{status:503}) :
+       Response.json({status:'queued'},{status:202});
+   }
+   if (String(url).includes('action=progress')) {
+     return Response.json({status:'completed',requested_at:'2026-12-15T12:00:00Z',milestones:{},needs_inputs:true});
+   }
+   return Response.json({ entries: [], hasMore: false, page: 0 });
+ });
  render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
    assessmentId, ownerId, status: 'completed', hosted: true, paper: { title: 'Browser emulation' },
    dependencyWait: { canProvide: true, followUpId, claims: [
      {id:'C1',claim:'About 80% of sampled page loads have absolute relative PLT error below 0.25.',
-       summary:'The load times for the original websites are missing.', finding:'Figure 4a reports about 80% within ±0.25.', ...studyData},
+       summary:'The load times for the original websites are missing.', ...studyData},
      {id:'C2',claim:'The emulator matches each transaction phase.', ...studyData},
    ] },
  })));
  const inputs = within(screen.getByRole('region', {name:'Waiting for required inputs'}));
+ const conversation = within(inputs.getByRole('log',{name:'Conversation with JumpServe'}));
+ assert.ok(conversation.getByText('JumpServe'));
  assert.equal(inputs.getAllByText(studyData.title).length, 1);
  assert.ok(inputs.getByText(studyData.guidance));
  assert.ok(inputs.getByText('The load times for the original websites are missing.'));
- const details = inputs.getByText('Technical details').closest('details');
- assert.equal(details.open, false);
- assert.match(details.textContent, /absolute relative PLT error/);
- assert.match(details.textContent, /Figure 4a/);
+ assert.equal(inputs.queryByText('Technical details'),null);
+ assert.equal(inputs.queryByText(/absolute relative PLT error/),null);
  assert.equal(screen.queryByText('Assessment complete.'), null);
  assert.equal(screen.getByRole('button', {name:/Step 5.*Experiment Results/}).disabled, true);
  assert.equal(screen.getByRole('link', {name:'View follow-up assessment'}).getAttribute('href'),
    `/research-verification/assessment/${followUpId}/step/1`);
- await act(async () => fireEvent.click(screen.getByRole('button', {name:'Provide missing inputs for Required inputs'})));
- const drawer = screen.getByRole('dialog', {name:'Provide missing inputs'});
- assert.equal(within(drawer).getByRole('checkbox', {name:/absolute relative PLT error/}).getAttribute('aria-checked'),'true');
+ const form = inputs.getByRole('form',{name:'Reply to JumpServe'});
+ const composer = within(form);
+ assert.equal(composer.queryByText('Add a code link'),null);
+ assert.equal(composer.queryByText(/Follow-up options/),null);
+ const send = composer.getByRole('button',{name:'Send reply'});
+ await act(async () => fireEvent.click(send));
+ assert.equal(composer.getByRole('alert').textContent,'Write a reply or attach a file.');
+ assert.equal(sent.length,0);
+ const observations = new TextEncoder().encode('day,ms\n1,20');
+ const supportingFile = new File([observations],'observations.csv');
+ supportingFile.arrayBuffer = async () => observations.buffer;
+ const chooseFile = () => fireEvent.change(composer.getByLabelText('Supporting file'),{target:{files:[supportingFile]}});
+ chooseFile();
+ assert.ok(composer.getByText('observations.csv'));
+ fireEvent.click(composer.getByRole('button',{name:'Remove attachment'}));
+ assert.equal(composer.queryByText('observations.csv'),null);
+ const note = 'Use the same page version for both measurements.';
+ const replyInput = composer.getByRole('textbox',{name:'Your reply'});
+ fireEvent.change(replyInput,{target:{value:'Start the follow-up assessment'}});
+ await act(async () => fireEvent.click(send));
+ assert.equal(composer.getByRole('alert').textContent,'Send a note or attach a file before starting the follow-up.');
+ assert.equal(sent.length,0);
+ chooseFile();
+ await act(async () => fireEvent.click(send));
+ assert.ok(conversation.getByText('observations.csv'));
+ fireEvent.change(replyInput,{target:{value:note}});
+ await act(async () => {
+   assert.equal(fireEvent.keyDown(replyInput,{key:'Enter',shiftKey:true}),true);
+   assert.equal(fireEvent.keyDown(replyInput,{key:'Enter',isComposing:true}),true);
+ });
+ assert.equal(conversation.queryByText(note),null);
+ await act(async () => {
+   assert.equal(fireEvent.keyDown(replyInput,{key:'Enter'}),false);
+ });
+ assert.ok(conversation.getByText(note));
+ assert.equal(replyInput.value,'');
+ const otherReplies = ['Start a follow-up?', 'Do not start a follow-up.', 'The paper says “start the follow-up assessment”.'];
+ for (const message of otherReplies) {
+   fireEvent.change(replyInput,{target:{value:message}});
+   await act(async () => fireEvent.click(send));
+   assert.ok(conversation.getByText(message));
+ }
+ assert.equal(uploads.length,0);
+ assert.equal(sent.length,0);
+ const command = 'Please start the follow-up assessment.';
+ fireEvent.change(replyInput,{target:{value:command}});
+ await act(async () => fireEvent.keyDown(replyInput,{key:'Enter'}));
+ assert.equal((await composer.findByRole('alert')).textContent,'Try starting the follow-up again.');
+ assert.equal(sent.length,1);
+ assert.equal(uploads.length,1);
+ await act(async () => fireEvent.click(composer.getByRole('button',{name:'Start the follow-up assessment'})));
+ assert.ok(await conversation.findByText('I started a private follow-up assessment with your inputs.'));
+ assert.equal(sent.length,2);
+ assert.equal(uploads.length,2);
+ assert.deepEqual(uploads[0],uploads[1]);
+ assert.deepEqual(sent[0],sent[1]);
+ assert.equal(sent[0].action,'start');
+ assert.equal(sent[0].source_id,assessmentId);
+ assert.deepEqual(sent[0].claim_ids,['C1','C2']);
+ assert.equal(sent[0].clarification,[note,...otherReplies].join('\n\n'));
+ assert.deepEqual(sent[0].file,uploads[0].file);
+ assert.equal(sent[0].file.name,'observations.csv');
+ assert.equal(sent[0].visibility,'private');
+ assert.ok(conversation.getByText(note));
+ const expectedPath = `/research-verification/assessment/${sent[0].assessment_id}/step/1`;
+ assert.equal(inputs.getByRole('link',{name:'View follow-up assessment'}).getAttribute('href'),expectedPath);
+ assert.equal((await screen.findByRole('link',{name:'Reply to JumpServe'})).getAttribute('href'),expectedPath);
 });
 
 test('a public viewer sees live milestones and opens the completed assessment without uploader controls', async t => {
  const assessmentId = '11111111-1111-4111-8111-111111111111';
- const at = '2026-12-15T12:00:00Z';
+ const at = new Date(Date.now() - 6 * 60_000).toISOString();
  const viewerId = globalThis.__uploadPreferences.userId;
  let next = { status: 'running', requested_at: at, started_at: at, finished_at: null, milestones: { generating: at } };
  let poll;
@@ -577,11 +664,13 @@ test('a public viewer sees live milestones and opens the completed assessment wi
  assert.ok(screen.getByRole('heading', { name: 'Public networking paper' }));
  const stage = screen.getByRole('heading', { name: 'Current stage' }).parentElement;
  assert.ok(within(stage).getByText('Queued for a worker'));
+ assert.ok(await screen.findByText('Worker assignment is taking longer than usual. Your assessment is still in the queue.'));
  assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(screen.queryByRole('link', { name: 'Download source PDF' }), null);
  assert.equal(screen.queryByRole('button', { name: 'Start assessment' }), null);
  await act(async () => poll());
  assert.ok(within(stage).getByText('Running the Generator'));
+ assert.equal(screen.queryByText(/Worker assignment is taking longer/), null);
  assert.ok(screen.getByRole('complementary', { name: 'Worker heartbeat' }));
  next = { ...next, status: 'completed', finished_at: at };
  await act(async () => poll());

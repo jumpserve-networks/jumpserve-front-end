@@ -114,17 +114,20 @@ function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
   onViewProgress: () => void;
 }) {
   const transfer = isUploadedTransfer(run);
-  const [label, description] = transfer
+  const completed = run.status === "completed";
+  const needsInputs = completed && !transfer && run.progress?.needs_inputs === true;
+  const [label, description] = needsInputs
+    ? ["needs your input", "I saved the work so far. Can you help with what’s missing?"]
+    : transfer
     ? [run.status === "upload_failed" ? "Assessment could not start" : "Starting assessment", run.message]
     : uploadedStatus[run.status];
   const title = transfer ? label : `${run.followUp ? "Follow-up assessment" : "Assessment"} ${label}`;
   const paperTitle = run.paperTitle ?? run.fileName;
   const pending = run.status === "uploading" || run.status === "queued" || run.status === "running";
-  const completed = run.status === "completed";
   const unavailable = pending && !transfer && run.unavailable;
   const stage = run.status === "running" && run.progress
     ? uploadedAssessmentWorkerSteps(run.progress).at(-1)?.label : undefined;
-  const Icon = unavailable ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
+  const Icon = unavailable || needsInputs ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
   return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
     <div className="flex items-start justify-between gap-3">
       <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
@@ -138,13 +141,13 @@ function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
     {paperTitle ? <p className="break-words text-sm font-medium">{paperTitle}</p> : null}
     {stage || !unavailable ? <p className="text-sm text-muted-foreground">{stage ?? description}</p> : null}
     {unavailable ? <p className="text-sm text-muted-foreground">Status is temporarily unavailable. Retrying…</p> : null}
-    <Link prefetch={false} href={completed ? researchAssessmentStepPath(run.assessmentId, "breakdown") : localAssessmentSourcePage(run.assessmentId)}
+    <Link prefetch={false} href={completed && !needsInputs ? researchAssessmentStepPath(run.assessmentId, "breakdown") : localAssessmentSourcePage(run.assessmentId)}
       scroll={pending ? false : undefined} onClick={completed ? onDismiss : pending ? event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         if (event.currentTarget.pathname === window.location.pathname) event.preventDefault();
         onViewProgress();
       } : undefined} className={buttonVariants({ size: "sm" })}>
-      {completed ? "View assessment" : pending ? "View progress" : "View details"}
+      {needsInputs ? "Reply to JumpServe" : completed ? "View assessment" : pending ? "View progress" : "View details"}
     </Link>
   </article>;
 }
@@ -200,6 +203,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
           last.experiment_extension_requested_at === progress.experiment_extension_requested_at &&
           last.last_checkpoint_saved_at === progress.last_checkpoint_saved_at &&
           last.checkpoint_status === progress.checkpoint_status &&
+          last.needs_inputs === progress.needs_inputs &&
           last.worker_summary_current === progress.worker_summary_current &&
           JSON.stringify(last.worker_summary) === JSON.stringify(progress.worker_summary) &&
           last.worker_heartbeat_at === progress.worker_heartbeat_at &&

@@ -1,8 +1,9 @@
 import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
+import { verifyAssessmentCoordinatorRequest } from "@/lib/assessment-coordinator-auth";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, requestUploadedAssessmentExtension, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint } from "@/lib/jumpserve-mcp-store";
+import { appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, oldestUnstartedAssessmentSeconds, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, requestUploadedAssessmentExtension, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
 import { isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentCheckpointStatus, isUploadedAssessmentStage, isWorkerTelemetryTimestamp } from "@/lib/local-assessment-source";
 import { isResearchId } from "@/lib/research-experiment-queue";
@@ -16,25 +17,41 @@ function reply(value: unknown, status = 200) {
   return Response.json(value, { status, headers: { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" } });
 }
 
+const leaseOperations = new Set([
+  "claim_uploaded_assessment", "claim_uploaded_finalization", "finish_uploaded_assessment",
+  "fail_uploaded_assessment", "record_uploaded_assessment_milestone", "record_uploaded_assessment_telemetry",
+  "record_uploaded_primary_claims", "record_uploaded_worker_summary", "append_uploaded_worker_history",
+  "update_uploaded_checkpoint", "request_uploaded_time_extension",
+]);
+
 export async function POST(request: Request) {
   const config = mcpConfig();
   if (!config) return reply({ error: "Private evaluation saves are unavailable." }, 404);
-  const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!isOpaqueCredential(token)) return reply({ error: "Authorize the CLI to save private evaluation results." }, 401);
-  let owner;
-  try {
-    owner = await connectorActor(token, config.resultsResource);
-  } catch {
-    return reply({ error: "JumpServe could not verify your sign-in." }, 503);
+  const coordinator = request.headers.has("x-jumpserve-coordinator-signature") ||
+    request.headers.has("x-jumpserve-coordinator-timestamp");
+  let owner: string | null = null;
+  if (!coordinator) {
+    const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+    if (!isOpaqueCredential(token)) return reply({ error: "Authorize the CLI to save private evaluation results." }, 401);
+    try {
+      owner = await connectorActor(token, config.resultsResource);
+    } catch {
+      return reply({ error: "JumpServe could not verify your sign-in." }, 503);
+    }
+    if (!owner) return reply({ error: "Authorize the CLI to save private evaluation results." }, 401);
   }
-  if (!owner) return reply({ error: "Authorize the CLI to save private evaluation results." }, 401);
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     return reply({ error: "A JSON request is required." }, 415);
   }
 
   let input;
   try {
-    input = JSON.parse(await readBoundedBody(request, MAX_VERIFIER_REQUEST_BYTES));
+    const body = await readBoundedBody(request, MAX_VERIFIER_REQUEST_BYTES);
+    if (coordinator && (!uploadedAssessmentStartsEnabled() ||
+        !verifyAssessmentCoordinatorRequest(request.headers, config.resultsResource, body))) {
+      return reply({ error: "Invalid assessment coordinator signature." }, 401);
+    }
+    input = JSON.parse(body);
   } catch (error) {
     return reply({ error: "Invalid private evaluation request." }, error instanceof BoundedBodyError ? error.status : 400);
   }
@@ -43,9 +60,17 @@ export async function POST(request: Request) {
   const { action, assessment_id } = input;
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
 
+  if (coordinator && action === "coordinator_queue_health" && fields === "action") {
+    try {
+      return reply({ oldest_queued_seconds: await oldestUnstartedAssessmentSeconds() });
+    } catch {
+      return reply({ error: "JumpServe could not read assessment queue health." }, 503);
+    }
+  }
+
   if (action === "archive_uploaded_run_evidence") {
     try {
-      if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
+      if (!coordinator && (!owner || !await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key")))) {
         return reply({ error: "Coordinator access is required." }, 403);
       }
       if (!isResearchId(assessment_id) || fields !== "action,artifact_sha256,assessment_id,evidence,run_id") {
@@ -58,14 +83,10 @@ export async function POST(request: Request) {
     }
   }
 
-  if (action === "claim_uploaded_assessment" || action === "claim_uploaded_finalization" || action === "finish_uploaded_assessment" ||
-      action === "fail_uploaded_assessment" || action === "record_uploaded_assessment_milestone" ||
-      action === "record_uploaded_assessment_telemetry" || action === "record_uploaded_primary_claims" ||
-      action === "record_uploaded_worker_summary" || action === "append_uploaded_worker_history" ||
-      action === "update_uploaded_checkpoint" || action === "request_uploaded_time_extension") {
+  if (leaseOperations.has(action)) {
     const { lease_id } = input;
     try {
-      if (!await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key"))) {
+      if (!coordinator && (!owner || !await canCoordinateUploadedAssessments(owner, request.headers.get("x-jumpserve-coordinator-key")))) {
         return reply({ error: "Coordinator access is required." }, 403);
       }
       if (!isResearchId(lease_id)) return reply({ error: "A valid lease ID is required." }, 400);
@@ -153,6 +174,7 @@ export async function POST(request: Request) {
     }
   }
 
+  if (!owner) return reply({ error: "This operation requires a private results sign-in." }, 403);
   try {
     if (action === "check" && fields === "action") return reply({ status: "ready", batch_guidance: true });
     if (action === "batch_guidance" && fields === "action") {

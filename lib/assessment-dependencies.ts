@@ -4,7 +4,7 @@ const dependencies = [
   { kind: "material", id: "file", label: "a supporting file or dataset",
     title: "Data from the study", guidance: "Upload the measurements or files needed to check the paper’s results." },
   { kind: "material", id: "archive", label: "the specified code archive and revision",
-    title: "Research code", guidance: "Share a link to the code and the exact version used in the paper, or upload a copy." },
+    title: "Research code", guidance: "Attach the code used in the paper and include its version in your reply." },
   { kind: "material", id: "clarification", label: "a setup clarification",
     title: "Instructions for running the test", guidance: "Explain how the researchers set up or ran the test." },
   { kind: "artifact", label: "the pinned artifact required by its protocol",
@@ -22,7 +22,6 @@ export type AssessmentDependency = {
   title: string;
   guidance: string;
   summary?: string;
-  finding?: string;
 };
 
 function dependencyFinding(dependency: Dependency) {
@@ -47,9 +46,8 @@ export function assessmentMissingDependencies({ claims, runs, wizard }: Pick<Ass
     const paragraphs = claim.finding.trim().split(/\n\s*\n/);
     const dependency = dependencies.find(entry => paragraphs.includes(dependencyFinding(entry)));
     if (!dependency) return [];
-    const finding = paragraphs.filter(text => text !== dependencyFinding(dependency)).join("\n\n");
     const summary = summaries.find(entry => entry.claim_id === claim.id)?.summary;
     return [{ id: claim.id, claim: claim.claim, title: dependency.title, guidance: dependency.guidance,
-      ...(summary && { summary }), ...(finding && { finding }) }];
+      ...(summary && { summary }) }];
   });
 }

@@ -60,6 +60,7 @@ export type UploadedAssessmentRunProgress = {
   checkpoint_status?: UploadedAssessmentCheckpointStatus | null;
   worker_summary?: UploadedWorkerSummary;
   worker_summary_current?: boolean;
+  needs_inputs?: true;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
 } & Partial<UploadedAssessmentTelemetry>;
 

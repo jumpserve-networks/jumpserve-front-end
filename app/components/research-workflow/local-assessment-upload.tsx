@@ -1,12 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type FormEvent, type ReactNode, type Ref } from "react";
 import { WorkerHeartbeat } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
-import type { AssessmentDependency } from "@/lib/assessment-dependencies";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
 import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
@@ -17,7 +15,7 @@ import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { campaignProgressText, workerTaskLabels, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 import { cn } from "@/lib/utils";
 import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
-import { AssessmentMaterialsDrawer } from "./assessment-materials-drawer";
+import { AssessmentInputChat, type PendingAssessmentInputs } from "./assessment-input-chat";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
@@ -145,51 +143,6 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
   );
 }
 
-type PendingAssessmentInputs = { claims: AssessmentDependency[]; canProvide: boolean; followUpId?: string };
-
-function WaitingForInputs({ assessmentId, ownerId, claims, canProvide, followUpId }: PendingAssessmentInputs & {
-  assessmentId: string;
-  ownerId: string;
-}) {
-  const groups = new Map<string, { guidance: string; summaries: Set<string> }>();
-  for (const { title, guidance, summary } of claims) {
-    const group = groups.get(title) ?? { guidance, summaries: new Set<string>() };
-    if (summary) group.summaries.add(summary);
-    groups.set(title, group);
-  }
-
-  return <section className="space-y-4" aria-labelledby="waiting-for-required-inputs">
-    <div role="status" className="space-y-1">
-      <h3 id="waiting-for-required-inputs" className="font-semibold">Waiting for required inputs</h3>
-      <p className="text-sm text-muted-foreground">The remaining checks are on hold. Any completed work is saved.</p>
-    </div>
-    <ul className="space-y-3 border-l pl-4 text-sm">
-      {[...groups].map(([title, { guidance, summaries }]) => <li key={title} className="space-y-1">
-        <p className="font-medium">{title}</p>
-        <p>{guidance}</p>
-        {summaries.size ? <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
-          {[...summaries].map(summary => <li key={summary}>{summary}</li>)}
-        </ul> : null}
-      </li>)}
-    </ul>
-    {canProvide || followUpId ? <div className="flex flex-wrap items-center gap-3">
-      {canProvide ? <AssessmentMaterialsDrawer assessmentId={assessmentId} ownerId={ownerId}
-        title="Required inputs" claims={claims} /> : null}
-      {followUpId ? <Link href={localAssessmentSourcePage(followUpId)}
-        className="text-sm text-primary underline underline-offset-4">View follow-up assessment</Link> : null}
-    </div> : null}
-    <details className="text-sm text-muted-foreground">
-      <summary className="cursor-pointer">Technical details</summary>
-      <ul className="mt-2 space-y-3">
-        {claims.map(({ id, claim, finding }) => <li key={id} className="space-y-1">
-          <p className="font-medium text-foreground">{claim}</p>
-          {finding ? <p className="whitespace-pre-wrap">{finding}</p> : null}
-        </li>)}
-      </ul>
-    </details>
-  </section>;
-}
-
 export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref, chatInitiallyOpen, dependencyWait }: {
   assessmentId: string;
   ownerId: string;
@@ -303,7 +256,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     <AssessmentProgressPanel progress={currentStatus === "running" ? detail : null}
       panelRef={progressPanel} borderRef={progressBorder}>
       {currentStatus ? <>
-        {waitingForDependencies ? <WaitingForInputs assessmentId={assessmentId} ownerId={ownerId} {...waitingForDependencies} />
+        {waitingForDependencies ? <AssessmentInputChat key={`inputs-${ownerId}-${assessmentId}`} assessmentId={assessmentId} ownerId={ownerId} {...waitingForDependencies} />
           : completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
         {currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
           isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
@@ -501,6 +454,7 @@ function UploadedAssessmentTimeline({ progress, status, updatesUnavailable }: {
   const steps = [queued, ...stages].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const end = progress.finished_at ? Date.parse(progress.finished_at) : active ? now ?? NaN : NaN;
   const elapsed = end - Date.parse(progress.requested_at);
+  const delayed = status === "queued" && !progress.started_at && !updatesUnavailable && elapsed >= 5 * 60_000;
   const timeLimit = isExperimentMinutes(progress.max_experiment_minutes) ? formatExperimentMinutes(progress.max_experiment_minutes) : null;
   const hasTiming = Number.isFinite(elapsed) || timeLimit !== null;
   const time = (at: string) => now === null ? "…" : new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
@@ -530,6 +484,9 @@ function UploadedAssessmentTimeline({ progress, status, updatesUnavailable }: {
   ].sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? "")).slice(-6) : [];
 
   return <section aria-label="Assessment timeline" className="space-y-3 border-t pt-4">
+    {delayed ? <p role="status" className="text-sm text-muted-foreground">
+      Worker assignment is taking longer than usual. Your assessment is still in the queue.
+    </p> : null}
     {status !== "completed" || hasTiming ? <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
       {status !== "completed" ? <div className="min-w-0 space-y-1">
         <h3 className="text-sm font-medium">{taskHeading}</h3>
