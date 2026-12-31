@@ -201,17 +201,26 @@ up normal worker teardown.
 
 Any signed-in Google user can queue their own verified PDF through
 **Assess a Paper** when hosted assessments are enabled. Each upload ID queues
-one run. The coordinator claims queued uploads in order, pins published
-Generator guidance for each, and starts a fresh EC2 worker per assessment. It
-verifies the PDF digest, keeps experiments on an isolated network, and uses the
-same worker teardown as a training batch. The Generator records unavailable
-external prerequisites as limitations. This flow needs only the paper and the
-Generator.
+one assessment. The coordinator verifies the PDF digest and pins published
+Generator guidance. New uploads run the paper breakdown, experiment plan, and
+experiment execution on separate EC2 workers. The coordinator saves each
+preparation stage and verifies worker teardown before asking the owner to
+continue. Continue on Step 2 queues planning. Continue on Step 3 queues
+execution against the approved protocol. Step 5 reads the saved results.
+
+If a preparation worker needs an answer, it saves its questions and shuts
+down. Replying to the last open question queues a worker for that same stage.
+The paper breakdown has an eight-minute preparation budget per session and
+experiment planning has fifteen minutes. Apply the stage approval migration,
+deploy the website, then release the stage-aware coordinator. Earlier
+coordinators leave staged uploads queued for the new runtime. Existing runs
+retain their original workflow.
 
 **Maximum experiment time** is set in minutes under **Advanced options** when
 starting a new upload or a follow-up. It defaults to 60 minutes and accepts
-up to 2,880 minutes (48 hours). The worker uses the saved limit for Generator
-execution. The leases include extra time for provisioning, collecting results
+up to 2,880 minutes (48 hours). For staged assessments, the saved limit starts
+with Step 4, after the owner approves the experiment plan. The leases include
+extra time for provisioning, collecting results
 and cleanup. Hosted uploads run in a worker-side service, so the coordinator can
 reconnect over short SSH sessions while keeping the worker and its activity log.
 

@@ -31,7 +31,9 @@ export function isAssessmentVisibility(value: unknown): value is AssessmentVisib
   return value === "public" || value === "private";
 }
 
-export type UploadedAssessmentStatus = "queued" | "running" | "awaiting_extension" | "completed" | "failed";
+export type UploadedWizardStep = 2 | 3 | 4;
+
+export type UploadedAssessmentStatus = "queued" | "running" | "awaiting_inputs" | "awaiting_continue" | "awaiting_extension" | "completed" | "failed";
 export const uploadedAssessmentStages = [
   "provisioning", "preparing_worker", "generating", "collecting", "validating", "saving",
 ] as const;
@@ -61,6 +63,7 @@ export type UploadedAssessmentRunProgress = {
   worker_summary?: UploadedWorkerSummary;
   worker_summary_current?: boolean;
   wizard_question_step?: 2 | 3 | 4;
+  wizard_step?: UploadedWizardStep;
   needs_inputs?: true;
   milestones: Partial<Record<UploadedAssessmentStage, string>>;
 } & Partial<UploadedAssessmentTelemetry>;
@@ -112,7 +115,7 @@ export function uploadedAssessmentWorkerSteps({ started_at, milestones }: Upload
 
 export type InProgressAssessment = {
   assessment_id: string;
-  status: "queued" | "running" | "awaiting_extension";
+  status: Exclude<UploadedAssessmentStatus, "completed" | "failed">;
   requested_at: string;
 };
 export type PublicInProgressAssessment = InProgressAssessment & {
@@ -121,7 +124,8 @@ export type PublicInProgressAssessment = InProgressAssessment & {
 };
 
 export function isUploadedAssessmentStatus(value: unknown): value is UploadedAssessmentStatus {
-  return value === "queued" || value === "running" || value === "awaiting_extension" || value === "completed" || value === "failed";
+  return value === "queued" || value === "running" || value === "awaiting_inputs" || value === "awaiting_continue" ||
+    value === "awaiting_extension" || value === "completed" || value === "failed";
 }
 
 export function isUploadedAssessmentStage(value: unknown): value is UploadedAssessmentStage {

@@ -16,6 +16,17 @@ import { PaperPdfSource } from "./paper-pdf-source";
 const wizardApi = `${RESEARCH_WORKFLOW_MODULE_PATH}/api/assessment-wizard`;
 type WizardView = { state: WizardState; claims: PrimaryClaim[] };
 
+export async function continueHostedWizard(assessmentId: string, ownerId: string, step: 2 | 3) {
+  const token = await requireAccessToken("Sign in to continue your assessment.", ownerId);
+  const response = await fetch(wizardApi, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ action: "continue", assessment_id: assessmentId, step }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const result = await response.json();
+  if (!response.ok || result.status !== "accepted") throw new Error(result.error ?? "JumpServe could not confirm the next step.");
+}
+
 export function useHostedAssessmentWizard(assessmentId: string, ownerId: string, enabled: boolean, live: boolean) {
   const [view, setView] = useState<WizardView>({ state: { answers: {} }, claims: [] });
   const [unavailable, setUnavailable] = useState(false);
@@ -103,7 +114,8 @@ function QuestionChat({ assessmentId, ownerId, question, answer, closed, onAnswe
         <p>{question.why}</p>
         {question.claim_ids.length || question.experiment_ids.length ? <ul className="flex flex-wrap gap-x-4 gap-y-1">
           {question.claim_ids.map(claim => <li key={`claim-${claim}`}>
-            <Link className={link} href={`${researchAssessmentStepPath(assessmentId, "breakdown")}#claim-${claim}`}>Claim {claim}</Link>
+            {question.step === 2 ? <a className={link} href={`#claim-${claim}`}>Claim {claim}</a>
+              : <Link className={link} href={`${researchAssessmentStepPath(assessmentId, "breakdown")}#claim-${claim}`}>Claim {claim}</Link>}
           </li>)}
           {question.experiment_ids.map(experiment => <li key={`experiment-${experiment}`}>
             <Link className={link} href={`${researchAssessmentStepPath(assessmentId, "implementation")}#experiment-${experiment}`}>

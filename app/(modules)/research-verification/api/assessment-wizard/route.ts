@@ -2,7 +2,7 @@ import { getGoogleUser } from "@/lib/auth";
 import { parsePrimaryClaimInventory } from "@/lib/assessment-primary-claims";
 import { isWizardId, parseWizardAnswer, parseWizardState, WIZARD_REPLY_LIMIT } from "@/lib/hosted-assessment-wizard";
 import { BoundedBodyError, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { answerHostedAssessmentQuestion, readHostedAssessmentWizard } from "@/lib/jumpserve-mcp-store";
+import { answerHostedAssessmentQuestion, continueHostedAssessment, readHostedAssessmentWizard } from "@/lib/jumpserve-mcp-store";
 import { isResearchId } from "@/lib/research-experiment-queue";
 
 export const runtime = "nodejs";
@@ -38,6 +38,21 @@ export async function POST(request: Request) {
     input = JSON.parse(await readBoundedBody(request, WIZARD_REPLY_LIMIT));
   } catch (error) {
     return json({ error: "The reply is invalid or too large." }, error instanceof BoundedBodyError ? error.status : 400);
+  }
+  if (input?.action === "continue") {
+    if (!isResearchId(input.assessment_id) || (input.step !== 2 && input.step !== 3) ||
+        Object.keys(input).sort().join(",") !== "action,assessment_id,step") {
+      return json({ error: "A valid assessment step is required." }, 400);
+    }
+    try {
+      const owner = await session(request);
+      if (!owner) return json({ error: "Sign in to continue your assessment." }, 401);
+      return await continueHostedAssessment(owner.id, input.assessment_id, input.step)
+        ? json({ status: "accepted" })
+        : json({ error: "This step is not ready to continue." }, 409);
+    } catch {
+      return json({ error: "JumpServe could not confirm the next step. Try again." }, 503);
+    }
   }
   const text = parseWizardAnswer(input?.text);
   if (!isResearchId(input?.assessment_id) || !isWizardId(input?.question_id) || text === undefined ||

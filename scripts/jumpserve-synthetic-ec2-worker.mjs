@@ -54,6 +54,12 @@ async function main() {
       }
       input.checkpointControl = join(review.caseDirectory, 'checkpoint-control');
       input.wizardEnabled = job.wizardEnabled === true;
+      if (job.wizardStep !== undefined) {
+        if (!input.wizardEnabled || ![2, 3, 4].includes(job.wizardStep)) {
+          throw new Error('The uploaded assessment phase is invalid.');
+        }
+        input.wizardStep = job.wizardStep;
+      }
       input.durableCheckpoint = join(review.caseDirectory, 'hosted-checkpoint');
       input.assessmentDeadline = job.assessmentDeadline;
       if (job.extensionBudget !== undefined) {
@@ -62,7 +68,7 @@ async function main() {
         }
         input.extensionBudget = job.extensionBudget;
       }
-      input.hostedAwsExchange = join(review.caseDirectory, 'hosted-aws');
+      if (input.wizardStep === undefined || input.wizardStep === 4) input.hostedAwsExchange = join(review.caseDirectory, 'hosted-aws');
     }
     if (job.authorArtifacts === true) {
       if (!job.offlineExperiments) throw new Error('Author artifacts require an isolated Generator worker.');
@@ -92,10 +98,14 @@ async function main() {
     try {
       if (job.primaryClaimTracking) {
         await import('./scripts/lib/register-typescript.mjs');
-        const { runHostedAssessmentHandoff } = await import('./scripts/lib/jumpserve-hosted-assessment-handoff.mjs');
+        const { runHostedAssessmentHandoff, runHostedPreparation } = await import('./scripts/lib/jumpserve-hosted-assessment-handoff.mjs');
         const evidenceChecker = join(process.cwd(), 'skills', 'jumpserve-paper-assessment', 'scripts', 'check_experiment_evidence.py');
-        await runHostedAssessmentHandoff({ input: { ...input, requireLauncherQualification: true }, workers,
-          evidenceChecker, timeoutMs: job.timeoutMs, onActivity });
+        if (input.wizardStep === 2 || input.wizardStep === 3) {
+          await runHostedPreparation({ input, workers, evidenceChecker });
+        } else {
+          await runHostedAssessmentHandoff({ input: { ...input, requireLauncherQualification: true }, workers,
+            evidenceChecker, timeoutMs: job.timeoutMs, onActivity });
+        }
         if (input.extensionBudget) {
           await writeFile(join(review.caseDirectory, 'hosted-extension-complete.json'),
             JSON.stringify({ budget: input.extensionBudget }), { mode: 0o600, flush: true });

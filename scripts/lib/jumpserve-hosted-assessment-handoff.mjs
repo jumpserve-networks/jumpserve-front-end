@@ -7,12 +7,12 @@ import { promisify } from 'node:util';
 import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
 import { assessmentExecutionTimes } from '../../lib/assessment-execution-time.ts';
 import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
-import { projectWizardExperiments } from '../../lib/hosted-assessment-wizard.ts';
+import { parseWizardSnapshot, parseWizardState, projectWizardExperiments, WIZARD_SNAPSHOT_LIMIT } from '../../lib/hosted-assessment-wizard.ts';
 import { MAX_SUMMARY_CAMPAIGNS, parseCampaignProgress } from '../../lib/uploaded-worker-summary.ts';
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
 import { readActivityLines } from './jumpserve-activity-lines.mjs';
-import { hostedWizardInputsReady, watchHostedWizardDraft } from './jumpserve-hosted-wizard.mjs';
+import { hostedWizardInputsReady, readHostedWizardDraft, watchHostedWizardDraft, wizardAnswersFile } from './jumpserve-hosted-wizard.mjs';
 
 export const hostedFinalizationFile = 'hosted-finalization.json';
 const reportFile = 'jumpserve-assessment.json';
@@ -44,12 +44,18 @@ async function saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker,
   if (!valid || signal?.aborted) return;
   const digest = protocolDigest(bytes);
   if (durableCheckpoint) {
-    await writeFile(join(durableCheckpoint, protocolFile), bytes, { flag: 'wx', mode: 0o400, flush: true });
-    await writeFile(join(durableCheckpoint, 'campaign-protocol.sha256'), digest, { flag: 'wx', mode: 0o400, flush: true });
+    await saveFrozenFile(join(durableCheckpoint, protocolFile), bytes);
+    await saveFrozenFile(join(durableCheckpoint, 'campaign-protocol.sha256'), Buffer.from(digest));
   }
   await writeFile(candidate, digest, { flag: 'wx', mode: 0o400 });
   await rename(candidate, join(checkpointDirectory, 'campaign-protocol.sha256'));
   return digest;
+}
+
+async function saveFrozenFile(path, bytes) {
+  await writeFile(path, bytes, { flag: 'wx', mode: 0o400, flush: true }).catch(async error => {
+    if (error.code !== 'EEXIST' || !(await readAssessmentFileBytes(path, maxProtocolBytes)).equals(bytes)) throw error;
+  });
 }
 
 async function hasLauncherQualification(output, bytes) {
@@ -74,10 +80,18 @@ async function freezeCampaignProtocol(output, checkpointDirectory, evidenceCheck
       const current = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes);
       if (!previous.equals(current)) throw new Error('The resumed campaign differs from its frozen protocol.');
       const digest = protocolDigest(previous);
+      const approved = { digest, experiments: JSON.parse(previous).experiments };
+      if (wizardInput?.wizardStep === 4 && requireQualification && protocolTestbeds(previous).campaign) {
+        while (!signal.aborted && !await hasLauncherQualification(output, previous)) {
+          await delay(250, undefined, { signal }).catch(() => {});
+        }
+        if (!await hasLauncherQualification(output, previous)) return approved;
+      }
       await writeFile(join(checkpointDirectory, 'campaign-protocol.sha256'), digest, { flag: 'wx', mode: 0o400 });
-      return { digest, experiments: JSON.parse(previous).experiments };
+      return approved;
     }
   }
+  if (wizardInput?.wizardStep === 4) throw new Error('The approved experiment protocol is missing.');
   while (!signal.aborted) {
     const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
     const beds = protocolTestbeds(bytes);
@@ -89,6 +103,76 @@ async function freezeCampaignProtocol(output, checkpointDirectory, evidenceCheck
     }
     await delay(250, undefined, { signal }).catch(() => {});
   }
+}
+
+const wizardStageFile = step => `wizard-step-${step}.json`;
+
+export async function readHostedPreparation(checkpointDirectory, step) {
+  const value = await readPrimaryClaimFile(join(checkpointDirectory, wizardStageFile(step)), WIZARD_SNAPSHOT_LIMIT);
+  const snapshot = parseWizardSnapshot(value?.snapshot);
+  if (value?.step !== step || typeof value.ready !== 'boolean' || !snapshot ||
+      (value.ready && !(step === 2 ? snapshot.overview : snapshot.experiments?.length))) {
+    throw new Error('The worker did not return a valid preparation result.');
+  }
+  return { ready: value.ready, snapshot };
+}
+
+export async function runHostedPreparation({ input, workers, evidenceChecker }) {
+  const { output, wizardStep: step, durableCheckpoint, checkpointControl } = input;
+  if ((step !== 2 && step !== 3) || !durableCheckpoint || !checkpointControl) {
+    throw new Error('Preparation requires a checkpointed paper breakdown or experiment plan.');
+  }
+  const saved = await readHostedPreparation(durableCheckpoint, step).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (saved?.ready) return;
+  const frozenPath = join(durableCheckpoint, step === 2 ? primaryInventoryFile : protocolFile);
+  const frozen = await stat(frozenPath).then(() => true, error => {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  });
+  if (!frozen) {
+    const logName = `wizard-step-${step}-${Date.now()}.log`;
+    await workers.generate({ ...input, checkpointDirectory: durableCheckpoint, reportOnly: true, logName,
+      deadline: input.assessmentDeadline - 20_000 });
+  }
+
+  const draft = await readHostedWizardDraft(output);
+  const state = parseWizardState(await readPrimaryClaimFile(join(checkpointControl, wizardAnswersFile), 1_400_000));
+  const questions = Object.fromEntries(Object.entries(draft?.questions ?? {})
+    .filter(([, question]) => question.step === step));
+  const snapshot = { questions };
+  const waiting = Object.values({ ...questions, ...state.questions })
+    .some(question => question.step === step && !Object.hasOwn(state.answers, question.id));
+  if (!waiting && step === 2) {
+    if (!draft?.overview) throw new Error('The worker did not record a page-cited paper breakdown.');
+    const inventory = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(output, primaryInventoryFile)));
+    await saveFrozenFile(join(durableCheckpoint, primaryInventoryFile), Buffer.from(JSON.stringify(inventory)));
+    snapshot.overview = draft.overview;
+  } else if (!waiting) {
+    const inventory = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(durableCheckpoint, primaryInventoryFile)));
+    const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes);
+    const protocol = JSON.parse(bytes);
+    const experiments = projectWizardExperiments(protocol.experiments);
+    const claims = new Set(inventory.map(claim => claim.id));
+    if (protocol.paper_sha256 !== input.paperSha256 || !experiments?.length ||
+        experiments.some(experiment => experiment.claim_ids.some(id => !claims.has(id)))) {
+      throw new Error('The experiment plan does not match the approved paper breakdown.');
+    }
+    const temporary = await mkdtemp(join(dirname(output), '.wizard-protocol-'));
+    try {
+      if (!await saveCampaignProtocol(bytes, temporary, evidenceChecker, undefined, durableCheckpoint)) {
+        throw new Error('The worker did not produce a valid experiment protocol.');
+      }
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+    snapshot.experiments = experiments;
+  }
+  const path = join(durableCheckpoint, wizardStageFile(step));
+  await writeFile(`${path}.tmp`, JSON.stringify({ step, ready: !waiting, snapshot }), { mode: 0o600, flush: true });
+  await rename(`${path}.tmp`, path);
 }
 
 export async function readCampaignProgress(output, { digest, experiments }, workerStartedAt, now = Date.now()) {
@@ -292,6 +376,18 @@ async function finalize({ original, candidate, checkpointDirectory, inventory, i
 }
 
 export async function runHostedAssessmentHandoff({ input, workers, evidenceChecker, timeoutMs, onActivity }) {
+  if (input.wizardStep === 4) {
+    if (!input.durableCheckpoint || !(await readHostedPreparation(input.durableCheckpoint, 3)).ready) {
+      throw new Error('The approved experiment plan is missing.');
+    }
+    const [approved, staged] = await Promise.all([
+      readAssessmentFileBytes(join(input.durableCheckpoint, protocolFile), maxProtocolBytes),
+      readAssessmentFileBytes(join(input.output, protocolFile), maxProtocolBytes),
+    ]);
+    if (!approved.equals(staged) || JSON.parse(approved).paper_sha256 !== input.paperSha256) {
+      throw new Error('The worker workspace differs from the approved experiment protocol.');
+    }
+  }
   const workerStartedAt = Date.now();
   const deadline = Math.min(workerStartedAt + timeoutMs, input.assessmentDeadline ?? Infinity);
   const reserve = Math.min(5 * 60_000, Math.floor(Math.max(0, deadline - Date.now()) / 5));

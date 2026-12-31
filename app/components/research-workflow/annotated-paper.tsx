@@ -62,8 +62,12 @@ function PaperPages({ annotations, pageCount, showOutcomes }: { annotations: Cla
     function openLinkedClaim() {
       const hash = window.location.hash;
       if (hash === handledLink.current) return;
-      const claim = annotations.find(annotation => `#pdf-claim-${annotation.id}` === hash);
-      if (!hash.startsWith("#pdf-claim-")) handledLink.current = "";
+      const claimId = /^#(?:pdf-)?claim-(.+)$/.exec(hash)?.[1];
+      if (!claimId) {
+        handledLink.current = "";
+        return;
+      }
+      const claim = annotations.find(annotation => annotation.id === claimId);
       if (!claim || claim.page < 1 || claim.page > pageCount) return;
       handledLink.current = hash;
       setPage(claim.page);

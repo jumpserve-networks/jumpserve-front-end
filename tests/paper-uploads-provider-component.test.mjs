@@ -621,7 +621,8 @@ test('each hosted wizard question has its own reply and progress stays on the cu
        submitted.push(reply);
        return Response.json({ answer: answers[reply.question_id] = { text: reply.text, answered_at: askedAt } });
      }
-     return Response.json({ state: { questions, answers, activity: { E1: 'waiting_for_input' }, experiments: [
+     return Response.json({ state: { questions, answers, overview: { text: 'The paper compares latency on a local path.', pages: [2] },
+       activity: { E1: 'waiting_for_input' }, experiments: [
        { id: 'E1', title: 'Paired latency experiment', claim_ids: ['C1'], procedure: 'Test the same route twice.',
          decision_rule: 'Compare the paired medians.', environment: 'worker' },
      ] }, claims: [{ id: 'C1', page: 2, claim: 'The baseline reduces delay.',
@@ -645,6 +646,7 @@ test('each hosted wizard question has its own reply and progress stays on the cu
  assert.equal(threads.getAllByRole('textbox').length, 2);
  assert.equal(screen.queryByRole('region', { name: 'Paper breakdown' }), null);
  const setup = within(threads.getByRole('region', { name: questions['paper-setup'].prompt }));
+ assert.equal(setup.getByRole('link', { name: 'Claim C1' }).getAttribute('href'), '#claim-C1');
  fireEvent.change(setup.getByRole('textbox'), { target: { value: 'The artifact tagged v2.' } });
  await act(async () => fireEvent.keyDown(setup.getByRole('textbox'), { key: 'Enter' }));
  assert.deepEqual(submitted, [{ assessment_id: assessmentId, question_id: 'paper-setup', text: 'The artifact tagged v2.' }]);
@@ -653,7 +655,10 @@ test('each hosted wizard question has its own reply and progress stays on the cu
  assert.equal(control.getByRole('textbox').value, '');
  await act(async () => fireEvent.click(control.getByRole('button', { name: 'I can’t provide this' })));
  assert.equal(submitted[1].text, null);
- assert.ok(await screen.findByRole('region', { name: 'Paper breakdown' }));
+ const breakdown = within(await screen.findByRole('region', { name: 'Paper breakdown' }));
+ assert.ok(breakdown.getByText('The paper compares latency on a local path.'));
+ assert.equal(breakdown.queryByText('Claims and decision rules'), null);
+ assert.equal(breakdown.queryByText('Compare the paired medians.'), null);
  assert.equal(screen.getByRole('button', { name: 'Continue' }).getAttribute('href'),
    `/research-verification/assessment/${assessmentId}/step/3`);
  assert.deepEqual(navigations, []);
@@ -672,6 +677,41 @@ test('each hosted wizard question has its own reply and progress stays on the cu
  const activity = within(await screen.findByRole('region', { name: 'Experiment activity' }));
  assert.ok(activity.getByText('Waiting for your reply'));
  assert.ok(screen.getByRole('textbox', { name: 'Reply to Can you identify the missing sample?' }));
+});
+
+test('Step 2 waits for Continue and shows a compact status instead of worker history', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const at = '2026-12-31T12:00:00Z';
+ const approvals = [], destinations = [];
+ globalThis.__uploadRouter = { refresh() {}, push: path => destinations.push(path) };
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   const request = new URL(path, window.location.origin);
+   if (request.pathname.endsWith('/assessment-wizard')) {
+     if (options.method === 'POST') {
+       approvals.push(JSON.parse(options.body));
+       return Response.json({ status: 'accepted' });
+     }
+     return Response.json({ state: { answers: {}, overview: { text: 'The paper compares two network paths.', pages: [1] } },
+       claims: [{ id: 'C1', page: 1, claim: 'The paths have different delay.', criterion: 'Compare medians.', scope: 'Local paths.' }] });
+   }
+   if (request.pathname === '/fixture/paper') return new Response(null, { status: 404 });
+   assert.equal(request.searchParams.get('action'), 'progress');
+   return Response.json({ status: 'awaiting_continue', wizard_step: 2, requested_at: at, started_at: at, milestones: {} });
+ });
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, current: 'breakdown', status: 'awaiting_continue', hosted: true,
+   pdfHref: '/fixture/paper', paper: { title: 'Paper awaiting review' },
+ })));
+ const approval = await screen.findByRole('button', { name: 'Continue', exact: true });
+ assert.ok(screen.getByText('Paper breakdown ready. Worker stopped.'));
+ assert.equal(screen.queryByRole('region', { name: 'Assessment progress' }), null);
+ assert.equal(screen.queryByRole('region', { name: 'Worker activity history' }), null);
+ assert.equal(screen.getByRole('button', { name: 'Step 3: Experiment Steps' }).disabled, true);
+ assert.deepEqual(approvals, []);
+ await act(async () => fireEvent.click(approval));
+ assert.deepEqual(approvals, [{ action: 'continue', assessment_id: assessmentId, step: 2 }]);
+ assert.deepEqual(destinations, [`/research-verification/assessment/${assessmentId}/step/3`]);
 });
 
 test('a verified PDF has a disabled start and no device handoff when hosted starts are unavailable', () => {

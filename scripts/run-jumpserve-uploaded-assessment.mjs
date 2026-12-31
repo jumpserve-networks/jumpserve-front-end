@@ -20,7 +20,7 @@ import { createEc2Workers, inspectEc2Batch, restoreAssessmentCheckpoint, retireA
 import { batchCasePaths } from './lib/jumpserve-synthetic-worker-inputs.mjs';
 import { stageAuthorArtifacts } from './lib/jumpserve-author-artifacts.mjs';
 import { primaryCoverageFile, primaryInventoryFile, readPrimaryClaimFile } from './lib/jumpserve-primary-claim-file.mjs';
-import { hostedFinalizationFile, prepareTimedHostedAssessment } from './lib/jumpserve-hosted-assessment-handoff.mjs';
+import { hostedFinalizationFile, prepareTimedHostedAssessment, readHostedPreparation } from './lib/jumpserve-hosted-assessment-handoff.mjs';
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from './lib/jumpserve-uploaded-assessment-recovery.mjs';
 import { archiveAssessmentChatEvidence } from './lib/jumpserve-chat-evidence.mjs';
 import { AssessmentCoordinatorRequestError } from './lib/jumpserve-coordinator-api.mjs';
@@ -373,6 +373,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   const stop = new AbortController();
   const signal = AbortSignal.any([shutdown, stop.signal]);
   const checkpointed = Boolean(checkpointBucket);
+  const wizardStep = job.wizard_step;
+  const preparing = wizardStep === 2 || wizardStep === 3;
   const deadline = Date.parse(job.experiment_deadline_at);
   const finalizing = job.experiment_extension_minutes === 0;
   const continuing = job.experiment_extension_minutes > 0;
@@ -400,7 +402,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   };
   const flush = () => Promise.race([milestoneWrites, delay(4_000, undefined, { ref: false })]);
   const askForTime = async (bundle, restored) => {
-    if (!checkpointed || finalizing || shutdown.aborted || (!launchedWorker && !restored) ||
+    if (!checkpointed || preparing || finalizing || shutdown.aborted || (!launchedWorker && !restored) ||
         job.max_experiment_minutes >= MAX_EXPERIMENT_MINUTES) return false;
     const stage = restored ? previousStage : join(directory, 'ec2-generator');
     if (!stage || !await stageCleanupVerified(stage, assessmentId) ||
@@ -412,6 +414,9 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
   };
   try {
     signal.throwIfAborted();
+    if (wizardStep !== undefined && (!checkpointed || ![2, 3, 4].includes(wizardStep))) {
+      throw new Error('The claimed assessment has an invalid phase.');
+    }
     if (!isExperimentMinutes(job.max_experiment_minutes)) throw new Error('Invalid hosted experiment time limit.');
     if (!isPaperSha256(source.sha256) || !Number.isSafeInteger(source.byte_count) ||
         source.byte_count < 1 || source.byte_count > LOCAL_ASSESSMENT_PDF_MAX_BYTES) {
@@ -425,7 +430,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       }
       directory = join(runs, `${assessmentId}-recoverable`);
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      if (job.checkpoint_attempt > 1) {
+      if (job.checkpoint_attempt > 1 || wizardStep) {
         const attempt = await mkdtemp(join(directory, 'previous-attempt-'));
         const archive = join(attempt, 'ec2-generator');
         try {
@@ -441,7 +446,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const paths = batchCasePaths(directory);
     await mkdir(paths.artifactDirectory, { mode: 0o700, recursive: checkpointed });
     await writeFile(paths.paper, bytes, { flag: checkpointed ? 'w' : 'wx', mode: 0o600 });
-    if (checkpointed && job.checkpoint_attempt > 1) {
+    if (checkpointed && (job.checkpoint_attempt > 1 || wizardStep)) {
       for (const name of ['author-artifacts', 'assessment-materials', 'skills']) {
         await rm(join(directory, name), { recursive: true, force: true });
       }
@@ -456,7 +461,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       published: { generator: job.guidance }, roles: ['generator'] });
     const { version_number: versionNumber, ...pinned } = guidance.generator;
     const target = job.materials?.target;
-    if (checkpointed && job.checkpoint_attempt > 1) {
+    if (checkpointed && job.checkpoint_attempt > 1 && !preparing) {
       const retained = join(directory, 'ec2-generator', 'retrieved', 'case');
       const restored = await restoreAssessmentCheckpoint(checkpointBucket, assessmentId, settings.region,
         retained, { finalOnly: !continuing && !finalizing && Date.now() < deadline, signal });
@@ -497,6 +502,7 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
     const activity = join(directory, 'ec2-generator', 'activity.jsonl');
     const wizardSync = snapshot => results.syncUploadedAssessmentWizard(assessmentId, lease, snapshot, key);
     const wizardState = checkpointed ? await wizardSync({}).catch(() => null) : null;
+    if (wizardStep && !wizardState) throw new Error('The approved assessment step could not load its saved context.');
     const inventory = await withWorkerProgress(activity, {
       report,
       async saveInventory(claims) {
@@ -512,11 +518,29 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       return withWorkerHistory(activity, events => results.appendUploadedWorkerHistory(assessmentId, lease, events, key),
         () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
           guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
-          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline, wizardState,
+          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline, wizardState, wizardStep,
           ...(continuing && { extensionBudget: job.max_experiment_minutes }) }));
     });
-    report('validating');
     const output = checkpointed ? join(directory, 'ec2-generator', 'retrieved', 'case', 'generator') : paths.artifactDirectory;
+    if (preparing) {
+      if (!await stageCleanupVerified(join(directory, 'ec2-generator'), assessmentId)) {
+        throw new Error('JumpServe could not verify the preparation worker shut down.');
+      }
+      const frozen = join(directory, 'ec2-generator', 'retrieved', 'case', 'hosted-checkpoint');
+      const { ready, snapshot } = await readHostedPreparation(frozen, wizardStep);
+      if (ready && wizardStep === 2) {
+        const claims = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(frozen, primaryInventoryFile)));
+        if (target) assertMaterialsTarget(target, claims);
+        await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
+      }
+      await wizardSync(snapshot);
+      await flush();
+      if (!await results.finishUploadedWizardStep(assessmentId, lease, wizardStep, ready, key)) {
+        throw new Error('JumpServe could not save the stage handoff.');
+      }
+      return;
+    }
+    report('validating');
     const artifact = await readCheckedGeneratorArtifact({ paperSha256: source.sha256 }, { ...paths, artifactDirectory: output }, pinned);
     const bundle = JSON.parse(artifact);
     if (target) assertMaterialsTarget(target, bundle.claims);
@@ -616,7 +640,7 @@ async function main() {
   await retireAssessmentEvidenceDisks(settings.region).catch(() => {});
   const completed = await runUploadedAssessmentPool(volumes, {
     signal,
-    claim: lease => results.claimUploadedAssessment(lease, key, true, true),
+    claim: lease => results.claimUploadedAssessment(lease, key, true, true, true),
     run: (job, lease, workerAuthVolume) => runAssessment(job, { lease, key, results, checkRuntime, signal, persistentAssessmentId, checkpointBucket,
       settings: { ...settings, workerAuthVolume } }),
   });

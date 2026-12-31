@@ -52,6 +52,7 @@ function isUploadedTransfer(run: UploadedActivity): run is UploadedTransfer {
 const UploadedRuns = createContext<{
   runs: UploadedActivity[];
   track: (run: UploadedActivity) => void;
+  advanceStep: (assessmentId: string, ownerId: string, step: 2 | 3) => void;
   progressRequest: ProgressRequest | null;
   clearProgressRequest: (request: ProgressRequest) => void;
 } | null>(null);
@@ -105,6 +106,7 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, pollProgress, loadTi
 }
 
 function uploadedWorkStep(progress: UploadedAssessmentRunProgress): 2 | 3 | 4 {
+  if (progress.wizard_step) return progress.wizard_step;
   const { worker_summary: summary, milestones, wizard_question_step: questionStep } = progress;
   if (progress.status === "awaiting_extension" || questionStep === 4 || summary?.protocol_frozen_at ||
       milestones.collecting || milestones.validating || milestones.saving) return 4;
@@ -113,7 +115,7 @@ function uploadedWorkStep(progress: UploadedAssessmentRunProgress): 2 | 3 | 4 {
 
 type UploadedNotice = {
   step: AssessmentStep;
-  kind: "progress" | "failed" | "extension" | "question" | "missing_inputs" | "results";
+  kind: "progress" | "approval" | "failed" | "extension" | "question" | "missing_inputs" | "results";
   description: string;
   extensionRequest?: string;
 };
@@ -131,7 +133,10 @@ function uploadedNotice(run: UploadedActivity): UploadedNotice {
     step: 4, kind: "extension", description: "Extend the experiment time or finish with the saved evidence.",
     extensionRequest: run.progress?.experiment_extension_requested_at,
   };
-  const step = run.step ?? 2;
+  const step = run.progress?.wizard_step ?? run.step ?? 2;
+  if (run.status === "awaiting_continue") return {
+    step, kind: "approval", description: step === 2 ? "The paper breakdown is ready to review." : "The experiment plan is ready to review.",
+  };
   if (run.status === "failed") return { step, kind: "failed", description: "The assessment stopped. Open this step for details." };
   const questionStep = run.progress?.wizard_question_step;
   if (questionStep === 2 || questionStep === 3 || questionStep === 4) return {
@@ -146,6 +151,7 @@ function uploadedNotice(run: UploadedActivity): UploadedNotice {
 
 const uploadedNoticeActions = {
   progress: "View progress",
+  approval: "Review this step",
   failed: "View details",
   extension: "Review time request",
   question: "Reply to JumpServe",
@@ -238,6 +244,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       const run = previous.find(item => item.assessmentId === assessmentId && item.ownerId === ownerId);
       if (!run || isUploadedTransfer(run)) return previous;
       const last = run.progress;
+      if (progress?.wizard_step && last?.wizard_step && progress.wizard_step < last.wizard_step) return previous;
       if (!progress && run.unavailable) return previous;
       if (progress && !run.unavailable && last?.status === progress.status && last.requested_at === progress.requested_at &&
           last.started_at === progress.started_at && last.finished_at === progress.finished_at &&
@@ -246,6 +253,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
           last.last_checkpoint_saved_at === progress.last_checkpoint_saved_at &&
           last.checkpoint_status === progress.checkpoint_status &&
           last.needs_inputs === progress.needs_inputs &&
+          last.wizard_step === progress.wizard_step &&
           last.wizard_question_step === progress.wizard_question_step &&
           last.worker_summary_current === progress.worker_summary_current &&
           JSON.stringify(last.worker_summary) === JSON.stringify(progress.worker_summary) &&
@@ -258,6 +266,16 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
         ? { ...run, step, status: progress?.status ?? run.status, progress: progress ?? last, unavailable: progress === null } : item);
     });
   }, []);
+  const advanceStep = useCallback((assessmentId: string, ownerId: string, step: 2 | 3) => {
+    const next = step === 2 ? 3 : 4;
+    setTracked(previous => previous.map(run => {
+      if (run.assessmentId !== assessmentId || run.ownerId !== ownerId || isUploadedTransfer(run) ||
+          run.status !== "awaiting_continue" || run.progress?.wizard_step !== step) return run;
+      return { ...run, step: next, status: "queued", unavailable: false,
+        progress: { ...run.progress, wizard_step: next, status: "queued", wizard_question_step: undefined, milestones: {},
+          worker_summary: undefined, worker_heartbeat_at: null, latest_activity: null } };
+    }));
+  }, []);
   const setRunTitle = useCallback((assessmentId: string, ownerId: string, title: string) => {
     setTracked(previous => {
       const run = previous.find(item => item.assessmentId === assessmentId && item.ownerId === ownerId);
@@ -265,8 +283,8 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       return previous.map(item => item === run ? { ...item, paperTitle: title } : item);
     });
   }, []);
-  const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track,
-    progressRequest, clearProgressRequest }), [ownerId, track, tracked, progressRequest, clearProgressRequest]);
+  const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track, advanceStep,
+    progressRequest, clearProgressRequest }), [ownerId, track, tracked, advanceStep, progressRequest, clearProgressRequest]);
   const visibleNotices = uploaded.runs.flatMap(run => {
     if (run.silent) return [];
     const notice = uploadedNotice(run);
@@ -308,7 +326,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
     {children}
     {uploaded.runs.filter(run => !isUploadedTransfer(run)).map(run =>
       <MonitorUploadedAssessment key={run.assessmentId} assessmentId={run.assessmentId} ownerId={run.ownerId}
-        pollProgress={run.status === "queued" || run.status === "running" || run.status === "awaiting_extension" || !run.progress}
+        pollProgress={run.status !== "completed" && run.status !== "failed" || !run.progress}
         loadTitle={!run.paperTitle}
         onProgress={setRunProgress} onTitle={setRunTitle} />)}
     {visibleNotices.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">

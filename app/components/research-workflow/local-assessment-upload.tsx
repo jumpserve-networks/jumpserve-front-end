@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { AssessmentAdvancedOptions, ExperimentTimeSlider, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
-import { AssessmentPaperPreview, HostedExperimentPlan, HostedWizardQuestions, useHostedAssessmentWizard } from "./hosted-assessment-wizard";
+import { AssessmentPaperPreview, continueHostedWizard, HostedExperimentPlan, HostedWizardQuestions, useHostedAssessmentWizard } from "./hosted-assessment-wizard";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 import { SkillAssessmentHeader, type SkillAssessmentHeaderPaper } from "./skill-assessment-header";
@@ -165,11 +165,13 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   current?: PaperAssessmentStep;
 }) {
   const router = useRouter();
-  const { runs, track, progressRequest, clearProgressRequest } = useUploadedAssessments();
+  const { runs, track, advanceStep, progressRequest, clearProgressRequest } = useUploadedAssessments();
   const progressPanel = useRef<HTMLElement>(null);
   const progressBorder = useRef<SVGRectElement>(null);
   const highlight = useRef<Animation | undefined>(undefined);
   const [starting, setStarting] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
+  const advanceInFlight = useRef(false);
   const [visibility, setVisibility] = useState<AssessmentVisibility | undefined>();
   const [error, setError] = useState("");
   const [sourceTitle, setSourceTitle] = useState<string | null>(null);
@@ -186,10 +188,15 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const stepsAvailable = completed;
   const active = currentStatus === "queued" || currentStatus === "running";
   const step = current === "breakdown" ? 2 : current === "implementation" ? 3 : current === "execution" ? 4 : null;
+  const workerStep = detail?.wizard_step;
+  const preparing = step === 2 || step === 3;
+  const compact = step === 2;
+  const paused = currentStatus === "awaiting_continue" || currentStatus === "awaiting_inputs";
   const wizard = useHostedAssessmentWizard(assessmentId, ownerId, step !== null && Boolean(currentStatus),
-    active || currentStatus === "awaiting_extension");
+    active || paused || currentStatus === "awaiting_extension");
   const pending = Object.values(wizard.state.questions ?? {}).filter(question => !Object.hasOwn(wizard.state.answers, question.id));
   const paperReady = wizard.claims.length > 0 && !pending.some(question => question.step === 2);
+  const overview = wizard.state.overview;
   const planReady = Boolean(wizard.state.experiments?.length) && !pending.some(question => question.step <= 3);
   const paperTitle = paper?.title;
   const readSourceTitle = !paperTitle && !currentStatus && !upload && Boolean(verifiedSource);
@@ -260,52 +267,95 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     }
   }
 
+  async function advance(from: 2 | 3) {
+    if (advanceInFlight.current) return;
+    advanceInFlight.current = true;
+    setAdvancing(true);
+    setError("");
+    try {
+      await continueHostedWizard(assessmentId, ownerId, from);
+      advanceStep(assessmentId, ownerId, from);
+      router.push(researchAssessmentStepPath(assessmentId, from === 2 ? "implementation" : "execution"));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "JumpServe could not confirm the next step. Try again.");
+    } finally {
+      advanceInFlight.current = false;
+      setAdvancing(false);
+    }
+  }
+
   const path = researchAssessmentPath(assessmentId);
   const sourceDownload = currentStatus || verifiedSource ? `${LOCAL_ASSESSMENT_SOURCE_API}?assessment_id=${assessmentId}` : undefined;
   const paperPdf = pdfHref ?? sourceDownload;
-  const next = current === "breakdown" && paperReady ? "implementation" :
-    current === "implementation" && planReady ? "execution" : current === "execution" && completed ? "results" : null;
+  const needsApproval = preparing && workerStep === step && currentStatus === "awaiting_continue" &&
+    (step === 2 ? paperReady : planReady);
+  const canOpenPlan = workerStep ? workerStep >= 3 : !paused && Boolean(detail) && paperReady;
+  const canOpenExecution = workerStep ? workerStep === 4 : !paused && Boolean(detail) && planReady;
+  const next = current === "breakdown" && canOpenPlan ? "implementation" :
+    current === "implementation" && canOpenExecution ? "execution" : current === "execution" && completed ? "results" : null;
+  const preparingThisStep = preparing && (!workerStep || workerStep === step);
+  let compactStatus = upload?.message ?? "Preparing your assessment…";
+  if (currentStatus === "failed") compactStatus = "This assessment stopped.";
+  else if (completed || workerStep && workerStep > 2) compactStatus = "Paper breakdown ready.";
+  else if (currentStatus === "awaiting_inputs" && preparingThisStep) compactStatus = "Waiting for your reply.";
+  else if (currentStatus === "awaiting_continue" && preparingThisStep) compactStatus = "Paper breakdown ready. Worker stopped.";
+  else if (detailUnavailable || wizard.unavailable) compactStatus = "Progress is temporarily unavailable.";
+  else if (currentStatus === "queued") compactStatus = "Waiting for a worker.";
+  else if (currentStatus === "running") compactStatus = paperReady ? "Paper breakdown ready." : "Reading the paper…";
   const questionStep = pending.find(question => question.step !== step)?.step;
+  const uploadStart = !currentStatus && !refresh && verifiedSource && upload?.status !== "uploading" &&
+    (hosted ? <form className="space-y-2" onSubmit={start}>
+      <AssessmentVisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
+      <AssessmentAdvancedOptions defaultMinutes={upload?.maxExperimentMinutes} disabled={starting} />
+      <Button type="submit" disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
+      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+    </form> : <AssessmentStartUnavailable />);
   return <>
     <PaperAssessmentSteps current={current} path={path} executionTitle="Experiment Activity" assessment={stepsAvailable || Boolean(verifiedSource || currentStatus)}
-      implementation={stepsAvailable || paperReady || current === "implementation"}
-      execution={stepsAvailable || planReady || current === "execution" || currentStatus === "awaiting_extension"}
+      implementation={stepsAvailable || canOpenPlan || current === "implementation"}
+      execution={stepsAvailable || canOpenExecution || current === "execution" || currentStatus === "awaiting_extension"}
       results={stepsAvailable} />
     <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
       step={current} chatReady={Boolean(paper) && completed} chatInitiallyOpen={chatInitiallyOpen} pdfHref={paperPdf} />
+    {compact ? <section ref={progressPanel} className="scroll-mt-24">
+      <p role={currentStatus === "failed" ? "alert" : "status"} className="text-sm text-muted-foreground">{compactStatus}</p>
+      {uploadStart}
+    </section> : null}
     {step !== null ? <HostedWizardQuestions assessmentId={assessmentId} ownerId={ownerId} step={step}
       wizard={wizard} closed={completed || currentStatus === "failed"} /> : null}
-    {questionStep && active ? <Link className="text-sm text-primary underline underline-offset-4"
+    {questionStep && (active || paused) ? <Link className="text-sm text-primary underline underline-offset-4"
       href={`${path}/step/${questionStep}`}>Answer JumpServe’s question on Step {questionStep}</Link> : null}
-    {step !== null && wizard.unavailable ? <p role="status" className="text-sm text-muted-foreground">
+    {step !== null && !compact && wizard.unavailable ? <p role="status" className="text-sm text-muted-foreground">
       Assessment details are temporarily unavailable.
     </p> : null}
     {current === "breakdown" ? <>
-      {paperReady ? <section aria-label="Paper breakdown" className="space-y-4">
+      {paperReady && overview ? <section aria-label="Paper breakdown" className="space-y-4">
         <h2 className="text-lg font-semibold">Paper Breakdown</h2>
-        {wizard.state.overview ? <>
-          <p className="whitespace-pre-wrap">{wizard.state.overview.text}</p>
-          <p className="text-xs text-muted-foreground">PDF pages {wizard.state.overview.pages.join(", ")}</p>
-        </> : null}
-        <h3 className="font-semibold">Claims and decision rules</h3>
-        {wizard.claims.map(claim => <article key={claim.id} id={`claim-${claim.id}`} className="scroll-mt-24 space-y-1 border-t pt-3">
-          <h4 className="font-medium">{claim.id} · {claim.claim}</h4>
-          <a className="text-sm text-primary underline underline-offset-4" href={`#pdf-claim-${claim.id}`}>PDF page {claim.page}</a>
-          <p className="whitespace-pre-wrap text-sm">{claim.criterion}</p>
-        </article>)}
+        <p className="whitespace-pre-wrap">{overview.text}</p>
+        <p className="text-xs text-muted-foreground">PDF pages {overview.pages.join(", ")}</p>
       </section> : null}
       {paperPdf ? <AssessmentPaperPreview pdfHref={paperPdf} claims={wizard.claims} /> : null}
     </> : null}
     {(current === "implementation" || current === "execution") && planReady && wizard.state.experiments ?
       <HostedExperimentPlan assessmentId={assessmentId} experiments={wizard.state.experiments}
         activity={wizard.state.activity} summary={detail?.worker_summary} running={current === "execution"} /> : null}
-    {next ? <Button nativeButton={false} render={<Link href={researchAssessmentStepPath(assessmentId, next)} />}>
+    {needsApproval ? <Button type="button" disabled={advancing} onClick={() => void advance(step)}>
+      {advancing ? "Continuing…" : "Continue"}
+    </Button> : next ? <Button nativeButton={false} render={<Link href={researchAssessmentStepPath(assessmentId, next)} />}>
       Continue
     </Button> : null}
-    <AssessmentProgressPanel progress={currentStatus === "running" && (current === "execution" || current === "upload") ? detail : null}
+    {preparing && error && currentStatus ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+    {!compact ? <AssessmentProgressPanel progress={currentStatus === "running" && (current === "execution" || current === "upload") ? detail : null}
       panelRef={progressPanel} borderRef={progressBorder}>
       {currentStatus ? <>
         {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {workerStep === 3 && step === 3 && paused ? <p role="status" className="text-sm">
+          {currentStatus === "awaiting_continue" ? "Experiment plan ready. Worker stopped." : "Waiting for your reply."}
+        </p> : null}
+        {paused && workerStep && workerStep !== 4 ? <Link className="text-sm text-primary underline underline-offset-4"
+          href={researchAssessmentStepPath(assessmentId, workerStep === 2 ? "breakdown" : "implementation")}>
+          Review Step {workerStep}
+        </Link> : null}
         {(current === "execution" || current === "upload") && currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
           isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
             key={detail.experiment_extension_requested_at} assessmentId={assessmentId} ownerId={ownerId}
@@ -327,14 +377,9 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
           className={upload.status === "upload_failed" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>{upload.message}</p> : null}
         {refresh ? <p role="status" className="text-sm text-muted-foreground">Assessment progress is temporarily unavailable. Retrying…</p> : null}
         {!refresh && !upload && !verifiedSource ? <p className="text-sm text-muted-foreground">No upload progress is available for this assessment.</p> : null}
-        {!refresh && verifiedSource && upload?.status !== "uploading" ? hosted ? <form className="space-y-2" onSubmit={start}>
-          <AssessmentVisibilityChoice visibility={selectedVisibility} onChange={setVisibility} disabled={starting} />
-          <AssessmentAdvancedOptions defaultMinutes={upload?.maxExperimentMinutes} disabled={starting} />
-          <Button type="submit" disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
-          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-        </form> : <AssessmentStartUnavailable /> : null}
+        {uploadStart}
       </>}
-    </AssessmentProgressPanel>
+    </AssessmentProgressPanel> : null}
   </>;
 }
 
@@ -433,7 +478,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
   const router = useRouter();
   const [progress, setProgress] = useState<UploadedAssessmentRunProgress | null>(initialProgress);
   const [unavailable, setUnavailable] = useState(false);
-  const active = progress?.status === "queued" || progress?.status === "running" || progress?.status === "awaiting_extension";
+  const active = !!progress && progress.status !== "completed" && progress.status !== "failed";
 
   useEffect(() => {
     if (!active) return;
@@ -471,7 +516,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
     <AssessmentProgressPanel progress={progress}>
       {progress ? <>
         {progress.status === "completed" ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
-        {progress.status === "awaiting_extension" ? <p role="status" className="text-sm">Assessment paused for the owner’s decision.</p> : null}
+        {progress.status.startsWith("awaiting_") ? <p role="status" className="text-sm">Assessment paused for the owner’s decision.</p> : null}
         {progress.status === "failed" ? <p role="alert" className="text-sm text-destructive">{uploadedAssessmentFailureMessage(progress)}</p> : null}
         <UploadedAssessmentTimeline progress={progress} status={progress.status} updatesUnavailable={unavailable} />
         {unavailable ? <p role="status" className="text-sm text-muted-foreground">Updates are temporarily unavailable. Showing the last recorded progress.</p> : null}

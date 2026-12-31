@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { hostedFinalizationFile, prepareTimedHostedAssessment, runHostedAssessmentHandoff } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
+import { hostedFinalizationFile, prepareTimedHostedAssessment, readHostedPreparation, runHostedAssessmentHandoff, runHostedPreparation } from '../scripts/lib/jumpserve-hosted-assessment-handoff.mjs';
 
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from '../scripts/lib/jumpserve-uploaded-assessment-recovery.mjs';
 
@@ -84,6 +84,63 @@ async function fixture(t, acquisition, campaign) {
   }
   return { input, output, draft, claim, coverage, generate, onActivity, evidence, protocol, receipt };
 }
+
+test('preparation hands off questions, approved claims, and the exact experiment protocol without running tests', async t => {
+  const { input, output, claim, protocol, generate, onActivity } = await fixture(t);
+  const root = dirname(output);
+  const durableCheckpoint = join(root, 'hosted-checkpoint');
+  const checkpointControl = join(root, 'checkpoint-control');
+  await mkdir(durableCheckpoint);
+  await mkdir(checkpointControl);
+  const answersFile = 'assessment-wizard-answers.json';
+  const draftFile = 'assessment-wizard-draft.json';
+  const question = { id: 'version', step: 2, prompt: 'Which artifact was used?', why: 'The versions use different workloads.',
+    claim_ids: [claim.id], experiment_ids: [] };
+  const preparation = { ...input, durableCheckpoint, checkpointControl, assessmentDeadline: Date.now() + 60_000, wizardStep: 2 };
+  let sessions = 0;
+  const workers = { async generate(args) {
+    sessions++;
+    assert.equal(args.reportOnly, true);
+    if (sessions === 1) return writeJson(output, draftFile, { questions: [question] });
+    if (sessions === 2) {
+      await writeJson(output, draftFile, { overview: { text: 'The paper compares two workloads.', pages: [2] }, questions: [question] });
+      return writeJson(output, 'primary-claims.json', [claim]);
+    }
+    assert.equal(args.wizardStep, 3);
+    assert.deepEqual(await readJson(args.checkpointDirectory, 'primary-claims.json'), [claim]);
+    await writeJson(output, draftFile, { questions: [] });
+    await writeFile(join(output, 'experiment-protocol.json'), protocol);
+  } };
+  await writeJson(checkpointControl, answersFile, { answers: {} });
+  await runHostedPreparation({ input: preparation, workers, evidenceChecker });
+  assert.deepEqual(await readHostedPreparation(durableCheckpoint, 2), {
+    ready: false, snapshot: { questions: { version: question } },
+  });
+  await writeJson(checkpointControl, answersFile, { questions: { version: question },
+    answers: { version: { text: 'Use version two.', answered_at: new Date().toISOString() } } });
+  await runHostedPreparation({ input: preparation, workers, evidenceChecker });
+  assert.equal((await readHostedPreparation(durableCheckpoint, 2)).ready, true);
+  await runHostedPreparation({ input: preparation, workers, evidenceChecker });
+  assert.equal(sessions, 2);
+  await runHostedPreparation({ input: { ...preparation, wizardStep: 3 }, workers, evidenceChecker });
+  assert.equal((await readHostedPreparation(durableCheckpoint, 3)).snapshot.experiments[0].id, 'bulk');
+  assert.equal(await readFile(join(durableCheckpoint, 'experiment-protocol.json'), 'utf8'), protocol);
+  await writeJson(output, 'experiment-protocol.json', {});
+  await assert.rejects(runHostedAssessmentHandoff({
+    input: { ...preparation, wizardStep: 4 }, evidenceChecker, timeoutMs: 60_000,
+    workers: { generate: () => assert.fail('Execution must not start with a modified protocol.') },
+  }), /differs from the approved experiment protocol/);
+  await writeFile(join(output, 'experiment-protocol.json'), protocol);
+  await runHostedAssessmentHandoff({
+    input: { ...preparation, wizardStep: 4, primaryClaimTracking: true, requireLauncherQualification: true, wizardEnabled: true },
+    evidenceChecker, timeoutMs: 60_000,
+    onActivity: event => { if (event.kind === 'primary_claim_inventory') onActivity(event); },
+    workers: { probeHostedCapabilities: async () => ({ version: 1, completed: true, profiles: {} }), generate },
+  });
+  const finalization = await readJson(root, hostedFinalizationFile);
+  assert.equal(finalization.frozenProtocolSha256, sha256(protocol));
+  assert.deepEqual(finalization.inventory, [claim]);
+});
 
 test('hosted handoff reuses the checkpoint and retains scoped coverage without rewriting the claim', async t => {
   const { input, output, draft, claim, coverage, generate, onActivity } = await fixture(t);
