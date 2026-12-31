@@ -34,6 +34,8 @@ HOST_FILES = {"hosted-finalization.json", "hosted-capabilities.json", "hosted-cl
 FROZEN_FILES = {"hosted-checkpoint/primary-claims.json", "hosted-checkpoint/campaign-protocol.sha256",
                 "hosted-checkpoint/experiment-protocol.json", "hosted-checkpoint/continuation.json"}
 EXTENSION_PLAN = re.compile(r"hosted-checkpoint/continuation-[1-9][0-9]{0,3}\.json")
+BREAKDOWN_RESULT = "hosted-checkpoint/wizard-step-2.json"
+BREAKDOWN_FILES = {BREAKDOWN_RESULT, "hosted-checkpoint/primary-claims.json", "generator/primary-claims.json"}
 
 
 class CheckpointError(RuntimeError):
@@ -405,6 +407,52 @@ def verify_transfer(stream, baseline):
     return files, requests
 
 
+def coordinator_breakdown_index(index):
+    files = index["files"]
+    return (not index["final"] and len(index["deltas"]) <= 32 and
+            (not files or BREAKDOWN_RESULT in files) and
+            all(name in BREAKDOWN_FILES and isinstance(attributes, list) and len(attributes) == 5 and
+                type(attributes[0]) is int and 0 < attributes[0] <= 400_000
+                for name, attributes in files.items()))
+
+
+def read_coordinator_breakdown(store, destination, scratch):
+    store.load(scratch)
+    if not coordinator_breakdown_index(store.index):
+        return {"status": "worker"}
+    if not store.index["deltas"]:
+        return {"status": "empty", "etag": None}
+    restored = scratch / "case"
+    store.restore(restored, scratch)
+    with open_regular(restored, BREAKDOWN_RESULT) as stream:
+        receipt = read_json_bytes(stream)
+    if not isinstance(receipt, dict) or receipt.get("producer") != "coordinator-text-v1":
+        return {"status": "worker"}
+    restored.rename(destination)
+    return {"status": "saved", "etag": store.etag, "saved_at": store.index["saved_at"]}
+
+
+def save_coordinator_breakdown(store, case, expected, scratch):
+    store.load(scratch)
+    if store.etag != expected or not coordinator_breakdown_index(store.index):
+        raise CheckpointConflict("The paper breakdown checkpoint changed before it could be saved.")
+    baseline = store.index["files"]
+    with tempfile.TemporaryFile(dir=scratch) as delta:
+        emit_delta(case, baseline, delta)
+        delta.seek(0)
+        transfer = CheckpointParts(delta, store.store, scratch)
+        files, requests = verify_transfer(transfer, baseline)
+        if requests or set(files) not in ({BREAKDOWN_RESULT}, BREAKDOWN_FILES) or any(
+                attributes[0] > 400_000 for attributes in files.values()):
+            raise CheckpointError("The paper breakdown checkpoint has unexpected files.")
+        with open_regular(case, BREAKDOWN_RESULT) as stream:
+            stage = read_json_bytes(stream)
+        if (not isinstance(stage, dict) or stage.get("producer") != "coordinator-text-v1" or stage.get("step") != 2
+                or stage.get("ready") is not (set(files) == BREAKDOWN_FILES)):
+            raise CheckpointError("The paper breakdown checkpoint does not match its stage receipt.")
+        return {"saved_at": store.commit(transfer.finish() if files != baseline else [], files, scratch)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -416,10 +464,18 @@ def main():
     restore.add_argument("region")
     restore.add_argument("destination", type=Path)
     restore.add_argument("--final-only", action="store_true")
+    for action in ("read-breakdown", "save-breakdown"):
+        breakdown = actions.add_parser(action)
+        breakdown.add_argument("bucket")
+        breakdown.add_argument("assessment")
+        breakdown.add_argument("region")
+        breakdown.add_argument("directory", type=Path)
+        if action == "save-breakdown":
+            breakdown.add_argument("--etag")
     args = parser.parse_args()
     if args.action == "pack":
         emit_delta(args.case, read_json_bytes(sys.stdin.buffer), sys.stdout.buffer)
-    else:
+    elif args.action == "restore":
         store = Checkpoints(S3(args.bucket, args.assessment, args.region))
         with tempfile.TemporaryDirectory(dir=args.destination.parent) as temp:
             scratch = Path(temp)
@@ -429,6 +485,15 @@ def main():
             restored = scratch / "case"
             store.restore(restored, scratch)
             restored.rename(args.destination)
+    else:
+        store = Checkpoints(S3(args.bucket, args.assessment, args.region))
+        with tempfile.TemporaryDirectory(dir=args.directory.parent) as temp:
+            scratch = Path(temp)
+            if args.action == "read-breakdown":
+                result = read_coordinator_breakdown(store, args.directory, scratch)
+            else:
+                result = save_coordinator_breakdown(store, args.directory, args.etag, scratch)
+            print(json.dumps(result))
 
 
 if __name__ == "__main__":

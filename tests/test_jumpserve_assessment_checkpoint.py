@@ -75,6 +75,37 @@ def wait_for(predicate, process):
 
 
 class AssessmentCheckpointTest(unittest.TestCase):
+    def test_coordinator_breakdown_restores_the_worker_inventory_and_fences_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            durable = checkpoint.Checkpoints(StorageFixture(base / "private-store"))
+            scratch = base / "scratch"
+            scratch.mkdir()
+            case = base / "case"
+            (case / "generator").mkdir(parents=True)
+            (case / "hosted-checkpoint").mkdir()
+            receipt = case / checkpoint.BREAKDOWN_RESULT
+            receipt.write_text(json.dumps({"producer": "coordinator-text-v1", "step": 2, "ready": False}))
+            self.assertEqual(checkpoint.read_coordinator_breakdown(durable, base / "unused", scratch),
+                             {"status": "empty", "etag": None})
+            checkpoint.save_coordinator_breakdown(durable, case, None, scratch)
+            saved = checkpoint.read_coordinator_breakdown(durable, base / "waiting", scratch)
+            self.assertEqual(saved["status"], "saved")
+            receipt.write_text(json.dumps({"producer": "coordinator-text-v1", "step": 2, "ready": True}))
+            paths = {name for name in checkpoint.BREAKDOWN_FILES if name != checkpoint.BREAKDOWN_RESULT}
+            for name in paths:
+                (case / name).write_text('[{"id":"H1"}]')
+            with self.assertRaises(checkpoint.CheckpointConflict):
+                checkpoint.save_coordinator_breakdown(durable, case, None, scratch)
+            checkpoint.save_coordinator_breakdown(durable, case, saved["etag"], scratch)
+            worker = base / "worker"
+            restored = checkpoint.Checkpoints(durable.store)
+            restored.load(scratch)
+            restored.restore(worker, scratch)
+            for name in paths:
+                self.assertEqual(json.loads((worker / name).read_text()), [{"id": "H1"}])
+            self.assertFalse(restored.index["final"])
+
     def test_kill_worker_after_acknowledged_trial_then_resume_only_interrupted_trial(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()

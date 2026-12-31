@@ -46,7 +46,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
       return 'queued';
     };
     export { oldestUnstartedAssessmentSeconds } from '${actualStore}';
-    export { answerHostedAssessmentQuestion, continueHostedAssessment, finishHostedAssessmentStep, readHostedAssessmentWizard, syncHostedAssessmentWizard } from '${actualStore}';
+    export { answerHostedAssessmentQuestion, continueHostedAssessment, finishHostedAssessmentStep, readHostedAssessmentWizard, readHostedBreakdownLease, syncHostedAssessmentWizard } from '${actualStore}';
     export const claimUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture?.claim(...args) ?? null;
     export const claimUploadedFinalization = async (id, lease) => id === '${assessmentId}' && lease === '${leaseId}';
     export const finishUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture
@@ -67,6 +67,7 @@ const { GET: inProgress } = await import('../app/(modules)/research-verification
 const { POST: worker } = await import('../app/(modules)/research-verification/api/assessment-results/route.ts');
 const { GET: readWizard, POST: replyWizard } = await import('../app/(modules)/research-verification/api/assessment-wizard/route.ts');
 const { GET: savedAssessments } = await import('../app/(modules)/research-verification/api/private-assessments/route.ts');
+await import('../lib/hosted-paper-breakdown-server.ts');
 const { openAssessmentRunEvidence, readCompletedSkillAssessment, readUploadedAssessmentRun, readUploadedAssessmentStatus } = await import(actualStore);
 hook.deregister();
 
@@ -838,6 +839,58 @@ test('the hosted coordinator renews AWS credentials and retries a claim without 
   assert.equal(workerStarts, 1);
   assert.equal(saved, true);
   assert.equal(signedRequests, 5);
+
+  const review = { action: 'prepare_uploaded_paper_breakdown', assessment_id: assessmentId, lease_id: leaseId,
+    paper: { totalPages: 1, pages: [{ page: 1, text: 'The paper compares transfer latency for two workloads and specifies a five millisecond threshold.' }] } };
+  assert.equal((await worker(request(resource, review, 'a'.repeat(43), key))).status, 403);
+  const priorApiKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'fixture-key-not-a-secret';
+  t.after(() => { if (priorApiKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = priorApiKey; });
+  let modelCalls = 0;
+  const instructions = 'Keep the criteria from the paper.';
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'api.openai.com') {
+      modelCalls++;
+      const body = JSON.parse(options.body);
+      assert.equal(body.store, false);
+      assert.equal(body.tools, undefined);
+      assert.ok(JSON.parse(body.input).pages[0].text.includes('[p1s1]'));
+      return Response.json({ object: 'response', status: 'completed', output: [{ type: 'message', content: [{
+        type: 'output_text', text: JSON.stringify({ requires_pdf: false, overview: 'Two workloads are compared.',
+          overview_refs: ['p1s1'], questions: [], claims: [{ id: 'C1', claim: 'The workloads differ in latency.',
+            scope: 'The tested workloads.', criterion: 'Compare results against five milliseconds.',
+            claim_ref: 'p1s1', supporting_refs: ['p1s1'] }] }),
+      }] }] });
+    }
+    if (url.pathname.endsWith('/research_skill_get_instructions')) {
+      assert.equal(JSON.parse(options.body).p_version_id, assessmentId);
+      return Response.json([{ role: 'generator', version_id: assessmentId, version_number: 1,
+        instructions, sha256: createHash('sha256').update(instructions).digest('hex') }]);
+    }
+    assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
+    assert.equal(url.searchParams.get('status'), 'eq.running');
+    assert.equal(url.searchParams.get('wizard_step'), 'eq.2');
+    assert.match(url.searchParams.get('lease_expires_at'), /^gt\./);
+    return Response.json(url.searchParams.get('lease_id') === `eq.${leaseId}`
+      ? [{ guidance_version_id: assessmentId, wizard_state: { answers: {} } }] : []);
+  });
+  assert.equal((await worker(signed(JSON.stringify({ ...review, lease_id: assessmentId })))).status, 409);
+  assert.equal(modelCalls, 0);
+  const breakdown = await worker(signed(JSON.stringify(review)));
+  assert.equal(breakdown.status, 200);
+  const prepared = await breakdown.json();
+  assert.equal(prepared.status, 'prepared');
+  assert.equal(prepared.breakdown.claims[0].page, 1);
+  assert.equal(modelCalls, 1);
+
+  let uncertainCalls = 0;
+  const noReplay = assessmentCoordinatorPost('https://fixture.execute-api.us-east-1.amazonaws.com/assessment-coordinator', {
+    credentials: async () => ({ accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'fixture-only' }),
+    fetchRequest: async () => { uncertainCalls++; return new Response(null, { status: 502 }); },
+  });
+  await assert.rejects(noReplay(review, undefined, 1_000, { retry: false }), /HTTP 502/);
+  assert.equal(uncertainCalls, 1);
 });
 
 test('run evidence is tied to a completed run and a private owner storage path', async t => {

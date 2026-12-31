@@ -202,11 +202,24 @@ up normal worker teardown.
 Any signed-in Google user can queue their own verified PDF through
 **Assess a Paper** when hosted assessments are enabled. Each upload ID queues
 one assessment. The coordinator verifies the PDF digest and pins published
-Generator guidance. New uploads run the paper breakdown, experiment plan, and
-experiment execution on separate EC2 workers. The coordinator saves each
-preparation stage and verifies worker teardown before asking the owner to
-continue. Continue on Step 2 queues planning. Continue on Step 3 queues
+Generator guidance. For supported text-based PDFs it runs Step 2 on the
+existing coordinator. The sandbox extracts numbered pages and exits. A signed
+request to the website uses its existing model credentials for a single
+structured breakdown call. The sandbox has read-only input mounts, no
+network access, and no inherited credentials.
+
+The coordinator validates the cited source blocks and saves the same
+private checkpoint used by the isolated workers. Scans, oversized PDFs,
+figure-dependent claims, and assessments with staged supporting materials use
+the EC2 path. A missing sandbox or unusable text also falls back to EC2.
+Continue on Step 2 queues a fresh planning worker. Continue on Step 3 queues
 execution against the approved protocol. Step 5 reads the saved results.
+
+Install the Amazon Linux `bubblewrap` package on the coordinator before
+enabling the fast path. The runtime uses `/usr/bin/bwrap`. Publish the
+website before releasing the updated coordinator so the signed breakdown
+action is available. The model request uses the website's configured
+credentials. [Amazon Linux package list](https://docs.aws.amazon.com/linux/al2023/release-notes/all-packages-AL2023.12.html)
 
 If a preparation worker needs an answer, it saves its questions and shuts
 down. Replying to the last open question queues a worker for that same stage.

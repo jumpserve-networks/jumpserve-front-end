@@ -282,6 +282,18 @@ export async function syncHostedAssessmentWizard(assessmentId: string, lease: st
   return data;
 }
 
+export async function readHostedBreakdownLease(assessmentId: string, lease: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.from("research_uploaded_assessment_runs")
+    .select("guidance_version_id,wizard_state").eq("assessment_id", assessmentId)
+    .eq("lease_id", lease).eq("wizard_step", 2).eq("status", "running")
+    .gt("lease_expires_at", new Date().toISOString()).maybeSingle();
+  if (error) throw new Error("JumpServe could not verify the paper breakdown lease.");
+  if (!data || !isResearchId(data.guidance_version_id)) return null;
+  const guidance = await getSkillInstructions("generator", data.guidance_version_id);
+  return guidance ? { instructions: guidance.instructions, state: parseWizardState(data.wizard_state) } : null;
+}
+
 export async function answerHostedAssessmentQuestion(owner: string, assessmentId: string, questionId: string, text: string | null) {
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("research_answer_uploaded_assessment_question", {

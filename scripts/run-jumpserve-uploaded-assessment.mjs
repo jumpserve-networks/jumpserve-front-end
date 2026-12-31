@@ -25,6 +25,7 @@ import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment 
 import { archiveAssessmentChatEvidence } from './lib/jumpserve-chat-evidence.mjs';
 import { AssessmentCoordinatorRequestError } from './lib/jumpserve-coordinator-api.mjs';
 import { createHostedWizardExchange } from './lib/jumpserve-hosted-wizard.mjs';
+import { tryCoordinatorPaperBreakdown } from './lib/jumpserve-coordinator-paper-breakdown.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
@@ -490,9 +491,45 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       await mkdir(paths.artifactDirectory, { mode: 0o700 });
     }
     if (finalizing) throw new Error('No saved assessment report was available for finalization.');
+    if (checkpointed && deadline <= Date.now()) throw new Error('The original assessment experiment budget is exhausted.');
+    const wizardSync = snapshot => results.syncUploadedAssessmentWizard(assessmentId, lease, snapshot, key);
+    const wizardState = checkpointed ? await wizardSync({}).catch(() => null) : null;
+    if (wizardStep && !wizardState) throw new Error('The approved assessment step could not load its saved context.');
+    const finishPreparation = async ({ ready, snapshot, claims }) => {
+      if (ready && wizardStep === 2) {
+        if (target) assertMaterialsTarget(target, claims);
+        await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
+      }
+      await wizardSync(snapshot);
+      await flush();
+      if (!await results.finishUploadedWizardStep(assessmentId, lease, wizardStep, ready, key)) {
+        throw new Error('JumpServe could not save the stage handoff.');
+      }
+    };
+    if (wizardStep === 2 && !previousStage && !job.materials && !authorArtifacts) {
+      const breakdown = await tryCoordinatorPaperBreakdown({
+        directory, pdf: paths.paper, source, guidance: pinned, state: wizardState,
+        assessmentId, bucket: checkpointBucket, region: settings.region, attempt: job.checkpoint_attempt, deadline, signal,
+        async confirmLease() {
+          const renewed = await updateCheckpoint({});
+          if (renewed?.status !== 'recorded') throw new Error('The paper breakdown lease is no longer active.');
+        },
+        prepare: paper => {
+          report('generating');
+          return results.prepareUploadedPaperBreakdown(assessmentId, lease, paper, signal);
+        },
+      });
+      if (breakdown) {
+        const checkpoint = await updateCheckpoint({ state: 'saved', at: breakdown.savedAt });
+        if (checkpoint?.status !== 'recorded') throw new Error('The coordinator could not confirm the paper breakdown checkpoint.');
+        await finishPreparation(breakdown);
+        console.log(`Saved Step 2 for ${assessmentId} on the coordinator.`);
+        return;
+      }
+    }
+    await checkRuntime();
     const remaining = checkpointed ? deadline - Date.now() : job.max_experiment_minutes * 60_000;
     if (remaining <= 0) throw new Error('The original assessment experiment budget is exhausted.');
-    await checkRuntime();
     const persistentGenerator = assessmentId === persistentAssessmentId;
     const modelLabel = persistentGenerator ? ' using GPT-6.3 Astra in Persistent mode' : '';
     console.log(`Starting uploaded assessment ${assessmentId} with Generator v${versionNumber}${modelLabel}.`);
@@ -500,9 +537,6 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       model: null, offlineExperiments: true, persistentGenerator });
     report('provisioning');
     const activity = join(directory, 'ec2-generator', 'activity.jsonl');
-    const wizardSync = snapshot => results.syncUploadedAssessmentWizard(assessmentId, lease, snapshot, key);
-    const wizardState = checkpointed ? await wizardSync({}).catch(() => null) : null;
-    if (wizardStep && !wizardState) throw new Error('The approved assessment step could not load its saved context.');
     const inventory = await withWorkerProgress(activity, {
       report,
       async saveInventory(claims) {
@@ -527,17 +561,10 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
         throw new Error('JumpServe could not verify the preparation worker shut down.');
       }
       const frozen = join(directory, 'ec2-generator', 'retrieved', 'case', 'hosted-checkpoint');
-      const { ready, snapshot } = await readHostedPreparation(frozen, wizardStep);
-      if (ready && wizardStep === 2) {
-        const claims = parsePrimaryClaimInventory(await readPrimaryClaimFile(join(frozen, primaryInventoryFile)));
-        if (target) assertMaterialsTarget(target, claims);
-        await results.recordUploadedPrimaryClaims(assessmentId, lease, claims, key);
-      }
-      await wizardSync(snapshot);
-      await flush();
-      if (!await results.finishUploadedWizardStep(assessmentId, lease, wizardStep, ready, key)) {
-        throw new Error('JumpServe could not save the stage handoff.');
-      }
+      const handoff = await readHostedPreparation(frozen, wizardStep);
+      const claims = handoff.ready && wizardStep === 2
+        ? parsePrimaryClaimInventory(await readPrimaryClaimFile(join(frozen, primaryInventoryFile))) : undefined;
+      await finishPreparation({ ...handoff, claims });
       return;
     }
     report('validating');
