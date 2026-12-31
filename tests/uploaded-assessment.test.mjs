@@ -46,7 +46,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
       return 'queued';
     };
     export { oldestUnstartedAssessmentSeconds } from '${actualStore}';
-    export { answerHostedAssessmentQuestion, readHostedAssessmentWizard, syncHostedAssessmentWizard } from '${actualStore}';
+    export { answerHostedAssessmentQuestion, continueHostedAssessment, finishHostedAssessmentStep, readHostedAssessmentWizard, syncHostedAssessmentWizard } from '${actualStore}';
     export const claimUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture?.claim(...args) ?? null;
     export const claimUploadedFinalization = async (id, lease) => id === '${assessmentId}' && lease === '${leaseId}';
     export const finishUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture
@@ -323,7 +323,7 @@ test('catalogue pages include only the viewer’s active runs and prefer a compl
     if (path.pathname === '/rest/v1/research_uploaded_assessment_runs') {
       activeReads++;
       assert.equal(query.get('select'), 'assessment_id,status,requested_at');
-      assert.equal(query.get('status'), 'in.(queued,running,awaiting_extension)');
+      assert.equal(query.get('status'), 'in.(queued,running,awaiting_extension,awaiting_inputs,awaiting_continue)');
       assert.equal(query.get('order'), 'requested_at.desc,assessment_id.desc');
       assert.equal(query.get('limit'), '11');
       assert.ok([uploader,owner].some(id => query.get('owner_id') === 'eq.' + id));
@@ -462,7 +462,7 @@ test('public progress shares only safe telemetry with verified viewers and priva
     assert.equal(url.searchParams.get('select'),
       'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status' +
       (publicRead ? '' : ',experiment_extension_requested_at,worker_summary,worker_summary_lease_id,lease_id' +
-        ',wizard_questions:wizard_state->questions,wizard_answers:wizard_state->answers'));
+        ',wizard_questions:wizard_state->questions,wizard_answers:wizard_state->answers,wizard_step'));
     if (publicRead) assert.equal(url.searchParams.has('owner_id'), false);
     const allowed = publicRead ? visibility === 'public' : url.searchParams.get('owner_id') === 'eq.' + uploader;
     return Response.json(allowed ? [{
@@ -620,7 +620,7 @@ test('the in-progress endpoint queries only active rows for the verified user an
     const params = url.searchParams;
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(params.get('select'), 'assessment_id,status,requested_at');
-    assert.equal(params.get('status'), 'in.(queued,running,awaiting_extension)');
+    assert.equal(params.get('status'), 'in.(queued,running,awaiting_extension,awaiting_inputs,awaiting_continue)');
     assert.equal(params.get('order'), 'assessment_id.asc');
     assert.equal(params.get('limit'), '100');
     if (params.get('owner_id') === 'eq.' + owner) return Response.json([]);
@@ -664,7 +664,7 @@ test('the public in-progress endpoint lists public active runs across accounts w
     assert.equal(url.pathname, '/rest/v1/research_uploaded_assessment_runs');
     assert.equal(params.get('select'), 'assessment_id,status,requested_at,owner_id');
     assert.equal(params.get('visibility'), 'eq.public');
-    assert.equal(params.get('status'), 'in.(queued,running,awaiting_extension)');
+    assert.equal(params.get('status'), 'in.(queued,running,awaiting_extension,awaiting_inputs,awaiting_continue)');
     assert.equal(params.has('owner_id'), false);
     const id = params.get('assessment_id')?.slice(3);
     return Response.json(rows.filter(row => row.visibility === 'public' && ['queued','running'].includes(row.status) && (!id || id === row.assessment_id)));
@@ -696,7 +696,7 @@ test('the paper title uses the verified PDF and anonymous title reads require a 
     if (url.pathname === '/rest/v1/research_uploaded_assessment_runs') {
       assert.equal(url.searchParams.get('assessment_id'), 'eq.' + assessmentId);
       assert.equal(url.searchParams.get('visibility'), 'eq.public');
-      assert.equal(url.searchParams.get('status'), 'in.(queued,running,awaiting_extension)');
+      assert.equal(url.searchParams.get('status'), 'in.(queued,running,awaiting_extension,awaiting_inputs,awaiting_continue)');
       return Response.json(visibility === 'public' ? [{owner_id:uploader}] : []);
     }
     if (url.pathname === '/rest/v1/research_skill_sources') {

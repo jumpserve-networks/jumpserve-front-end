@@ -79,8 +79,8 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  const view=render(React.createElement(SkillAssessment,{bundle,assessmentId,current:'breakdown',query:{}}));
  const chatTrigger = () => screen.getByRole('button',{name:'Chat with AI'});
  assert.equal(chatTrigger().getAttribute('aria-haspopup'),'dialog');
- checkDisclosure(screen.getByText('Claims and decision rules',{selector:'summary'}));
- checkDisclosure(screen.getByText('One recorded claim.',{selector:'summary'}));
+ assert.equal(screen.queryByText('Claims and decision rules'),null);
+ assert.equal(screen.queryByText('One recorded claim.'),null);
  const steps = screen.getByRole('navigation',{name:'Assessment steps'});
  assert.equal(steps.nextElementSibling,screen.getByRole('heading',{name:'Legacy assessment'}).closest('header'));
  const stepLinks = within(steps).getAllByRole('button');
@@ -121,6 +121,32 @@ test('legacy JumpServe bundles show their saved claims, methods and excerpts in 
  assert.equal(screen.getByRole('region',{name:'Limitations and discrepancies'}).nextElementSibling,null);
  assert.equal(screen.queryByRole('region',{name:'Experiment measurements'}),null);
  assert.ok(screen.getByText('Fixture limitation.'));
+});
+
+test('Step 2 opens a linked claim in the annotated paper', async t => {
+ mockSourcePdf(t);
+ const url = window.location.href;
+ t.after(() => window.history.replaceState(null, '', url));
+ window.history.replaceState(null, '', '#claim-C2');
+ const bundle = {
+   paper: { title: 'Annotated breakdown', authors: [], domain: 'Networking', pdf_copy: true },
+   claims: [
+     { id: 'C1', page: 2, claim: 'The baseline reduces delay.', criterion: 'Compare delays.', outcome: 'untested' },
+     { id: 'C2', page: 4, claim: 'The second test uses another route.', criterion: 'Compare the observed routes.', outcome: 'untested' },
+   ],
+ };
+ render(React.createElement(SkillAssessment, { bundle, assessmentId: 'fixture', current: 'breakdown', query: {} }));
+ const paper = within(screen.getByRole('region', { name: 'Annotated paper' }));
+ assert.ok(await paper.findByRole('img', { name: 'Source paper, PDF page 4' }));
+ assert.ok(paper.getByRole('heading', { name: 'Claim C2 · PDF page 4' }));
+ assert.ok(paper.getByText('Compare the observed routes.'));
+ assert.equal(screen.queryByText('Claims and decision rules'), null);
+ await act(async () => {
+   window.history.replaceState(null, '', '#pdf-claim-C1');
+   window.dispatchEvent(new window.Event('hashchange'));
+ });
+ assert.ok(await paper.findByRole('img', { name: 'Source paper, PDF page 2' }));
+ assert.ok(paper.getByRole('heading', { name: 'Claim C1 · PDF page 2' }));
 });
 
 test('Step 5 displays the annotated PDF automatically and browses all saved outcomes',async t=>{

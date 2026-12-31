@@ -37,7 +37,8 @@ export function validatePaperCatalog(value: unknown, access: PaperCatalog["acces
         (p.title !== null && !validPaperTitle(p.title)) || typeof p.created_at !== "string" || !Number.isFinite(Date.parse(p.created_at)) || ("published" in p && typeof p.published !== "boolean") ||
         ("visibility" in p && (!isAssessmentVisibility(p.visibility) || (access === "public-read-only" && p.visibility !== "public"))) ||
         ("run_status" in p && (access === "public-read-only" ||
-          (p.run_status !== "queued" && p.run_status !== "running" && p.run_status !== "awaiting_extension"))) ||
+          (p.run_status !== "queued" && p.run_status !== "running" && p.run_status !== "awaiting_extension" &&
+            p.run_status !== "awaiting_inputs" && p.run_status !== "awaiting_continue"))) ||
         ("parent_assessment" in p && (!fields(p.parent_assessment, ["id", "title"]) || !isResearchId(p.parent_assessment.id) || p.parent_assessment.id === p.id || !validPaperTitle(p.parent_assessment.title))) ||
         (p.claim_counts != null && !validClaimCounts(p.claim_counts)) ||
         (p.workflow_status !== null && !PAPER_WORKFLOW_STATUSES.includes(p.workflow_status))) fail();

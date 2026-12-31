@@ -260,11 +260,11 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       await uploadPaper(post, paper, id, bundle.paper);
       return receipt({ action: 'generator', assessment_id: id, bundle }, 'generator_result_id');
     },
-    async claimUploadedAssessment(leaseId, key, supportsCheckpoints = false, supportsExtensions = false) {
+    async claimUploadedAssessment(leaseId, key, supportsCheckpoints = false, supportsExtensions = false, supportsStages = false) {
       const response = await post({ action: 'claim_uploaded_assessment', lease_id: leaseId,
         supports_materials: true, supports_primary_claims: true, supports_experiment_time: true,
         ...(supportsCheckpoints && { supports_checkpoints: true }),
-        ...(supportsExtensions && { supports_extensions: true }) }, key);
+        ...(supportsExtensions && { supports_extensions: true }), ...(supportsStages && { supports_stages: true }) }, key);
       return response.job;
     },
     async requestUploadedTimeExtension(id, leaseId, key) {
@@ -278,6 +278,11 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
         throw new Error('JumpServe did not confirm the assessment wizard state.');
       }
       return response.state;
+    },
+    async finishUploadedWizardStep(id, leaseId, step, ready, key) {
+      const response = await post({ action: 'finish_uploaded_wizard_step', assessment_id: id,
+        lease_id: leaseId, step, ready }, key);
+      return response.status === 'recorded';
     },
     updateUploadedCheckpoint: (id, leaseId, { at = null, state = null, retry = false } = {}, key) =>
       post({ action: 'update_uploaded_checkpoint', assessment_id: id, lease_id: leaseId, at, state, retry }, key, 10_000),

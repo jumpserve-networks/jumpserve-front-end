@@ -46,19 +46,10 @@ function AssessmentOutline({ wizard, stage }: {
   })}</div>;
 }
 
-function PaperBreakdown({ claims, wizard, pdfHref }: Pick<AssessmentBundle, "claims" | "wizard"> & { pdfHref?: string }) {
+function PaperBreakdown({ wizard }: Pick<AssessmentBundle, "wizard">) {
   return <section className="max-w-5xl space-y-6" aria-labelledby="skill-breakdown">
     <h2 id="skill-breakdown" className="text-lg font-semibold">Paper Breakdown</h2>
     {wizard ? <AssessmentOutline wizard={wizard} stage="breakdown" /> : null}
-    <details open className="space-y-3">
-      <summary className="cursor-pointer font-semibold">Claims and decision rules</summary>
-      {claims.map(claim => <details open key={claim.id} id={`claim-${claim.id}`} className="scroll-mt-24 space-y-1 border-t py-3">
-        <summary className="cursor-pointer whitespace-pre-wrap"><span className="mr-2 text-sm font-medium">{claim.id}</span> {claim.claim}</summary>
-        {pdfHref ? <a className="text-xs text-primary underline underline-offset-4" href={`#pdf-claim-${claim.id}`}>PDF page {claim.page}</a>
-          : <p className="text-xs text-muted-foreground">PDF page {claim.page}</p>}
-        <p className="text-sm whitespace-pre-wrap"><strong>Criterion</strong> {claim.criterion}</p>
-      </details>)}
-    </details>
   </section>;
 }
 
@@ -116,7 +107,7 @@ export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady
     <SkillAssessmentHeader paper={paper} assessmentId={assessmentId} step={current} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref} />
     {ownerContent}
     {current === "breakdown" ? <>
-      <PaperBreakdown claims={claims} wizard={wizard} pdfHref={pdfHref} />
+      <PaperBreakdown wizard={wizard} />
       {pdfHref ? <PaperPdfSource sourceHref={pdfHref}>
         <AnnotatedPaper pdfHref={pdfHref} mode="claims" annotations={claims.map(claim => ({ ...claim, finding: "", runIds: [] }))} />
       </PaperPdfSource> : null}

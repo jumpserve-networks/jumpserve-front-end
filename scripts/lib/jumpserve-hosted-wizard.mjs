@@ -9,10 +9,10 @@ import { readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 export const wizardAnswersFile = 'assessment-wizard-answers.json';
 const draftFile = 'assessment-wizard-draft.json';
 
-const readDraft = output => readPrimaryClaimFile(join(output, draftFile), 65_536).then(parseWizardDraft).catch(() => null);
+export const readHostedWizardDraft = output => readPrimaryClaimFile(join(output, draftFile), 65_536).then(parseWizardDraft).catch(() => null);
 
 export async function hostedWizardInputsReady({ output, checkpointControl }, through = 3, draft) {
-  const local = draft ?? await readDraft(output);
+  const local = draft ?? await readHostedWizardDraft(output);
   const state = await readPrimaryClaimFile(join(checkpointControl, wizardAnswersFile), 1_400_000)
     .then(parseWizardState).catch(() => ({ answers: {} }));
   const questions = Object.values({ ...local?.questions, ...state.questions }).filter(question => question.step <= through);
@@ -22,7 +22,7 @@ export async function hostedWizardInputsReady({ output, checkpointControl }, thr
 export async function watchHostedWizardDraft(input, signal, publish) {
   let previous;
   while (true) {
-    const draft = await readDraft(input.output);
+    const draft = await readHostedWizardDraft(input.output);
     if (draft) {
       const { overview, questions, activity } = draft;
       const snapshot = { questions, ...(activity && { activity }),

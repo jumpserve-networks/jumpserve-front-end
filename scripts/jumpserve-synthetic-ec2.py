@@ -644,7 +644,8 @@ def run_checkpointed_worker(argv, command, stage, instance, remaining):
         if not config.get("retained_volume"):
             sync.seed()
         exchange = None
-        if config.get("assessment_deadline"):
+        preparing = config.get("wizard_step") in (2, 3)
+        if config.get("assessment_deadline") and not preparing:
             folders = f"cd {REMOTE}/case && umask 077 && mkdir -p hosted-aws/requests hosted-aws/responses"
             if ssh_command(argv, folders, min(25, remaining())):
                 raise checkpoint.CheckpointError("Could not open the hosted AWS experiment exchange.")
@@ -692,7 +693,7 @@ def run_checkpointed_worker(argv, command, stage, instance, remaining):
                        'tail -c 65536 -- "$log.log" > "case/hosted-$log.log"; fi; done',
                        min(20, remaining())):
             print("Could not retain the private worker diagnostic logs.", file=sys.stderr)
-        sync.save(final=status == 0, force=True)
+        sync.save(final=status == 0 and not preparing, force=True)
         if status:
             raise checkpoint.CheckpointError("The assessment worker stopped before producing a final result.")
         retained = stage / "retrieved"
@@ -987,7 +988,8 @@ def main():
             if (job.get("assessmentDeadline") != args.assessment_deadline or
                     not re.fullmatch(r"[a-f0-9]{64}", job.get("paperSha256", ""))):
                 raise ValueError("Hosted AWS requests require the original assessment deadline and paper identity.")
-            config.update(assessment_deadline=args.assessment_deadline, paper_sha256=job["paperSha256"])
+            config.update(assessment_deadline=args.assessment_deadline, paper_sha256=job["paperSha256"],
+                          wizard_step=job.get("wizardStep"))
             if job.get("extensionBudget") is not None:
                 config["extension_budget"] = job["extensionBudget"]
         (stage / "checkpoint-config.json").write_text(json.dumps(config))

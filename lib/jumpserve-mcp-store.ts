@@ -5,6 +5,7 @@ import { isAssessmentChatPrompt, type AssessmentChatStep } from "@/lib/assessmen
 import { parseRunEvidenceWrite, runEvidencePage, RUN_EVIDENCE_PAGES_PER_OBJECT, type RunEvidenceIndex } from "@/lib/assessment-chat-evidence";
 import { assessmentMissingDependencies } from "@/lib/assessment-dependencies";
 import { parseWizardState, type WizardQuestion } from "@/lib/hosted-assessment-wizard";
+import { isUploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
@@ -290,6 +291,24 @@ export async function answerHostedAssessmentQuestion(owner: string, assessmentId
   return data;
 }
 
+export async function continueHostedAssessment(owner: string, assessmentId: string, step: 2 | 3) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_continue_uploaded_wizard", {
+    p_owner: owner, p_assessment: assessmentId, p_step: step,
+  });
+  if (error) throw new Error("JumpServe could not start the next step.");
+  return data === true;
+}
+
+export async function finishHostedAssessmentStep(assessmentId: string, lease: string, step: 2 | 3, ready: boolean) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_finish_uploaded_wizard_step", {
+    p_assessment: assessmentId, p_lease: lease, p_step: step, p_ready: ready,
+  });
+  if (error) throw new Error("JumpServe could not finish the current step.");
+  return data === true;
+}
+
 export function readUploadedAssessmentProgress(owner: string, assessmentId: string) {
   return readUploadedAssessmentProgressBy("owner_id", owner, assessmentId);
 }
@@ -343,12 +362,14 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   const telemetryColumns = `${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`;
   let summaryColumns = column === "owner_id" ? ",worker_summary,worker_summary_lease_id,lease_id" : "";
   let wizardColumns = column === "owner_id" ? ",wizard_questions:wizard_state->questions,wizard_answers:wizard_state->answers" : "";
+  let stepColumn = column === "owner_id" ? ",wizard_step" : "";
   const readProgress = async (columns: string) => {
     for (;;) {
-      const response = await read(columns + summaryColumns + wizardColumns);
+      const response = await read(columns + summaryColumns + wizardColumns + stepColumn);
       if (response.error?.code !== "42703") return response;
       const message = response.error.message;
       if (wizardColumns && /\bwizard_state\b/.test(message)) wizardColumns = "";
+      else if (stepColumn && /\bwizard_step\b/.test(message)) stepColumn = "";
       else if (summaryColumns && /\bworker_summary(?:_lease_id)?\b/.test(message)) summaryColumns = "";
       else return response;
     }
@@ -373,7 +394,7 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   const summary = column === "owner_id" ? parseUploadedWorkerSummary(data.worker_summary) : null;
   const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at, max_experiment_minutes } = data;
   let questionStep: WizardQuestion["step"] | undefined;
-  if (column === "owner_id" && (status === "queued" || status === "running") && data.wizard_questions) {
+  if (column === "owner_id" && (status === "queued" || status === "running" || status === "awaiting_inputs") && data.wizard_questions) {
     const { questions, answers } = parseWizardState({ questions: data.wizard_questions, answers: data.wizard_answers ?? {} });
     questionStep = ([2, 3, 4] as const).find(step => Object.values(questions ?? {})
       .some(question => question.step === step && !Object.hasOwn(answers, question.id)));
@@ -392,6 +413,7 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
     if (typeof at === "string" && Number.isFinite(Date.parse(at))) milestones[stage] = at;
   }
   return { status, requested_at, started_at, finished_at, milestones,
+    ...(column === "owner_id" && data.wizard_step && { wizard_step: data.wizard_step }),
     ...(questionStep && { wizard_question_step: questionStep }),
     ...(needsInputs && { needs_inputs: true as const }),
     ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
@@ -410,12 +432,12 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
 
 function inProgressAssessmentQuery(db: ServiceDatabase, owner: string) {
   return db.from("research_uploaded_assessment_runs").select("assessment_id,status,requested_at")
-    .eq("owner_id", owner).in("status", ["queued", "running", "awaiting_extension"]);
+    .eq("owner_id", owner).in("status", ["queued", "running", "awaiting_extension", "awaiting_inputs", "awaiting_continue"]);
 }
 
 function publicInProgressAssessmentQuery(db: ServiceDatabase) {
   return db.from("research_uploaded_assessment_runs").select("assessment_id,status,requested_at,owner_id")
-    .eq("visibility", "public").in("status", ["queued", "running", "awaiting_extension"]);
+    .eq("visibility", "public").in("status", ["queued", "running", "awaiting_extension", "awaiting_inputs", "awaiting_continue"]);
 }
 
 type InProgressRow = InProgressAssessment & { owner_id?: string };
@@ -470,7 +492,7 @@ export async function queueUploadedAssessment(owner: string, assessmentId: strin
   });
   if (error) throw new Error("JumpServe could not queue the assessment.");
   if (maxExperimentMinutes !== undefined && (data === "visibility_conflict" || data === "experiment_time_conflict")) return data;
-  return data === "queued" || data === "running" || data === "completed" || data === "failed" ? data : null;
+  return isUploadedAssessmentStatus(data) ? data : null;
 }
 
 const materialObject = (owner: string, assessmentId: string, sha256: string) => `${owner}/${assessmentId}/${sha256}`;
@@ -664,7 +686,7 @@ export async function updateUploadedCheckpoint(assessmentId: string, lease: stri
 }
 
 export async function claimUploadedAssessment(lease: string, supportsMaterials = false, supportsPrimaryClaims = false,
-  supportsExperimentTime = false, supportsCheckpoints = false, supportsExtensions = false) {
+  supportsExperimentTime = false, supportsCheckpoints = false, supportsExtensions = false, supportsStages = false) {
   const active = await getSkillInstructions("generator");
   if (!active?.version_number) throw new Error("Published Generator guidance is unavailable.");
   const db = await serviceDatabase();
@@ -675,9 +697,10 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
     p_lease: lease, p_guidance: active.version_id,
     ...(supportsMaterials && !supportsPrimaryClaims && { p_supports_materials: true }),
     ...(supportsExtensions && { p_supports_extensions: true }),
+    ...(supportsStages && { p_supports_stages: true }),
   }).maybeSingle().overrideTypes<{ assessment_id: string; owner_id: string; guidance_version_id: string;
     max_experiment_minutes?: number; experiment_deadline_at?: string; checkpoint_attempt?: number;
-    experiment_extension_minutes?: number | null }, { merge: false }>();
+    experiment_extension_minutes?: number | null; wizard_step?: UploadedAssessmentRunProgress["wizard_step"] | null }, { merge: false }>();
   if (error) throw new Error("JumpServe could not claim the next assessment.");
   if (!data) return null;
   const [source, guidance] = await Promise.all([
@@ -694,6 +717,7 @@ export async function claimUploadedAssessment(lease: string, supportsMaterials =
   }
   const job = { source, guidance, ...(supportsExperimentTime && { max_experiment_minutes: data.max_experiment_minutes }),
     ...(supportsCheckpoints && { experiment_deadline_at: data.experiment_deadline_at, checkpoint_attempt: data.checkpoint_attempt }),
+    ...(supportsStages && data.wizard_step && { wizard_step: data.wizard_step }),
     ...(supportsExtensions && { experiment_extension_minutes: data.experiment_extension_minutes }) };
   if (!supportsMaterials) return job;
   try {

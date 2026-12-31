@@ -3,7 +3,7 @@ import { verifyAssessmentCoordinatorRequest } from "@/lib/assessment-coordinator
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
 import { parseWizardSnapshot, parseWizardState, WIZARD_SNAPSHOT_LIMIT } from "@/lib/hosted-assessment-wizard";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
-import { syncHostedAssessmentWizard } from "@/lib/jumpserve-mcp-store";
+import { finishHostedAssessmentStep, syncHostedAssessmentWizard } from "@/lib/jumpserve-mcp-store";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
 import { appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, oldestUnstartedAssessmentSeconds, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, requestUploadedAssessmentExtension, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
@@ -24,6 +24,7 @@ const leaseOperations = new Set([
   "fail_uploaded_assessment", "record_uploaded_assessment_milestone", "record_uploaded_assessment_telemetry",
   "record_uploaded_primary_claims", "record_uploaded_worker_summary", "append_uploaded_worker_history",
   "update_uploaded_checkpoint", "request_uploaded_time_extension", "sync_uploaded_assessment_wizard",
+  "finish_uploaded_wizard_step",
 ]);
 
 export async function POST(request: Request) {
@@ -117,12 +118,21 @@ export async function POST(request: Request) {
       if (action === "claim_uploaded_assessment" &&
           (fields === "action,lease_id,supports_checkpoints,supports_experiment_time,supports_materials,supports_primary_claims" ||
            fields === "action,lease_id,supports_checkpoints,supports_experiment_time,supports_extensions,supports_materials,supports_primary_claims" &&
-             input.supports_extensions === true) &&
+             input.supports_extensions === true ||
+           fields === "action,lease_id,supports_checkpoints,supports_experiment_time,supports_extensions,supports_materials,supports_primary_claims,supports_stages" &&
+             input.supports_extensions === true && input.supports_stages === true) &&
           input.supports_checkpoints === true && input.supports_experiment_time === true &&
           input.supports_materials === true && input.supports_primary_claims === true) {
-        return reply({ job: await claimUploadedAssessment(lease_id, true, true, true, true, input.supports_extensions === true) });
+        return reply({ job: input.supports_stages === true
+          ? await claimUploadedAssessment(lease_id, true, true, true, true, true, true)
+          : await claimUploadedAssessment(lease_id, true, true, true, true, input.supports_extensions === true) });
       }
       if (!isResearchId(assessment_id)) return reply({ error: "A valid assessment ID is required." }, 400);
+      if (action === "finish_uploaded_wizard_step" && fields === "action,assessment_id,lease_id,ready,step" &&
+          (input.step === 2 || input.step === 3) && typeof input.ready === "boolean") {
+        const accepted = await finishHostedAssessmentStep(assessment_id, lease_id, input.step, input.ready);
+        return accepted ? reply({ status: "recorded" }) : reply({ error: "The step could not be finished with this lease." }, 409);
+      }
       if (action === "request_uploaded_time_extension" && fields === "action,assessment_id,lease_id") {
         return reply({ requested: await requestUploadedAssessmentExtension(assessment_id, lease_id) });
       }
