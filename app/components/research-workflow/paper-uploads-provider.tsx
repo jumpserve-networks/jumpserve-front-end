@@ -10,6 +10,8 @@ import { paperIntakeRequest } from "@/lib/paper-intake-client";
 import { createClient } from "@/lib/supabase/client";
 import { researchAssessmentPath, researchAssessmentStepPath } from "@/lib/research-pathways";
 import { assessmentActivityHeading, type AssessmentActivity } from "@/lib/assessment-notifications";
+import { PAPER_ASSESSMENT_STEPS } from "@/lib/paper-assessment-wizard";
+import type { AssessmentStep } from "@/lib/assessment-wizard-progress";
 import { cn } from "@/lib/utils";
 import { PaperWorkManager } from "@/lib/paper-work-manager";
 import { paperWorkStatus, advancePaperReviews } from "@/lib/paper-work-client";
@@ -23,13 +25,15 @@ type UploadedPaper = {
   ownerId: string;
   fileName?: string;
   paperTitle?: string;
-  dismissed?: boolean;
+  silent?: boolean;
+  dismissedNotices?: string[];
 };
 type UploadedRun = UploadedPaper & {
   status: UploadedAssessmentStatus;
   followUp?: boolean;
   unavailable?: boolean;
   progress?: UploadedAssessmentRunProgress;
+  step?: 2 | 3 | 4;
 };
 type UploadedTransfer = UploadedPaper & {
   status: "uploading" | "upload_failed";
@@ -100,56 +104,92 @@ function MonitorUploadedAssessment({ assessmentId, ownerId, pollProgress, loadTi
   return null;
 }
 
-const uploadedStatus = {
-  queued: ["queued", "Waiting for a virtual machine worker."],
-  running: ["running", "A virtual machine has been started to assess this paper."],
-  awaiting_extension: ["needs more time", "Open the assessment to extend the experiment time or finish with saved evidence."],
-  completed: ["complete", "Your results are saved in JumpServe."],
-  failed: ["failed", "Open the assessment details to upload the paper again."],
+function uploadedWorkStep(progress: UploadedAssessmentRunProgress): 2 | 3 | 4 {
+  const { worker_summary: summary, milestones, wizard_question_step: questionStep } = progress;
+  if (progress.status === "awaiting_extension" || questionStep === 4 || summary?.protocol_frozen_at ||
+      milestones.collecting || milestones.validating || milestones.saving) return 4;
+  return questionStep === 3 || summary?.claims_identified_at || progress.latest_activity?.kind === "primary_claim_inventory" ? 3 : 2;
+}
+
+type UploadedNotice = {
+  step: AssessmentStep;
+  kind: "progress" | "failed" | "extension" | "question" | "missing_inputs" | "results";
+  description: string;
+  extensionRequest?: string;
+};
+
+function uploadedNotice(run: UploadedActivity): UploadedNotice {
+  if (isUploadedTransfer(run)) return {
+    step: run.source ? 2 : 1,
+    kind: run.status === "upload_failed" ? "failed" : "progress",
+    description: run.message,
+  };
+  if (run.status === "completed") return run.progress?.needs_inputs
+    ? { step: 4, kind: "missing_inputs", description: "JumpServe saved the work so far and needs help with a missing input." }
+    : { step: 5, kind: "results", description: "Your experiment results are ready." };
+  if (run.status === "awaiting_extension") return {
+    step: 4, kind: "extension", description: "Extend the experiment time or finish with the saved evidence.",
+    extensionRequest: run.progress?.experiment_extension_requested_at,
+  };
+  const step = run.step ?? 2;
+  if (run.status === "failed") return { step, kind: "failed", description: "The assessment stopped. Open this step for details." };
+  const questionStep = run.progress?.wizard_question_step;
+  if (questionStep === 2 || questionStep === 3 || questionStep === 4) return {
+    step: questionStep, kind: "question", description: "JumpServe has a question for you.",
+  };
+  const description = run.status === "queued" ? "Waiting for a virtual machine worker."
+    : step === 2 ? "Reading the paper and identifying its claims."
+    : step === 3 ? "Planning experiments to test the paper’s claims."
+    : "Running experiments and saving evidence.";
+  return { step, kind: "progress", description };
+}
+
+const uploadedNoticeActions = {
+  progress: "View progress",
+  failed: "View details",
+  extension: "Review time request",
+  question: "Reply to JumpServe",
+  missing_inputs: "Reply to JumpServe",
+  results: "View results",
 } as const;
 
-function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
+function UploadedAssessmentNotice({ run, notice, onDismiss, onViewProgress }: {
   run: UploadedActivity;
+  notice: UploadedNotice;
   onDismiss: () => void;
   onViewProgress: () => void;
 }) {
-  const transfer = isUploadedTransfer(run);
-  const completed = run.status === "completed";
-  const needsInputs = completed && !transfer && run.progress?.needs_inputs === true;
-  const [label, description] = needsInputs
-    ? ["needs your input", "I saved the work so far. Can you help with what’s missing?"]
-    : transfer
-    ? [run.status === "upload_failed" ? "Assessment could not start" : "Starting assessment", run.message]
-    : uploadedStatus[run.status];
-  const title = transfer ? label : `${run.followUp ? "Follow-up assessment" : "Assessment"} ${label}`;
+  const { step, kind, description } = notice;
+  const { id: destination, title } = PAPER_ASSESSMENT_STEPS[step - 1];
   const paperTitle = run.paperTitle ?? run.fileName;
-  const pending = run.status === "uploading" || run.status === "queued" || run.status === "running";
-  const unavailable = pending && !transfer && run.unavailable;
-  const stage = run.status === "running" && run.progress
+  const pending = kind === "progress";
+  const unavailable = !isUploadedTransfer(run) && run.unavailable;
+  const stage = pending && run.status === "running" && run.progress
     ? uploadedAssessmentWorkerSteps(run.progress).at(-1)?.label : undefined;
-  const Icon = unavailable || needsInputs ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
-  const destination = transfer && !run.source ? "upload" : needsInputs || run.status === "awaiting_extension" ? "execution"
-    : pending || completed ? "breakdown" : "upload";
-  return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
+  const Icon = unavailable ? CircleAlert : pending ? LoaderCircle : kind === "results" ? CheckCircle2 : CircleAlert;
+  const href = researchAssessmentStepPath(run.assessmentId, destination) + (kind === "question" ? "#assessment-questions" : "");
+  return <article data-uploaded-assessment-notice={run.assessmentId} data-assessment-step={step} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
     <div className="flex items-start justify-between gap-3">
       <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
         <Icon aria-hidden="true" className={cn("size-4 shrink-0 text-primary", pending && !unavailable && "animate-spin")} />
-        {title}
+        {`Step ${step} · ${step === 4 ? "Experiment Activity" : title}`}
       </h2>
-      <Button variant="ghost" size="icon-sm" className="-mt-1 shrink-0" aria-label={`Dismiss assessment status${paperTitle ? ` for ${paperTitle}` : ""}`} onClick={onDismiss}>
+      <Button variant="ghost" size="icon-sm" className="-mt-1 shrink-0" aria-label={`Dismiss Step ${step} notification${paperTitle ? ` for ${paperTitle}` : ""}`} onClick={onDismiss}>
         <X aria-hidden="true" />
       </Button>
     </div>
     {paperTitle ? <p className="break-words text-sm font-medium">{paperTitle}</p> : null}
-    {stage || !unavailable ? <p className="text-sm text-muted-foreground">{stage ?? description}</p> : null}
+    {"followUp" in run && run.followUp ? <p className="text-sm text-muted-foreground">Follow-up assessment</p> : null}
+    <p className="text-sm text-muted-foreground">{description}</p>
+    {stage ? <p className="text-sm text-muted-foreground">{stage}</p> : null}
     {unavailable ? <p className="text-sm text-muted-foreground">Status is temporarily unavailable. Retrying…</p> : null}
-    <Link prefetch={false} href={researchAssessmentStepPath(run.assessmentId, destination)}
-      scroll={pending ? false : undefined} onClick={completed ? onDismiss : pending ? event => {
+    <Link prefetch={false} href={href}
+      scroll={pending ? false : undefined} onClick={kind === "results" || kind === "missing_inputs" ? onDismiss : pending ? event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         if (event.currentTarget.pathname === window.location.pathname) event.preventDefault();
         onViewProgress();
       } : undefined} className={buttonVariants({ size: "sm" })}>
-      {needsInputs ? "Reply to JumpServe" : completed ? "View assessment" : pending ? "View progress" : "View details"}
+      {uploadedNoticeActions[kind]}
     </Link>
   </article>;
 }
@@ -190,7 +230,7 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
       if (!isUploadedTransfer(existing)) return paperTitle === existing.paperTitle ? previous
         : previous.map(item => item === existing ? { ...existing, paperTitle } : item);
       return previous.map(item => item === existing
-        ? { ...run, paperTitle, fileName: run.fileName ?? existing.fileName, dismissed: existing.dismissed } : item);
+        ? { ...run, paperTitle, fileName: run.fileName ?? existing.fileName, dismissedNotices: existing.dismissedNotices } : item);
     });
   }, []);
   const setRunProgress = useCallback((assessmentId: string, ownerId: string, progress: UploadedAssessmentRunProgress | null) => {
@@ -206,15 +246,16 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
           last.last_checkpoint_saved_at === progress.last_checkpoint_saved_at &&
           last.checkpoint_status === progress.checkpoint_status &&
           last.needs_inputs === progress.needs_inputs &&
+          last.wizard_question_step === progress.wizard_question_step &&
           last.worker_summary_current === progress.worker_summary_current &&
           JSON.stringify(last.worker_summary) === JSON.stringify(progress.worker_summary) &&
           last.worker_heartbeat_at === progress.worker_heartbeat_at &&
           last.latest_activity?.kind === progress.latest_activity?.kind && last.latest_activity?.at === progress.latest_activity?.at &&
           uploadedAssessmentStages.every(stage => last.milestones[stage] === progress.milestones[stage])) return previous;
+      const reportedStep = progress ? uploadedWorkStep(progress) : 2;
+      const step = run.step && run.step > reportedStep ? run.step : reportedStep;
       return previous.map(item => item === run
-        ? { ...run, status: progress?.status ?? run.status, progress: progress ?? last, unavailable: progress === null,
-          dismissed: progress?.status === "awaiting_extension" &&
-            progress.experiment_extension_requested_at !== last?.experiment_extension_requested_at ? false : run.dismissed } : item);
+        ? { ...run, step, status: progress?.status ?? run.status, progress: progress ?? last, unavailable: progress === null } : item);
     });
   }, []);
   const setRunTitle = useCallback((assessmentId: string, ownerId: string, title: string) => {
@@ -226,7 +267,12 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
   }, []);
   const uploaded = useMemo(() => ({ runs: tracked.filter(run => run.ownerId === ownerId), track,
     progressRequest, clearProgressRequest }), [ownerId, track, tracked, progressRequest, clearProgressRequest]);
-  const visibleRuns = uploaded.runs.filter(run => !run.dismissed);
+  const visibleNotices = uploaded.runs.flatMap(run => {
+    if (run.silent) return [];
+    const notice = uploadedNotice(run);
+    const key = `${notice.step}:${notice.kind}:${notice.extensionRequest ?? ""}`;
+    return run.dismissedNotices?.includes(key) ? [] : [{ run, notice, key }];
+  });
   const uploading = uploaded.runs.some(run => run.status === "uploading");
   useEffect(() => {
     if (!uploading) return;
@@ -265,11 +311,11 @@ export function PaperUploadsProvider({ children }: { children: ReactNode }) {
         pollProgress={run.status === "queued" || run.status === "running" || run.status === "awaiting_extension" || !run.progress}
         loadTitle={!run.paperTitle}
         onProgress={setRunProgress} onTitle={setRunTitle} />)}
-    {visibleRuns.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
-      {visibleRuns.map(run => <UploadedAssessmentNotice key={run.assessmentId} run={run}
+    {visibleNotices.length || state.activity.length || state.notices.length || statusError || workState.activity.length || workState.persistenceError ? <aside aria-label="Paper notifications" className="fixed right-4 bottom-4 left-4 z-40 max-h-[70dvh] space-y-3 overflow-y-auto overscroll-contain sm:left-auto sm:w-96" aria-live="polite" aria-relevant="additions text">
+      {visibleNotices.map(({ run, notice, key }) => <UploadedAssessmentNotice key={`${run.assessmentId}:${key}`} run={run} notice={notice}
         onViewProgress={() => setProgressRequest({ assessmentId: run.assessmentId, ownerId: run.ownerId })} onDismiss={() => {
         setTracked(previous => previous.map(item => item.assessmentId === run.assessmentId && item.ownerId === run.ownerId
-          ? { ...item, dismissed: true } : item));
+          ? { ...item, dismissedNotices: [...(item.dismissedNotices ?? []), key] } : item));
       }} />)}
       <PaperWorkNotices />
       {state.activity.map(activity => <AssessmentNotice key={`${activity.id}:${activity.phase}`} activity={activity} stale={Boolean(state.error || activity.statusError)} onDismiss={() => manager.dismissActivity(activity.id, activity.phase)} />)}

@@ -43,7 +43,7 @@ let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
 const manager=()=>globalThis.__uploadManager;
 
-test('the follow-up toast shows the paper title and each worker milestone while the assessment page is closed', async t => {
+test('step notifications advance while the assessment page is closed and can be dismissed independently', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const assessmentId = '49fba703-453c-4fa1-9185-28f0cc8cba7a';
  const OriginalFormData = globalThis.FormData;
@@ -53,6 +53,9 @@ test('the follow-up toast shows the paper title and each worker milestone while 
  globalThis.__uploadRouter = { push: path => destinations.push(path) };
  let followUpId;
  let currentStatus = 'queued';
+ let questionStep;
+ let summary;
+ let extensionRequest;
  const started = '2026-12-12T12:00:00Z';
  const milestones = {};
  let poll;
@@ -70,7 +73,8 @@ test('the follow-up toast shows the paper title and each worker milestone while 
      }
      assert.equal(path, `/research-verification/api/assessment-source?action=progress&assessment_id=${followUpId}`);
      return Response.json({ status: currentStatus, requested_at: started,
-       started_at: currentStatus === 'queued' ? null : started, finished_at: null, milestones });
+       started_at: currentStatus === 'queued' ? null : started, finished_at: null, milestones,
+       wizard_question_step: questionStep, worker_summary: summary, experiment_extension_requested_at: extensionRequest });
    }
    assert.equal(path, '/research-verification/api/assessment-materials');
    const body = JSON.parse(options.body);
@@ -97,29 +101,60 @@ test('the follow-up toast shows the paper title and each worker milestone while 
  assert.equal(fetcher.mock.callCount(), 3);
  assert.deepEqual(destinations, [`/research-verification/assessment/${followUpId}/step/1`]);
  view.rerender(page(null));
- assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment queued' }));
+ assert.ok(screen.getByRole('heading', { name: 'Step 2 · Paper Breakdown' }));
  currentStatus = 'running';
  await act(async () => poll());
- assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment running' }));
  const toast = within(screen.getByRole('complementary', { name: 'Paper notifications' }));
+ assert.ok(toast.getByText('Follow-up assessment'));
  assert.ok(toast.getByText('Queue discipline in shared networks'));
  assert.ok(toast.getByText('Preparing paper and guidance'));
  for (const [stage, label] of [
    ['provisioning', 'Starting virtual machine'],
    ['preparing_worker', 'Preparing worker environment'],
    ['generating', 'Running the Generator'],
+ ]) {
+   milestones[stage] = started;
+   await act(async () => poll());
+   assert.ok(toast.getByText(label));
+ }
+ const stepPath = step => `/research-verification/assessment/${followUpId}/step/${step}`;
+ const dismiss = step => click(`Dismiss Step ${step} notification for Queue discipline in shared networks`);
+ assert.equal(toast.getByRole('link', { name: 'View progress' }).getAttribute('href'), stepPath(2));
+ await dismiss(2);
+ await act(async () => poll());
+ assert.equal(screen.queryByRole('complementary', { name: 'Paper notifications' }), null);
+ questionStep = 3;
+ await act(async () => poll());
+ assert.ok(screen.getByRole('heading', { name: 'Step 3 · Experiment Steps' }));
+ assert.equal(screen.getByRole('link', { name: 'Reply to JumpServe' }).getAttribute('href'), stepPath(3) + '#assessment-questions');
+ questionStep = undefined;
+ summary = { at: started, task: 'generating', claims_identified: 2, claims_identified_at: started,
+   protocol_frozen_at: null, campaigns: [] };
+ await act(async () => poll());
+ assert.equal(screen.getByRole('link', { name: 'View progress' }).getAttribute('href'), stepPath(3));
+ await dismiss(3);
+ summary = { ...summary, protocol_frozen_at: started };
+ await act(async () => poll());
+ assert.ok(screen.getByRole('heading', { name: 'Step 4 · Experiment Activity' }));
+ assert.equal(screen.getByRole('link', { name: 'View progress' }).getAttribute('href'), stepPath(4));
+ for (const [stage, label] of [
    ['collecting', 'Collecting worker output'],
    ['validating', 'Validating the assessment'],
    ['saving', 'Saving the assessment'],
  ]) {
    milestones[stage] = started;
    await act(async () => poll());
-   assert.ok(toast.getByText(label));
+   assert.ok(screen.getByText(label));
  }
+ await dismiss(4);
+ currentStatus = 'awaiting_extension';
+ extensionRequest = '2026-12-12T13:00:00Z';
+ await act(async () => poll());
+ assert.equal(screen.getByRole('link', { name: 'Review time request' }).getAttribute('href'), stepPath(4));
  currentStatus = 'completed';
  await act(async () => poll());
- assert.ok(screen.getByRole('heading', { name: 'Follow-up assessment complete' }));
- assert.equal(screen.getByRole('link', { name: 'View assessment' }).getAttribute('href'), `/research-verification/assessment/${followUpId}/step/2`);
+ assert.ok(screen.getByRole('heading', { name: 'Step 5 · Experiment Results' }));
+ assert.equal(screen.getByRole('link', { name: 'View results' }).getAttribute('href'), stepPath(5));
 });
 
 for (const visibility of ['public', 'private']) test(`new assessments with optional supporting material can start ${visibility}`, async t => {
@@ -211,6 +246,8 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
  let refreshes = 0;
  globalThis.__uploadRouter = { replace: path => destinations.push(path), refresh() { refreshes++; } };
  let assessmentId;
+ let acceptVerification;
+ const verificationResponse = new Promise(resolve => { acceptVerification = resolve; });
  let acceptStart;
  const startResponse = new Promise(resolve => { acceptStart = resolve; });
  let currentStatus;
@@ -236,7 +273,7 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
        return Response.json({status:'stored'});
      }
      assert.equal(assessment_id, assessmentId);
-     return action === 'verify' ? Response.json({status:'ready'}) : startResponse;
+     return action === 'verify' ? verificationResponse : startResponse;
    }
    const url = new URL(path, window.location.origin);
    const action = url.searchParams.get('action');
@@ -300,8 +337,13 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
  assert.equal(limit.getAttribute('aria-valuetext'), '48 hours');
  const form = screen.getByRole('button',{name:'Upload and start assessment'}).closest('form');
  await act(async () => fireEvent.submit(form));
+ assert.ok(await screen.findByRole('heading', { name: 'Step 1 · Paper Upload' }));
+ assert.ok(screen.getByText('Verifying PDF…'));
+ await click('Dismiss Step 1 notification for sample.pdf');
+ await act(async () => acceptVerification(Response.json({ status:'ready' })));
  await screen.findByText('Queuing assessment…');
- assert.equal(screen.queryByText('Assessment queued'), null);
+ assert.ok(screen.getByRole('heading', { name: 'Step 2 · Paper Breakdown' }));
+ assert.equal(screen.queryByText('Waiting for a virtual machine worker.'), null);
  const progressPath = '/research-verification/assessment/'+assessmentId+'/step/2';
  assert.deepEqual(destinations, [progressPath]);
  const progressLink = screen.getByRole('link', {name:'View progress'});
@@ -358,7 +400,7 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
  await act(async () => acceptStart(Response.json({status:'queued'},{status:202})));
  const notice = screen.getByRole('complementary',{name:'Paper notifications'});
  assert.ok(notice.classList.contains('fixed') && notice.classList.contains('bottom-4') && notice.classList.contains('right-4'));
- assert.ok(screen.getByRole('heading',{name:'Assessment queued'}));
+ assert.ok(within(notice).getByText('Waiting for a virtual machine worker.'));
  assert.ok(screen.getByRole('heading', {name:'PDF title'}));
  assert.ok(within(notice).getByText('PDF title'));
  assert.equal(screen.getByRole('link', {name:'View progress'}).getAttribute('href'), progressPath);
@@ -374,7 +416,7 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
  const readsBeforeRunning = progressReads;
  await act(async () => poll());
  assert.equal(progressReads - readsBeforeRunning, 1);
- assert.ok(screen.getByRole('heading',{name:'Assessment running'}));
+ assert.ok(screen.getByRole('heading',{name:'Step 2 · Paper Breakdown'}));
  const timeline = screen.getByRole('region',{name:'Assessment timeline'});
  const overview = within(timeline).getByRole('heading', { name: 'Current stage' }).parentElement.parentElement;
  assert.ok(within(overview).getByText('Running the Generator'));
@@ -462,7 +504,7 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
  assert.ok(screen.getByText('Test Author'));
  assert.equal(screen.getByRole('button',{name:'Chat with AI',exact:true}).getAttribute('aria-haspopup'),'dialog');
  assert.equal(screen.getByRole('link',{name:'Download source PDF'}).getAttribute('href'), result+'/paper');
- assert.equal(screen.queryByText(/^View results$/i), null);
+ assert.equal(screen.getByRole('link', { name: 'View results' }).getAttribute('href'), result+'/step/5');
  assert.deepEqual(destinations, [progressPath]);
  assert.ok(screen.getByRole('region',{name:'Assessment timeline'}));
  assert.ok(within(workerHistory).getByText('Saved the assessment'));
@@ -471,12 +513,12 @@ test('a verified upload opens Step 2 before queueing finishes and keeps the time
  assert.equal(screen.queryByRole('complementary', { name: 'Worker heartbeat' }), null);
  assert.equal(polls.size, 0);
  view.rerender(page(React.createElement('p', {}, 'Opened the assessment')));
- assert.ok(screen.getByRole('heading',{name:'Assessment complete'}));
+ assert.ok(screen.getByRole('heading',{name:'Step 5 · Experiment Results'}));
  assert.ok(within(notice).getByText('Saved paper'));
- assert.equal(screen.getByRole('link',{name:'View assessment',exact:true}).getAttribute('href'), result+'/step/2');
+ assert.equal(screen.getByRole('link',{name:'View results',exact:true}).getAttribute('href'), result+'/step/5');
  assert.equal(titleReads, 1);
- await click('Dismiss assessment status for Saved paper');
- assert.equal(screen.queryByRole('heading',{name:'Assessment complete'}), null);
+ await click('Dismiss Step 5 notification for Saved paper');
+ assert.equal(screen.queryByRole('heading',{name:'Step 5 · Experiment Results'}), null);
 });
 
 test('opening Step 1 for an already completed assessment shows its history without a notification', async t => {
@@ -823,6 +865,6 @@ test('an already verified PDF can start on the hosted queue from Step 1', async 
  fireEvent.click(screen.getByRole('radio', { name: /^Private/ }));
  await click('Start assessment');
  assert.deepEqual(starts, [{ action: 'start', assessment_id: assessmentId, ...source, visibility: 'private', max_experiment_minutes: 60 }]);
- assert.ok(await screen.findByRole('heading', { name: 'Assessment queued' }));
+ assert.ok(await screen.findByRole('heading', { name: 'Step 2 · Paper Breakdown' }));
  assert.equal(screen.queryByLabelText('assessment prompt'), null);
 });

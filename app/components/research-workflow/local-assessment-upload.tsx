@@ -72,11 +72,12 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
     const materials = materialsFormValues(form);
     const withMaterials = materialsAvailable && hasSupportingMaterials(materials);
     const hostedId = withMaterials ? undefined : crypto.randomUUID();
+    let trackedId = hostedId;
     let verifiedSource: LocalAssessmentSource | undefined;
     function report(message: string) {
-      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "uploading", fileName, message, visibility,
-        maxExperimentMinutes, source: verifiedSource });
-      else setProgress(message);
+      if (withMaterials) setProgress(message);
+      if (trackedId) track({ assessmentId: trackedId, ownerId, status: "uploading", fileName, message, visibility,
+        maxExperimentMinutes, source: withMaterials ? undefined : verifiedSource });
     }
     if (hostedId) {
       report("Checking PDF…");
@@ -85,6 +86,8 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       const metadata = await paperUploadMetadata(file, LOCAL_ASSESSMENT_PDF_MAX_BYTES);
       const assessmentId = hostedId ?? (reservation.current?.sha256 === metadata.sha256 ? reservation.current.id : crypto.randomUUID());
       reservation.current = { id: assessmentId, sha256: metadata.sha256 };
+      trackedId = assessmentId;
+      report("Preparing upload…");
       const token = await requireAccessToken("Sign in with Google to upload a paper.", ownerId);
       const ticket = await requestSource("reserve", assessmentId, metadata, token);
       let uploadError: string | undefined;
@@ -116,8 +119,9 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       if (withMaterials) startNavigation(() => router.replace(researchAssessmentStepPath(assessmentId, "breakdown")));
     } catch (error) {
       const message = error instanceof Error ? error.message : "JumpServe could not upload the PDF. Try again.";
-      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "upload_failed", fileName, message, visibility, maxExperimentMinutes, source: verifiedSource });
-      else setError(message);
+      if (trackedId) track({ assessmentId: trackedId, ownerId, status: "upload_failed", fileName, message, visibility,
+        maxExperimentMinutes, source: withMaterials ? undefined : verifiedSource });
+      if (!hostedId) setError(message);
     } finally {
       setProgress("");
     }
@@ -223,7 +227,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   }, [completed, paper, router]);
 
   useEffect(() => {
-    if (status) track({ assessmentId, ownerId, status, followUp, paperTitle, dismissed: status === "completed" });
+    if (status) track({ assessmentId, ownerId, status, followUp, paperTitle, silent: status === "completed" });
   }, [assessmentId, ownerId, status, followUp, paperTitle, track]);
 
   useEffect(() => {
