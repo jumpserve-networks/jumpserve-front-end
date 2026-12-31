@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { isAssessmentChatPrompt, type AssessmentChatStep } from "@/lib/assessment-chat";
 import { parseRunEvidenceWrite, runEvidencePage, RUN_EVIDENCE_PAGES_PER_OBJECT, type RunEvidenceIndex } from "@/lib/assessment-chat-evidence";
 import { assessmentMissingDependencies } from "@/lib/assessment-dependencies";
+import { parseWizardState, type WizardQuestion } from "@/lib/hosted-assessment-wizard";
 import { createStaticClient } from "@/lib/supabase/server";
 import { paperIntakeCredentials } from "@/lib/paper-intake-credentials";
 import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
@@ -337,16 +338,20 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   const read = (columns: string) => db.from("research_uploaded_assessment_runs").select(columns)
     .eq(column, value).eq("assessment_id", assessmentId).maybeSingle()
     .overrideTypes<UploadedAssessmentRunProgress & { worker_activity_kind?: string | null; worker_activity_at?: string | null;
+      wizard_questions?: unknown; wizard_answers?: unknown;
       worker_summary_lease_id?: string | null; lease_id?: string | null }, { merge: false }>();
   const telemetryColumns = `${baseColumns},worker_heartbeat_at,worker_activity_kind,worker_activity_at`;
   let summaryColumns = column === "owner_id" ? ",worker_summary,worker_summary_lease_id,lease_id" : "";
+  let wizardColumns = column === "owner_id" ? ",wizard_questions:wizard_state->questions,wizard_answers:wizard_state->answers" : "";
   const readProgress = async (columns: string) => {
-    const response = await read(columns + summaryColumns);
-    if (summaryColumns && response.error?.code === "42703" && /\bworker_summary(?:_lease_id)?\b/.test(response.error.message)) {
-      summaryColumns = "";
-      return read(columns);
+    for (;;) {
+      const response = await read(columns + summaryColumns + wizardColumns);
+      if (response.error?.code !== "42703") return response;
+      const message = response.error.message;
+      if (wizardColumns && /\bwizard_state\b/.test(message)) wizardColumns = "";
+      else if (summaryColumns && /\bworker_summary(?:_lease_id)?\b/.test(message)) summaryColumns = "";
+      else return response;
     }
-    return response;
   };
   const checkpointColumns = `${telemetryColumns},max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status`;
   let response = await readProgress(checkpointColumns + (column === "owner_id" ? ",experiment_extension_requested_at" : ""));
@@ -367,6 +372,12 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
   if (!data) return null;
   const summary = column === "owner_id" ? parseUploadedWorkerSummary(data.worker_summary) : null;
   const { status, requested_at, started_at, finished_at, worker_heartbeat_at, worker_activity_kind, worker_activity_at, max_experiment_minutes } = data;
+  let questionStep: WizardQuestion["step"] | undefined;
+  if (column === "owner_id" && (status === "queued" || status === "running") && data.wizard_questions) {
+    const { questions, answers } = parseWizardState({ questions: data.wizard_questions, answers: data.wizard_answers ?? {} });
+    questionStep = ([2, 3, 4] as const).find(step => Object.values(questions ?? {})
+      .some(question => question.step === step && !Object.hasOwn(answers, question.id)));
+  }
   const report = column === "owner_id" && status === "completed"
     ? await db.from("research_skill_submissions").select("claims:bundle->claims")
       .eq("owner_id", value).eq("id", assessmentId).not("completed_at", "is", null)
@@ -381,6 +392,7 @@ async function readUploadedAssessmentProgressBy(column: "owner_id" | "visibility
     if (typeof at === "string" && Number.isFinite(Date.parse(at))) milestones[stage] = at;
   }
   return { status, requested_at, started_at, finished_at, milestones,
+    ...(questionStep && { wizard_question_step: questionStep }),
     ...(needsInputs && { needs_inputs: true as const }),
     ...(isExperimentMinutes(max_experiment_minutes) && { max_experiment_minutes }),
     ...(column === "owner_id" && status === "awaiting_extension" &&

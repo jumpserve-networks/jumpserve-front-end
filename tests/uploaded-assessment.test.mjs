@@ -440,6 +440,13 @@ test('public progress shares only safe telemetry with verified viewers and priva
   let visibility = 'private';
   let status = 'running';
   let lease = leaseId;
+  const wizardQuestions = {
+    paper: { id: 'paper', step: 2, prompt: 'Which dataset did the paper use?', why: 'The paper lists two versions.',
+      claim_ids: ['C1'], experiment_ids: [] },
+    plan: { id: 'plan', step: 3, prompt: 'Which trace can we replay?', why: 'The original trace is unavailable.',
+      claim_ids: ['C1'], experiment_ids: ['E1'] },
+  };
+  const wizardAnswers = {};
   const reads = t.mock.method(globalThis, 'fetch', async input => {
     const url = new URL(input);
     if (url.pathname === '/rest/v1/research_skill_submissions') {
@@ -454,7 +461,8 @@ test('public progress shares only safe telemetry with verified viewers and priva
     const publicRead = url.searchParams.get('visibility') === 'eq.public';
     assert.equal(url.searchParams.get('select'),
       'status,requested_at,started_at,finished_at,milestones,worker_heartbeat_at,worker_activity_kind,worker_activity_at,max_experiment_minutes,last_checkpoint_saved_at,checkpoint_status' +
-      (publicRead ? '' : ',experiment_extension_requested_at,worker_summary,worker_summary_lease_id,lease_id'));
+      (publicRead ? '' : ',experiment_extension_requested_at,worker_summary,worker_summary_lease_id,lease_id' +
+        ',wizard_questions:wizard_state->questions,wizard_answers:wizard_state->answers'));
     if (publicRead) assert.equal(url.searchParams.has('owner_id'), false);
     const allowed = publicRead ? visibility === 'public' : url.searchParams.get('owner_id') === 'eq.' + uploader;
     return Response.json(allowed ? [{
@@ -462,6 +470,7 @@ test('public progress shares only safe telemetry with verified viewers and priva
       worker_heartbeat_at, worker_activity_kind: latest_activity.kind, worker_activity_at: latest_activity.at, max_experiment_minutes: 2880, raw: 'discarded',
       last_checkpoint_saved_at, checkpoint_status: 'saved', checkpoint_object: 'discarded',
       worker_summary: { ...worker_summary, raw: 'discarded' }, worker_summary_lease_id: leaseId, lease_id: lease,
+      wizard_questions: wizardQuestions, wizard_answers: wizardAnswers,
     }] : []);
   });
   assert.equal((await get(undefined, 'public')).status, 401);
@@ -473,9 +482,12 @@ test('public progress shares only safe telemetry with verified viewers and priva
     max_experiment_minutes: 2880, last_checkpoint_saved_at, checkpoint_status: 'saved' };
   const response = await get('uploader-access');
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await response.json(), { ...progress, worker_summary, worker_summary_current: true });
+  assert.deepEqual(await response.json(), { ...progress, worker_summary, worker_summary_current: true, wizard_question_step: 2 });
   lease = assessmentId;
-  assert.deepEqual(await (await get('uploader-access')).json(), { ...progress, worker_summary, worker_summary_current: false });
+  wizardAnswers.paper = { text: 'Use the first dataset version.', answered_at: started_at };
+  assert.deepEqual(await (await get('uploader-access')).json(), {
+    ...progress, worker_summary, worker_summary_current: false, wizard_question_step: 3,
+  });
   visibility = 'public';
   const publicResponse = await get('other-access', 'public');
   assert.equal(publicResponse.headers.get('cache-control'), 'private, no-store');
@@ -491,9 +503,12 @@ test('public progress shares only safe telemetry with verified viewers and priva
 test('assessment progress preserves old records when the telemetry columns have yet to be installed', async t => {
   mockSupabaseEnvironment(t);
   const existing = { status: 'running', requested_at: '2026-12-12T12:00:00Z', started_at: null, finished_at: null, milestones: {} };
-  t.mock.method(globalThis, 'fetch', async input => new URL(input).searchParams.get('select').includes('worker_heartbeat_at')
-    ? Response.json({ code: '42703', message: 'column worker_heartbeat_at does not exist' }, { status: 400 })
-    : Response.json([existing]));
+  t.mock.method(globalThis, 'fetch', async input => {
+    const select = new URL(input).searchParams.get('select');
+    const missing = ['worker_heartbeat_at', 'wizard_state', 'worker_summary'].find(column => select.includes(column));
+    return missing ? Response.json({ code: '42703', message: `column ${missing} does not exist` }, { status: 400 })
+      : Response.json([existing]);
+  });
   assert.deepEqual(await source(new Request(`${origin}/research-verification/api/assessment-source?action=progress&assessment_id=${assessmentId}`, {
     headers: { Authorization: 'Bearer uploader-access' },
   })).then(response => response.json()), { ...existing, worker_heartbeat_at: null, latest_activity: null });

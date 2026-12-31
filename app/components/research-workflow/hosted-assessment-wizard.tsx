@@ -144,7 +144,7 @@ export function HostedWizardQuestions({ assessmentId, ownerId, step, wizard, clo
   closed?: boolean;
 }) {
   const questions = Object.values(wizard.state.questions ?? {}).filter(question => question.step === step);
-  return questions.length ? <section aria-label="Questions from JumpServe" className="space-y-4">
+  return questions.length ? <section id="assessment-questions" aria-label="Questions from JumpServe" className="scroll-mt-24 space-y-4">
     <h3 className="font-semibold">Questions from JumpServe</h3>
     {questions.map(question => <QuestionChat key={question.id} assessmentId={assessmentId} ownerId={ownerId}
       question={question} answer={wizard.state.answers[question.id]} closed={closed} onAnswer={wizard.saveAnswer} />)}
