@@ -24,6 +24,7 @@ import { hostedFinalizationFile, prepareTimedHostedAssessment } from './lib/jump
 import { finalizeRetainedUploadedAssessment, validateRetainedUploadedAssessment } from './lib/jumpserve-uploaded-assessment-recovery.mjs';
 import { archiveAssessmentChatEvidence } from './lib/jumpserve-chat-evidence.mjs';
 import { AssessmentCoordinatorRequestError } from './lib/jumpserve-coordinator-api.mjs';
+import { createHostedWizardExchange } from './lib/jumpserve-hosted-wizard.mjs';
 
 const skillsDirectory = fileURLToPath(new URL('../skills/', import.meta.url));
 const runs = join(process.env.JUMPSERVE_RUNS_DIRECTORY || join(homedir(), 'jumpserve-runs'), 'uploaded-assessments');
@@ -91,7 +92,7 @@ export async function readWorkerPrimaryClaims(filename) {
   return null;
 }
 
-async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry, saveCheckpoint, saveSummary }, run) {
+async function withWorkerProgress(filename, { report, saveInventory, saveTelemetry, saveCheckpoint, saveSummary, saveWizard }, run) {
   const monitor = new AbortController();
   let inventory;
   let recorded = false;
@@ -102,7 +103,9 @@ async function withWorkerProgress(filename, { report, saveInventory, saveTelemet
   let campaignSummary;
   let pendingSummary;
   let reportedSummary;
-  const read = async () => {
+  let nextWizardSync = 0;
+  const exchangeWizard = saveWizard && createHostedWizardExchange(filename, saveWizard);
+  const read = async (final = false) => {
     const progress = await readWorkerProgress(filename).catch(() => null);
     for (const stage of progress?.stages ?? []) report(stage);
     if (!recorded) {
@@ -111,6 +114,10 @@ async function withWorkerProgress(filename, { report, saveInventory, saveTelemet
         recorded = await saveInventory(inventory).then(() => true, () => false);
         if (recorded) inventorySavedAt = new Date().toISOString();
       }
+    }
+    if (exchangeWizard && (final || Date.now() >= nextWizardSync)) {
+      await exchangeWizard().catch(() => {});
+      nextWizardSync = Date.now() + 9_000;
     }
     if (!progress) return;
     if (progress.checkpoint && progress.checkpoint.observed !== checkpointObserved && saveCheckpoint) {
@@ -153,7 +160,7 @@ async function withWorkerProgress(filename, { report, saveInventory, saveTelemet
   } finally {
     monitor.abort();
     await watch;
-    await read();
+    await read(true);
   }
   if (!recorded) throw new Error('The Generator did not save a valid primary claim checkpoint.');
   return inventory;
@@ -488,6 +495,8 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       model: null, offlineExperiments: true, persistentGenerator });
     report('provisioning');
     const activity = join(directory, 'ec2-generator', 'activity.jsonl');
+    const wizardSync = snapshot => results.syncUploadedAssessmentWizard(assessmentId, lease, snapshot, key);
+    const wizardState = checkpointed ? await wizardSync({}).catch(() => null) : null;
     const inventory = await withWorkerProgress(activity, {
       report,
       async saveInventory(claims) {
@@ -497,12 +506,13 @@ async function runAssessment(job, { lease, key, results, settings, checkRuntime,
       saveTelemetry: telemetry => results.recordUploadedAssessmentTelemetry(assessmentId, lease, telemetry, key),
       saveSummary: summary => results.recordUploadedWorkerSummary(assessmentId, lease, summary, key),
       saveCheckpoint: checkpointed ? updateCheckpoint : undefined,
+      saveWizard: wizardState ? wizardSync : undefined,
     }, () => {
       launchedWorker = true;
       return withWorkerHistory(activity, events => results.appendUploadedWorkerHistory(assessmentId, lease, events, key),
         () => workers.generate({ paper: paths.paper, paperSha256: source.sha256, output: paths.artifactDirectory,
           guidance: pinned, assessmentId, signal, authorArtifacts, assessmentMaterials, followUp: Boolean(target),
-          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline,
+          primaryClaimTracking: true, checkpointBucket, assessmentDeadline: deadline, wizardState,
           ...(continuing && { extensionBudget: job.max_experiment_minutes }) }));
     });
     report('validating');

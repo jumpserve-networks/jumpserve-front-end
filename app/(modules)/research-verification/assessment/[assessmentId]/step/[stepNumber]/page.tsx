@@ -1,5 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { AssessmentDetail } from "@/app/components/research-workflow/assessment-detail";
+import { AssessmentInputChat } from "@/app/components/research-workflow/assessment-input-chat";
+import { SavedHostedWizardQuestions } from "@/app/components/research-workflow/hosted-assessment-wizard";
 import { PublicUploadedAssessmentProgress, UploadedAssessmentProgress } from "@/app/components/research-workflow/local-assessment-upload";
 import { PaperAssessment } from "@/app/components/research-workflow/paper-assessment";
 import { PaperAssessmentSteps } from "@/app/components/research-workflow/paper-assessment-steps";
@@ -8,12 +10,12 @@ import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/s
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
 import { SkillAssessmentHeader } from "@/app/components/research-workflow/skill-assessment-header";
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
-import { assessmentMissingDependencies, type AssessmentDependency } from "@/lib/assessment-dependencies";
+import { assessmentMissingDependencies } from "@/lib/assessment-dependencies";
 import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readSharedSkillAssessment, readUploadedAssessmentRun, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
-import type { UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import type { LocalAssessmentSource, UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { loadSharedLocalPaperAssessment } from "@/lib/local-paper-assessment-server";
-import { parsePaperAssessmentStepNumber } from "@/lib/paper-assessment-wizard";
+import { parsePaperAssessmentStepNumber, type PaperAssessmentStep } from "@/lib/paper-assessment-wizard";
 import { isResearchId } from "@/lib/research-experiment-queue";
 import { researchAssessmentPath, researchAssessmentStepPath, researchSearchSuffix } from "@/lib/research-pathways";
 
@@ -22,7 +24,8 @@ export const metadata = { title: "Assessment" };
 
 const assessmentPageWidth = "mx-auto max-w-6xl px-4";
 
-async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfReady = true, uploadedRun, chatInitiallyOpen, dependencies }: {
+async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfReady = true, uploadedRun, chatInitiallyOpen,
+  current = "upload", verifiedSource }: {
   assessmentId: string;
   ownerId?: string;
   paper?: AssessmentBundle["paper"];
@@ -30,11 +33,12 @@ async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfR
   pdfReady?: boolean;
   uploadedRun: { status: UploadedAssessmentStatus; followUp: boolean } | null | undefined;
   chatInitiallyOpen: boolean;
-  dependencies: AssessmentDependency[];
+  current?: PaperAssessmentStep;
+  verifiedSource?: LocalAssessmentSource | null;
 }) {
   const path = researchAssessmentPath(assessmentId);
   if (!ownerId && !paper) await requireGoogleUser(researchAssessmentStepPath(assessmentId, "upload"));
-  if (ownerId && !uploadedRun && !paper) {
+  if (current === "upload" && ownerId && !uploadedRun && !paper) {
     const progress = await readPublicUploadedAssessmentProgress(assessmentId).catch(() => null);
     if (progress) {
       const title = await readPublicInProgressPaperTitle(assessmentId).catch(() => null);
@@ -45,20 +49,17 @@ async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfR
       </main>;
     }
   }
-  const source = ownerId && !uploadedRun && !paper ? await readLocalAssessmentSource(ownerId, assessmentId).catch(() => undefined) : null;
+  const source = verifiedSource !== undefined ? verifiedSource
+    : ownerId && !uploadedRun && !paper ? await readLocalAssessmentSource(ownerId, assessmentId).catch(() => undefined) : null;
   const unavailable = uploadedRun === undefined || source === undefined;
   const paperHeader = paper && { title: paper.title, authors: paper.authors, domain: paper.domain, url: paper.url };
-  const pdfHref = paper?.pdf_copy && pdfReady ? `${path}/paper` : undefined;
-  const materials = ownerId && dependencies.length
-    ? await assessmentMaterialsContext(ownerId, assessmentId, true).catch(() => null) : null;
+  const pdfHref = (paper?.pdf_copy && pdfReady) || (!paper && (source || uploadedRun)) ? `${path}/paper` : undefined;
 
   return <main className={`${assessmentPageWidth} space-y-7 ${shared ? "py-6" : "py-8"}`} data-testid="assessment-detail">
     <meta name="robots" content="noindex, nofollow" />
     {ownerId && (uploadedRun || !paper) ? <UploadedAssessmentProgress key={assessmentId} assessmentId={assessmentId} ownerId={ownerId}
       source={source ?? null} status={uploadedRun?.status ?? null} followUp={uploadedRun?.followUp} unavailable={unavailable} hosted={uploadedAssessmentStartsEnabled()}
-      paper={paperHeader} pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen}
-      {...(dependencies.length ? { dependencyWait: { claims: dependencies,
-        canProvide: Boolean(materials?.available && uploadedAssessmentStartsEnabled()), followUpId: materials?.followUpId } } : {})} /> : paperHeader ? <>
+      paper={paperHeader} pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} current={current} /> : paperHeader ? <>
       <PaperAssessmentSteps path={path} assessment implementation execution results />
       <SkillAssessmentHeader paper={paperHeader} assessmentId={assessmentId} step="upload" pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} />
       <section aria-label="Assessment progress" className="content-panel max-w-3xl rounded-xl border p-6">
@@ -92,28 +93,39 @@ export default async function AssessmentStepPage({ params, searchParams }: {
   const [privateSkill, uploadedRun] = await Promise.all([
     user && !sharedSkill?.paper.pdf_copy
       ? readCompletedSkillAssessment(user.id, assessmentId, Boolean(sharedSkill)).catch(() => null) : null,
-    current === "upload" && user ? readUploadedAssessmentRun(user.id, assessmentId).catch(() => undefined) : null,
+    user ? readUploadedAssessmentRun(user.id, assessmentId).catch(() => undefined) : null,
   ]);
   const bundle = privateSkill?.owner ? privateSkill.bundle : sharedSkill ?? privateSkill?.bundle;
-  const dependencies = user && bundle?.claims?.length ? assessmentMissingDependencies(bundle) : [];
-  const ownRun = current !== "upload" && user && dependencies.length
-    ? await readUploadedAssessmentRun(user.id, assessmentId).catch(() => undefined) : uploadedRun;
-  const waitingForDependencies = ownRun?.status === "completed" && dependencies.length > 0;
-  if (waitingForDependencies && current !== "upload") {
-    redirect(researchAssessmentStepPath(assessmentId, "upload") +
-      researchSearchSuffix(chatInitiallyOpen ? { ...query, chat: "1" } : query));
-  }
   if (current === "upload") return AssessmentUploadStep({
     assessmentId, ownerId: user?.id, paper: bundle?.paper, shared: Boolean(sharedSkill), pdfReady: privateSkill?.pdfReady, uploadedRun, chatInitiallyOpen,
-    dependencies: waitingForDependencies ? dependencies : [],
   });
+  if (user && !bundle) {
+    const verifiedSource = !uploadedRun && current === "breakdown"
+      ? await readLocalAssessmentSource(user.id, assessmentId).catch(() => null) : null;
+    if (uploadedRun || verifiedSource) {
+      if (current === "results" && uploadedRun?.status !== "completed") {
+        redirect(researchAssessmentStepPath(assessmentId, "execution") + researchSearchSuffix(query));
+      }
+      return AssessmentUploadStep({ assessmentId, ownerId: user.id, current, shared: false, uploadedRun, verifiedSource, chatInitiallyOpen });
+    }
+  }
   if (bundle) {
     const materials = current === "results" && user && privateSkill?.owner && uploadedAssessmentStartsEnabled()
       ? await assessmentMaterialsContext(user.id, assessmentId).catch(() => null) : null;
+    const dependencies = current === "execution" && user && uploadedRun?.status === "completed" ? assessmentMissingDependencies(bundle) : [];
+    const followUpMaterials = user && dependencies.length && uploadedAssessmentStartsEnabled()
+      ? await assessmentMaterialsContext(user.id, assessmentId, true).catch(() => null) : null;
+    const ownerContent = user && uploadedRun && current !== "results" ? <>
+      <SavedHostedWizardQuestions assessmentId={assessmentId} ownerId={user.id}
+        step={current === "breakdown" ? 2 : current === "implementation" ? 3 : 4} />
+      {dependencies.map(claim => <AssessmentInputChat key={claim.id} assessmentId={assessmentId} ownerId={user.id}
+        claims={[claim]} canProvide={Boolean(followUpMaterials?.available)} followUpId={followUpMaterials?.followUpId} />)}
+    </> : null;
     return <main className={`${assessmentPageWidth} ${sharedSkill ? "py-6" : "py-8"}`} data-testid="assessment-detail">
       {!sharedSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
       <SkillAssessment bundle={bundle} assessmentId={assessmentId} current={current} query={query} pdfReady={privateSkill?.pdfReady}
-        chatInitiallyOpen={chatInitiallyOpen} {...(materials?.available && user ? { materialsOwner: { assessmentId, ownerId: user.id } } : {})} />
+        chatInitiallyOpen={chatInitiallyOpen} {...(ownerContent && { ownerContent })}
+        {...(materials?.available && user ? { materialsOwner: { assessmentId, ownerId: user.id } } : {})} />
     </main>;
   }
   const local = gap ? { status: "absent" as const } : await loadSharedLocalPaperAssessment(assessmentId);

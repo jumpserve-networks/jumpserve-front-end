@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -23,7 +23,11 @@ function OutcomeBadge({ outcome }: { outcome: AssessmentClaimOutcome }) {
   return <Badge variant="outline" className={outcomeStyle[outcome]}>{skillClaimOutcomeLabel[outcome]}</Badge>;
 }
 
-export function AnnotatedPaper({ annotations, pdfHref }: { annotations: ClaimAnnotation[]; pdfHref: string }) {
+export function AnnotatedPaper({ annotations, pdfHref, mode = "results" }: {
+  annotations: ClaimAnnotation[];
+  pdfHref: string;
+  mode?: "claims" | "results";
+}) {
   const id = useId();
   const pdf = usePaperPdf();
 
@@ -31,14 +35,15 @@ export function AnnotatedPaper({ annotations, pdfHref }: { annotations: ClaimAnn
     <h3 id={`${id}-title`} className="font-semibold">Annotated paper</h3>
     {pdf === null ? <p role="status" className="text-sm text-muted-foreground">The source PDF could not be displayed. <a
       className="text-primary underline underline-offset-4" href={pdfHref}>Download source PDF</a></p>
-      : pdf ? <PaperPages annotations={annotations} pageCount={pdf.numPages} />
+      : pdf ? <PaperPages annotations={annotations} pageCount={pdf.numPages} showOutcomes={mode === "results"} />
         : <p role="status" className="text-sm text-muted-foreground">Loading source PDF…</p>}
   </section>;
 }
 
-function PaperPages({ annotations, pageCount }: { annotations: ClaimAnnotation[]; pageCount: number }) {
+function PaperPages({ annotations, pageCount, showOutcomes }: { annotations: ClaimAnnotation[]; pageCount: number; showOutcomes: boolean }) {
   const id = useId();
   const note = useRef<HTMLDivElement>(null);
+  const handledLink = useRef("");
   const ordered = [...annotations].sort((left, right) => left.page - right.page);
   const initialPage = ordered.find(annotation => annotation.page >= 1 && annotation.page <= pageCount)?.page ?? 1;
   const [page, setPage] = useState(initialPage);
@@ -51,6 +56,28 @@ function PaperPages({ annotations, pageCount }: { annotations: ClaimAnnotation[]
   const visible = ordered.filter(annotation => !filter || annotation.outcome === filter);
   const pageNotes = visible.filter(annotation => annotation.page === page);
   const active = visible.find(annotation => annotation.id === selection) ?? pageNotes[0];
+
+  useEffect(() => {
+    if (showOutcomes) return;
+    function openLinkedClaim() {
+      const hash = window.location.hash;
+      if (hash === handledLink.current) return;
+      const claim = annotations.find(annotation => `#pdf-claim-${annotation.id}` === hash);
+      if (!hash.startsWith("#pdf-claim-")) handledLink.current = "";
+      if (!claim || claim.page < 1 || claim.page > pageCount) return;
+      handledLink.current = hash;
+      setPage(claim.page);
+      setPageInput(String(claim.page));
+      setSelection(claim.id);
+      note.current?.focus();
+    }
+    const scheduled = window.requestAnimationFrame(openLinkedClaim);
+    window.addEventListener("hashchange", openLinkedClaim);
+    return () => {
+      window.cancelAnimationFrame(scheduled);
+      window.removeEventListener("hashchange", openLinkedClaim);
+    };
+  }, [annotations, pageCount, showOutcomes]);
 
   function openPage(next: number) {
     if (!Number.isInteger(next) || next < 1 || next > pageCount) return;
@@ -85,9 +112,9 @@ function PaperPages({ annotations, pageCount }: { annotations: ClaimAnnotation[]
           {pageNotes.length ? <ul className="flex flex-wrap gap-1.5">
             {pageNotes.map(annotation => <li key={annotation.id}>
               <Button type="button" variant={active?.id === annotation.id ? "secondary" : "outline"} size="sm"
-                className={outcomeStyle[annotation.outcome]} aria-pressed={active?.id === annotation.id} aria-controls={`${id}-annotation`}
+                className={showOutcomes ? outcomeStyle[annotation.outcome] : undefined} aria-pressed={active?.id === annotation.id} aria-controls={`${id}-annotation`}
                 onClick={() => { selectAnnotation(annotation); note.current?.focus(); }}>
-                {annotation.id} · {skillClaimOutcomeLabel[annotation.outcome]}
+                {showOutcomes ? `${annotation.id} · ${skillClaimOutcomeLabel[annotation.outcome]}` : `Claim ${annotation.id}`}
               </Button>
             </li>)}
           </ul> : <p className="text-xs text-muted-foreground">{filter ? "No matching annotations on this page." : "No claim annotations on this page."}</p>}
@@ -104,10 +131,10 @@ function PaperPages({ annotations, pageCount }: { annotations: ClaimAnnotation[]
         {active ? <>
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-sm font-semibold">Claim {active.id} · PDF page {active.page}</h4>
-            <OutcomeBadge outcome={active.outcome} />
+            {showOutcomes ? <OutcomeBadge outcome={active.outcome} /> : null}
           </div>
           <p className="whitespace-pre-wrap text-sm font-medium">{active.claim}</p>
-          <p className="whitespace-pre-wrap text-sm text-muted-foreground">{active.finding}</p>
+          {active.finding ? <p className="whitespace-pre-wrap text-sm text-muted-foreground">{active.finding}</p> : null}
           {active.page < 1 || active.page > pageCount ? <p className="text-xs text-muted-foreground">The recorded page is outside this PDF.</p> : null}
           {active.criterion ? <details className="text-xs">
             <summary className="cursor-pointer font-medium">Decision rule</summary>
@@ -119,9 +146,9 @@ function PaperPages({ annotations, pageCount }: { annotations: ClaimAnnotation[]
         </> : null}
       </div>
       {ordered.length ? <div className="space-y-2">
-        <p className="text-sm font-medium">Claim outcomes</p>
-        <ResearchSelect label="Filter claims by outcome" value={filter} onChange={value => { setFilter(value); setSelection(undefined); }}
-          options={[{ value: "", label: "All outcomes" }, ...Object.entries(skillClaimOutcomeLabel).map(([value, label]) => ({ value, label }))]} />
+        <p className="text-sm font-medium">{showOutcomes ? "Claim outcomes" : "Claims in the paper"}</p>
+        {showOutcomes ? <ResearchSelect label="Filter claims by outcome" value={filter} onChange={value => { setFilter(value); setSelection(undefined); }}
+          options={[{ value: "", label: "All outcomes" }, ...Object.entries(skillClaimOutcomeLabel).map(([value, label]) => ({ value, label }))]} /> : null}
         {visible.length ? <ul className="max-h-64 divide-y overflow-auto rounded-md border">
           {visible.map(annotation => <li key={annotation.id}>
             <Button type="button" variant="ghost" aria-pressed={active?.id === annotation.id} aria-controls={`${id}-annotation`}
@@ -130,11 +157,11 @@ function PaperPages({ annotations, pageCount }: { annotations: ClaimAnnotation[]
                 <span className="block text-xs text-muted-foreground">{annotation.id} · PDF page {annotation.page}</span>
                 <span className="line-clamp-2">{annotation.claim}</span>
               </span>
-              <OutcomeBadge outcome={annotation.outcome} />
+              {showOutcomes ? <OutcomeBadge outcome={annotation.outcome} /> : null}
             </Button>
           </li>)}
         </ul> : <p role="status" className="text-xs text-muted-foreground">No claims have this outcome.</p>}
-      </div> : <p className="text-sm text-muted-foreground">No claim outcomes were recorded.</p>}
+      </div> : <p className="text-sm text-muted-foreground">{showOutcomes ? "No claim outcomes were recorded." : "Claim annotations appear as JumpServe reads the paper."}</p>}
     </aside>
   </div>;
 }

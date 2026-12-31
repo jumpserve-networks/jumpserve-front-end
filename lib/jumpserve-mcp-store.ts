@@ -258,6 +258,37 @@ export async function readUploadedAssessmentStatus(owner: string, assessmentId: 
   return (await readUploadedAssessmentRun(owner, assessmentId))?.status ?? null;
 }
 
+export async function readHostedAssessmentWizard(owner: string, assessmentId: string) {
+  const db = await serviceDatabase();
+  const run = await db.from("research_uploaded_assessment_runs").select("wizard_state")
+    .eq("owner_id", owner).eq("assessment_id", assessmentId).maybeSingle();
+  if (run.error && run.error.code !== "42703") throw new Error("JumpServe could not load the assessment wizard.");
+  if (run.error ? !await readUploadedAssessmentRun(owner, assessmentId) : !run.data) return null;
+  const claims = await db.from("research_uploaded_assessment_claims")
+    .select("id:claim_id,page,claim,scope,criterion").eq("assessment_id", assessmentId)
+    .order("page").order("claim_id").limit(100);
+  if (claims.error && claims.error.code !== "42P01") throw new Error("JumpServe could not load the assessment claims.");
+  return { state: run.data?.wizard_state, claims: claims.data ?? [] };
+}
+
+export async function syncHostedAssessmentWizard(assessmentId: string, lease: string, snapshot: object) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_sync_uploaded_assessment_wizard", {
+    p_assessment: assessmentId, p_lease: lease, p_snapshot: snapshot,
+  });
+  if (error) throw new Error("JumpServe could not synchronize the assessment wizard.");
+  return data;
+}
+
+export async function answerHostedAssessmentQuestion(owner: string, assessmentId: string, questionId: string, text: string | null) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("research_answer_uploaded_assessment_question", {
+    p_owner: owner, p_assessment: assessmentId, p_question: questionId, p_text: text,
+  });
+  if (error) throw new Error("JumpServe could not save the reply.");
+  return data;
+}
+
 export function readUploadedAssessmentProgress(owner: string, assessmentId: string) {
   return readUploadedAssessmentProgressBy("owner_id", owner, assessmentId);
 }

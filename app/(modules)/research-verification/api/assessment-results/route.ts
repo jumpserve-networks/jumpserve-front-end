@@ -1,7 +1,9 @@
 import { prepareAssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { verifyAssessmentCoordinatorRequest } from "@/lib/assessment-coordinator-auth";
 import { PrimaryClaimError } from "@/lib/assessment-primary-claims";
+import { parseWizardSnapshot, parseWizardState, WIZARD_SNAPSHOT_LIMIT } from "@/lib/hosted-assessment-wizard";
 import { prepareCoachReport } from "@/lib/jumpserve-coach";
+import { syncHostedAssessmentWizard } from "@/lib/jumpserve-mcp-store";
 import { BoundedBodyError, isOpaqueCredential, mcpConfig, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
 import { appendUploadedWorkerHistory, archiveUploadedRunEvidence, canCoordinateUploadedAssessments, claimUploadedAssessment, claimUploadedFinalization, connectorActor, failUploadedAssessment, finishUploadedAssessment, getSkillInstructions, oldestUnstartedAssessmentSeconds, previewAssessment, readLocalAssessmentSource, recordUploadedAssessmentMilestone, recordUploadedAssessmentTelemetry, recordUploadedPrimaryClaims, recordUploadedWorkerSummary, requestUploadedAssessmentExtension, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, updateUploadedCheckpoint, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
 import { isVerifierVersion, MAX_VERIFIER_REQUEST_BYTES, prepareVerifierResult } from "@/lib/jumpserve-verification";
@@ -21,7 +23,7 @@ const leaseOperations = new Set([
   "claim_uploaded_assessment", "claim_uploaded_finalization", "finish_uploaded_assessment",
   "fail_uploaded_assessment", "record_uploaded_assessment_milestone", "record_uploaded_assessment_telemetry",
   "record_uploaded_primary_claims", "record_uploaded_worker_summary", "append_uploaded_worker_history",
-  "update_uploaded_checkpoint", "request_uploaded_time_extension",
+  "update_uploaded_checkpoint", "request_uploaded_time_extension", "sync_uploaded_assessment_wizard",
 ]);
 
 export async function POST(request: Request) {
@@ -90,6 +92,14 @@ export async function POST(request: Request) {
         return reply({ error: "Coordinator access is required." }, 403);
       }
       if (!isResearchId(lease_id)) return reply({ error: "A valid lease ID is required." }, 400);
+      if (action === "sync_uploaded_assessment_wizard" && fields === "action,assessment_id,lease_id,snapshot") {
+        const snapshot = parseWizardSnapshot(input.snapshot);
+        if (!isResearchId(assessment_id) || !snapshot || Buffer.byteLength(JSON.stringify(snapshot)) > WIZARD_SNAPSHOT_LIMIT) {
+          return reply({ error: "Invalid assessment wizard update." }, 400);
+        }
+        const state = await syncHostedAssessmentWizard(assessment_id, lease_id, snapshot);
+        return state ? reply({ state: parseWizardState(state) }) : reply({ error: "The assessment lease is unavailable." }, 409);
+      }
       if (action === "claim_uploaded_assessment" && fields === "action,lease_id") {
         return reply({ job: await claimUploadedAssessment(lease_id) });
       }

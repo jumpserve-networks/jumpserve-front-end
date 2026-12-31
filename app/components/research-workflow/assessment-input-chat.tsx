@@ -10,7 +10,7 @@ import { MAX_CLARIFICATION_LENGTH, MAX_MATERIAL_BYTES, MAX_MATERIAL_CLAIMS } fro
 import { localAssessmentSourcePage } from "@/lib/local-assessment-source";
 import { AssessmentFollowUpClaims, useAssessmentFollowUp } from "./assessment-follow-up";
 
-export type PendingAssessmentInputs = { claims: AssessmentDependency[]; canProvide: boolean; followUpId?: string };
+type PendingAssessmentInputs = { claims: AssessmentDependency[]; canProvide: boolean; followUpId?: string };
 
 type InputReply = { note: string; fileName?: string };
 

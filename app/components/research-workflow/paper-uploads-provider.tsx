@@ -15,7 +15,7 @@ import { PaperWorkManager } from "@/lib/paper-work-manager";
 import { paperWorkStatus, advancePaperReviews } from "@/lib/paper-work-client";
 import { PaperWorkScope, PaperWorkNotices } from "./paper-work-provider";
 import { requireAccessToken } from "@/lib/browser-auth";
-import { fetchUploadedAssessmentProgress, localAssessmentSourcePage, readUploadedPaperTitle, uploadedAssessmentStages, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { fetchUploadedAssessmentProgress, readUploadedPaperTitle, uploadedAssessmentStages, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 
 const Context = createContext<PaperUploadManager | null>(null);
 type UploadedPaper = {
@@ -128,6 +128,8 @@ function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
   const stage = run.status === "running" && run.progress
     ? uploadedAssessmentWorkerSteps(run.progress).at(-1)?.label : undefined;
   const Icon = unavailable || needsInputs ? CircleAlert : pending ? LoaderCircle : completed ? CheckCircle2 : CircleAlert;
+  const destination = transfer && !run.source ? "upload" : needsInputs || run.status === "awaiting_extension" ? "execution"
+    : pending || completed ? "breakdown" : "upload";
   return <article data-uploaded-assessment-notice={run.assessmentId} aria-atomic="true" className="content-panel space-y-2 rounded-xl border border-primary/40 bg-card p-4 text-card-foreground shadow-lg">
     <div className="flex items-start justify-between gap-3">
       <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
@@ -141,7 +143,7 @@ function UploadedAssessmentNotice({ run, onDismiss, onViewProgress }: {
     {paperTitle ? <p className="break-words text-sm font-medium">{paperTitle}</p> : null}
     {stage || !unavailable ? <p className="text-sm text-muted-foreground">{stage ?? description}</p> : null}
     {unavailable ? <p className="text-sm text-muted-foreground">Status is temporarily unavailable. Retrying…</p> : null}
-    <Link prefetch={false} href={completed && !needsInputs ? researchAssessmentStepPath(run.assessmentId, "breakdown") : localAssessmentSourcePage(run.assessmentId)}
+    <Link prefetch={false} href={researchAssessmentStepPath(run.assessmentId, destination)}
       scroll={pending ? false : undefined} onClick={completed ? onDismiss : pending ? event => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         if (event.currentTarget.pathname === window.location.pathname) event.preventDefault();

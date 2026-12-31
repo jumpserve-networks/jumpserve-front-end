@@ -652,12 +652,31 @@ def run_checkpointed_worker(argv, command, stage, instance, remaining):
             exchange.publish_catalog()
             exchange.reopen_deferred_requests()
 
+        wizard_version = None
+
+        def publish_wizard_answers():
+            nonlocal wizard_version
+            wizard = stage / "assessment-wizard-answers.json"
+            with suppress(OSError, subprocess.TimeoutExpired):
+                with wizard.open("rb") as stream:
+                    answers = stream.read(1_400_001)
+                if 0 < len(answers) <= 1_400_000:
+                    version = sha256(answers).digest()
+                    if version != wizard_version:
+                        install = (f"cd {REMOTE}/case/checkpoint-control && umask 077 && "
+                                   "cat > .assessment-wizard-answers.tmp && "
+                                   "mv -f .assessment-wizard-answers.tmp assessment-wizard-answers.json")
+                        if ssh_command(argv, install, min(5, remaining()), data=answers) == 0:
+                            wizard_version = version
+
         def service():
             if exchange:
                 exchange.poll()
+            publish_wizard_answers()
             sync.save()
 
         try:
+            publish_wizard_answers()
             with (stage / "activity.jsonl").open("ab") as activity:
                 status = run_detached_worker(argv, command, activity, remaining, service)
         except (checkpoint.CheckpointError, RuntimeError, OSError):
