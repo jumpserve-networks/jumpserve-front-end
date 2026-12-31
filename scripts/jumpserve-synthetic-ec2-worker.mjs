@@ -53,6 +53,7 @@ async function main() {
         throw new Error('Durable checkpoints require a fixed assessment deadline and claim tracking.');
       }
       input.checkpointControl = join(review.caseDirectory, 'checkpoint-control');
+      input.wizardEnabled = job.wizardEnabled === true;
       input.durableCheckpoint = join(review.caseDirectory, 'hosted-checkpoint');
       input.assessmentDeadline = job.assessmentDeadline;
       if (job.extensionBudget !== undefined) {

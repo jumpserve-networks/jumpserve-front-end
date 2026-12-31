@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BATCH_SKILLS, batchCasePaths, PaperAssessmentError } from './jumpserve-synthetic-worker-inputs.mjs';
 import { containerCodexSession } from './jumpserve-synthetic-containers.mjs';
+import { wizardAnswersFile } from './jumpserve-hosted-wizard.mjs';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const launcher = join(scripts, 'jumpserve-synthetic-ec2.py');
@@ -33,10 +34,10 @@ async function stageHostedAssessmentValidators(payload) {
   const workerScripts = join(payload, 'scripts', 'lib');
   await mkdir(workerScripts, { recursive: true, mode: 0o700 });
   for (const name of ['register-typescript.mjs', 'jumpserve-activity-lines.mjs', 'jumpserve-primary-claim-file.mjs',
-    'jumpserve-hosted-assessment-handoff.mjs', 'jumpserve-hosted-claim-continuation.mjs']) {
+    'jumpserve-hosted-assessment-handoff.mjs', 'jumpserve-hosted-claim-continuation.mjs', 'jumpserve-hosted-wizard.mjs']) {
     await copyFile(join(scripts, 'lib', name), join(workerScripts, name));
   }
-  for (const name of ['assessment-dependencies.ts', 'assessment-execution-time.ts', 'assessment-primary-claims.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
+  for (const name of ['assessment-dependencies.ts', 'assessment-execution-time.ts', 'assessment-primary-claims.ts', 'hosted-assessment-wizard.ts', 'jumpserve-assessment-bundle.ts', 'paper-breakdown-evidence.ts',
     'paper-detail-dependencies.ts', 'paper-field-limits.ts', 'platform-worker-heartbeat.ts', 'research-paper-breakdown.ts',
     'uploaded-worker-summary.ts']) {
     await copyFile(join(scripts, '..', 'lib', name), join(payload, 'lib', name));
@@ -134,6 +135,10 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
     const isVerifier = role === 'verifier';
     const stageTimeoutMs = isVerifier ? timeoutMs : generatorTimeoutMs;
     await mkdir(stageDirectory, { mode: 0o700 });
+    if (input.wizardState) {
+      await writeFile(join(stageDirectory, wizardAnswersFile), JSON.stringify(input.wizardState), { flag: 'wx', mode: 0o600 })
+        .catch(error => { if (error.code !== 'EEXIST') throw error; });
+    }
     await mkdir(isVerifier ? staged.output : staged.artifactDirectory, { recursive: true, mode: 0o700 });
     await mkdir(join(payload, 'lib'), { mode: 0o700 });
     await mkdir(join(payload, 'skills'), { mode: 0o700 });
@@ -183,6 +188,7 @@ export function createEc2Workers({ settings, snapshot, workflowFiles, timeoutMs,
         ...(offlineExperiments && workerAuth && persistentGenerator && !isVerifier ? { persistentGenerator: true } : {}),
         ...(offlineExperiments && settings.instanceType === 'c8i.large' ? { acceleratedTestbed: true } : {}),
         ...(input.primaryClaimTracking ? { primaryClaimTracking: true } : {}),
+        ...(input.wizardState ? { wizardEnabled: true } : {}),
         ...(input.checkpointBucket ? { assessmentDeadline: input.assessmentDeadline, durableCheckpoints: true,
           ...(input.extensionBudget && { extensionBudget: input.extensionBudget }) } : {}),
         ...(input.authorArtifacts ? { authorArtifacts: true } : {}),

@@ -310,6 +310,22 @@ Apply `202612210001_jumpserve_uploaded_worker_history.sql` before releasing the
 site and coordinator that write and read the history. Earlier runs retain
 their existing milestones and summaries.
 
+### Hosted assessment steps and owner questions
+
+After the PDF is verified, the upload opens Step 2. Its PDF annotations use the
+page-cited primary claim inventory. Step 3 shows the validated experiment
+protocol and the claims it tests. Step 4 shows worker activity, trial progress,
+and time extension decisions. The owner can remain on a step while the worker
+advances. Step 5 shows the saved results.
+
+Apply `202612310001_jumpserve_hosted_assessment_wizard.sql` before releasing the
+site and coordinator for these steps. The coordinator publishes bounded stage
+updates under the active assessment lease. Signed-in owners answer each
+question separately. Replies are saved to the same assessment and delivered to
+the isolated worker through its read-only checkpoint control directory. Workers
+reuse replies across restarts, continue independent tests, and record the
+limits of any comparison still missing inputs when the authorized time ends.
+
 ### Live AWS experiments for uploaded assessments
 
 Install `assessment-hosted-aws-access.json` from the infrastructure repository
@@ -348,7 +364,7 @@ was checkpointed, the coordinator can retry validation and saving without a
 replacement worker. It makes up to three attempts under the same deadline.
 
 If available time prevents an eligible experiment from finishing, the
-coordinator can pause a checkpointed run after verifying teardown. Step 1 asks
+coordinator can pause a checkpointed run after verifying teardown. Step 4 asks
 the uploader to grant additional minutes or finish with saved evidence. The
 approved time starts with the next lease and adds to the total maximum of 48
 hours. The same assessment, frozen protocol, and retained observations carry

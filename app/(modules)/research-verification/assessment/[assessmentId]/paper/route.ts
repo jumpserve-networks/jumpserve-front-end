@@ -1,5 +1,5 @@
 import { getGoogleUser } from "@/lib/auth";
-import { assessmentPdfDownload } from "@/lib/jumpserve-mcp-store";
+import { assessmentPdfDownload, localAssessmentSourceDownload } from "@/lib/jumpserve-mcp-store";
 import { isResearchId } from "@/lib/research-experiment-queue";
 
 export const runtime = "nodejs";
@@ -10,5 +10,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ ass
   const shared = await assessmentPdfDownload(assessmentId);
   if (shared.status !== 404) return shared;
   const owner = await getGoogleUser();
-  return owner ? assessmentPdfDownload(assessmentId, owner.id) : shared;
+  if (!owner) return shared;
+  const attachment = await assessmentPdfDownload(assessmentId, owner.id);
+  if (attachment.status !== 404) return attachment;
+  const source = await localAssessmentSourceDownload(owner.id, assessmentId).catch(() => null);
+  return source ? new Response(null, { status: 303, headers: {
+    "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", Location: source,
+  } }) : attachment;
 }

@@ -96,7 +96,8 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
         </ol> : null}
         {showCommands && experiment.cleanup ? <SharedCommands label="Cleanup commands" commands={experiment.cleanup} /> : null}
       </>;
-      return <li key={experiment.id ? `id:${experiment.id}` : number}>
+      return <li key={experiment.id ? `id:${experiment.id}` : number} id={experiment.id ? `experiment-${experiment.id}` : undefined}
+        className="scroll-mt-24">
         <section aria-labelledby={titleId} className="min-w-0 space-y-3 border-t py-3">
           <details open className="space-y-3">
             <summary id={titleId} className="scroll-mt-24 cursor-pointer text-base font-semibold">{title}</summary>

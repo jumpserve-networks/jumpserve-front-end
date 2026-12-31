@@ -37,6 +37,7 @@ const hooks=registerHooks({resolve(specifier,context,next){return replacements[s
 const {PaperUploadsProvider,usePaperUploads}=await import('../app/components/research-workflow/paper-uploads-provider.tsx');
 const {LocalAssessmentUpload,PublicUploadedAssessmentProgress,UploadedAssessmentProgress}=await import('../app/components/research-workflow/local-assessment-upload.tsx');
 const {AssessmentMaterialsDrawer}=await import('../app/components/research-workflow/assessment-materials-drawer.tsx');
+const {AssessmentInputChat}=await import('../app/components/research-workflow/assessment-input-chat.tsx');
 hooks.deregister();
 let uploads,requests;
 beforeEach(()=>{uploads=[];requests=[];globalThis.__uploadPreferences={userId:'synthetic-owner'};globalThis.__uploadRequest=(...args)=>requests.push(args);globalThis.__uploadClient={storage:{from:bucket=>({uploadToSignedUrl:async(...args)=>{uploads.push([bucket,...args]);return{error:null};}})}};});afterEach(cleanup);
@@ -163,7 +164,7 @@ for (const visibility of ['public', 'private']) test(`new assessments with optio
  assert.equal(requests.at(-1).max_experiment_minutes, 60);
  assert.equal(requests.at(-1).source_id, requests[0].assessment_id);
  assert.equal(requests.at(-1).assessment_id, requests[0].assessment_id);
- assert.deepEqual(destinations, [`/research-verification/assessment/${requests[0].assessment_id}/step/1`]);
+ assert.deepEqual(destinations, [`/research-verification/assessment/${requests[0].assessment_id}/step/2`]);
 });
 const show=()=>render(React.createElement(PaperUploadsProvider,{},React.createElement(Consumer)));
 function Consumer(){const context=usePaperUploads();return React.createElement('p',{},context.signedIn?'Owner context':'Logged out context');}
@@ -200,7 +201,7 @@ test('unavailable local storage still starts the owner-bound provider and anonym
  const original=Object.getOwnPropertyDescriptor(window,'localStorage');Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new Error('Browser storage disabled');}});t.after(()=>Object.defineProperty(window,'localStorage',original));globalThis.__uploadPreferences=null;show();assert.deepEqual(manager().calls.find(call=>call[0]==='start'),['start',undefined]);await manager().request('/public-projection');assert.equal(requests.at(-1)[2],undefined);
 });
 
-test('a hosted upload opens Step 1 before queueing finishes and keeps the timeline after completion', async t => {
+test('a verified upload opens Step 2 before queueing finishes and keeps the timeline after completion', async t => {
  const ownerId = globalThis.__uploadPreferences.userId;
  const file = new File(['%PDF-1.4\nFixture\n%%EOF'], 'sample.pdf', {type:'application/pdf'});
  const OriginalFormData = globalThis.FormData;
@@ -301,7 +302,7 @@ test('a hosted upload opens Step 1 before queueing finishes and keeps the timeli
  await act(async () => fireEvent.submit(form));
  await screen.findByText('Queuing assessmentâ€¦');
  assert.equal(screen.queryByText('Assessment queued'), null);
- const progressPath = '/research-verification/assessment/'+assessmentId+'/step/1';
+ const progressPath = '/research-verification/assessment/'+assessmentId+'/step/2';
  assert.deepEqual(destinations, [progressPath]);
  const progressLink = screen.getByRole('link', {name:'View progress'});
  assert.equal(progressLink.getAttribute('href'), progressPath);
@@ -511,6 +512,126 @@ test('opening Step 1 for an already completed assessment shows its history witho
  assert.equal(Boolean(screen.queryByRole('complementary', { name: 'Paper notifications' })), false);
 });
 
+test('Step 1 submits the extra time selected on the slider within the remaining limit', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const requestedAt = '2026-12-15T12:05:00Z';
+ const decisions = [];
+ globalThis.__uploadRouter = { refresh() {} };
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   if (options?.method === 'POST') {
+     assert.equal(path, '/research-verification/api/assessment-source');
+     assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+     decisions.push(JSON.parse(options.body));
+     return Response.json({ status: 'accepted' });
+   }
+   if (String(path).includes('action=progress')) {
+     return Response.json({
+       status: 'awaiting_extension', requested_at: '2026-12-13T13:00:00Z', milestones: {},
+       max_experiment_minutes: 2825, experiment_extension_requested_at: requestedAt,
+     });
+   }
+   return Response.json({ entries: [], hasMore: false, page: 0 });
+ });
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+   assessmentId, ownerId, status: 'awaiting_extension', hosted: true, paper: { title: 'Paused paper' },
+ })));
+ const extension = within(await screen.findByRole('region', { name: 'Extend the experiment time?' }));
+ const slider = extension.getByRole('slider', { name: 'Additional experiment time' });
+ assert.equal(slider.value, '30');
+ assert.equal(slider.getAttribute('aria-valuetext'), '30 minutes');
+ assert.equal(slider.min, '1');
+ assert.equal(slider.max, '55');
+ fireEvent.change(slider, { target: { value: '55' } });
+ assert.equal(slider.getAttribute('aria-valuetext'), '55 minutes');
+ assert.equal(decisions.length, 0);
+ await act(async () => fireEvent.click(extension.getByRole('button', { name: 'Extend time' })));
+ assert.deepEqual(decisions, [{
+   action: 'answer_time_extension', assessment_id: assessmentId, requested_at: requestedAt, additional_minutes: 55,
+ }]);
+ assert.ok(extension.getByText('Decision saved. Waiting for a worker.'));
+ assert.equal(slider.disabled, true);
+});
+
+test('each hosted wizard question has its own reply and progress stays on the current step', async t => {
+ const assessmentId = '11111111-1111-4111-8111-111111111111';
+ const ownerId = globalThis.__uploadPreferences.userId;
+ const askedAt = '2026-12-31T12:00:00Z';
+ const questions = {
+   'paper-setup': { id: 'paper-setup', step: 2, prompt: 'Which version was evaluated?', why: 'The version identifies the right result.',
+     claim_ids: ['C1'], experiment_ids: [] },
+   'paper-control': { id: 'paper-control', step: 2, prompt: 'What was the control?', why: 'The paper omits the baseline setting.',
+     claim_ids: ['C1'], experiment_ids: [] },
+   'experiment-input': { id: 'experiment-input', step: 3, prompt: 'What trace should the test use?', why: 'The comparison needs paired observations.',
+     claim_ids: ['C1'], experiment_ids: ['E1'] },
+   'experiment-retry': { id: 'experiment-retry', step: 4, prompt: 'Can you identify the missing sample?', why: 'One experiment is waiting for that sample.',
+     claim_ids: ['C1'], experiment_ids: ['E1'] },
+ };
+ const submitted = [], navigations = [];
+ const answers = {};
+ globalThis.__uploadRouter = { refresh() {}, replace: path => navigations.push(path) };
+ t.mock.method(globalThis, 'fetch', async (path, options) => {
+   const url = new URL(path, window.location.origin);
+   if (url.pathname.endsWith('/assessment-wizard')) {
+     assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+     if (options.method === 'POST') {
+       const reply = JSON.parse(options.body);
+       submitted.push(reply);
+       return Response.json({ answer: answers[reply.question_id] = { text: reply.text, answered_at: askedAt } });
+     }
+     return Response.json({ state: { questions, answers, activity: { E1: 'waiting_for_input' }, experiments: [
+       { id: 'E1', title: 'Paired latency experiment', claim_ids: ['C1'], procedure: 'Test the same route twice.',
+         decision_rule: 'Compare the paired medians.', environment: 'worker' },
+     ] }, claims: [{ id: 'C1', page: 2, claim: 'The baseline reduces delay.',
+       criterion: 'Compare the paired medians.', scope: 'The local path.' }] });
+   }
+   if (url.pathname.endsWith('/paper')) return new Response(null, { status: 404 });
+   if (url.searchParams.get('action') === 'progress') {
+     return Response.json({ status: 'running', requested_at: askedAt, started_at: askedAt, milestones: {} });
+   }
+   return Response.json({ entries: [], hasMore: false, page: 0 });
+ });
+ function page(current) {
+   return React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
+     key: current, assessmentId, ownerId, current, status: 'running', hosted: true, pdfHref: '/fixture/paper',
+     paper: { title: 'Paper with an unspecified baseline' },
+   }));
+ }
+ const view = render(page('breakdown'));
+ const threads = within(await screen.findByRole('region', { name: 'Questions from JumpServe' }));
+ assert.ok(screen.getByRole('region', { name: 'Annotated paper' }));
+ assert.equal(threads.getAllByRole('textbox').length, 2);
+ assert.equal(screen.queryByRole('region', { name: 'Paper breakdown' }), null);
+ const setup = within(threads.getByRole('region', { name: questions['paper-setup'].prompt }));
+ fireEvent.change(setup.getByRole('textbox'), { target: { value: 'The artifact tagged v2.' } });
+ await act(async () => fireEvent.keyDown(setup.getByRole('textbox'), { key: 'Enter' }));
+ assert.deepEqual(submitted, [{ assessment_id: assessmentId, question_id: 'paper-setup', text: 'The artifact tagged v2.' }]);
+ assert.ok(setup.getByText('The artifact tagged v2.'));
+ const control = within(threads.getByRole('region', { name: questions['paper-control'].prompt }));
+ assert.equal(control.getByRole('textbox').value, '');
+ await act(async () => fireEvent.click(control.getByRole('button', { name: 'I canâ€™t provide this' })));
+ assert.equal(submitted[1].text, null);
+ assert.ok(await screen.findByRole('region', { name: 'Paper breakdown' }));
+ assert.equal(screen.getByRole('button', { name: 'Continue' }).getAttribute('href'),
+   `/research-verification/assessment/${assessmentId}/step/3`);
+ assert.deepEqual(navigations, []);
+ view.rerender(page('implementation'));
+ assert.ok(await screen.findByRole('textbox', { name: 'Reply to What trace should the test use?' }));
+ assert.equal(screen.queryByText('Which version was evaluated?'), null);
+ assert.equal(screen.queryByRole('region', { name: 'Experiment plan' }), null);
+ fireEvent.change(screen.getByRole('textbox', { name: 'Reply to What trace should the test use?' }), {
+   target: { value: 'Use the public trace listed in the supplement.' },
+ });
+ await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send reply' })));
+ assert.ok(await screen.findByRole('region', { name: 'Experiment plan' }));
+ assert.equal(screen.getByRole('button', { name: 'Continue' }).getAttribute('href'),
+   `/research-verification/assessment/${assessmentId}/step/4`);
+ view.rerender(page('execution'));
+ const activity = within(await screen.findByRole('region', { name: 'Experiment activity' }));
+ assert.ok(activity.getByText('Waiting for your reply'));
+ assert.ok(screen.getByRole('textbox', { name: 'Reply to Can you identify the missing sample?' }));
+});
+
 test('a verified PDF has a disabled start and no device handoff when hosted starts are unavailable', () => {
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const ownerId = globalThis.__uploadPreferences.userId;
@@ -522,7 +643,7 @@ test('a verified PDF has a disabled start and no device handoff when hosted star
  assert.ok(screen.getByRole('link',{name:'Download source PDF'}));
 });
 
-test('Step 1 collects replies and starts a private follow-up only at the ownerâ€™s request', async t => {
+test('a saved experiment dependency starts a private follow-up only at the ownerâ€™s request', async t => {
  const assessmentId = '11111111-1111-4111-8111-111111111111';
  const ownerId = globalThis.__uploadPreferences.userId;
  const followUpId = '22222222-2222-4222-8222-222222222222';
@@ -551,13 +672,12 @@ test('Step 1 collects replies and starts a private follow-up only at the ownerâ€
    }
    return Response.json({ entries: [], hasMore: false, page: 0 });
  });
- render(React.createElement(PaperUploadsProvider, {}, React.createElement(UploadedAssessmentProgress, {
-   assessmentId, ownerId, status: 'completed', hosted: true, paper: { title: 'Browser emulation' },
-   dependencyWait: { canProvide: true, followUpId, claims: [
+ render(React.createElement(PaperUploadsProvider, {}, React.createElement(AssessmentInputChat, {
+   assessmentId, ownerId, canProvide: true, followUpId, claims: [
      {id:'C1',claim:'About 80% of sampled page loads have absolute relative PLT error below 0.25.',
        summary:'The load times for the original websites are missing.', ...studyData},
      {id:'C2',claim:'The emulator matches each transaction phase.', ...studyData},
-   ] },
+   ],
  })));
  const inputs = within(screen.getByRole('region', {name:'Waiting for required inputs'}));
  const conversation = within(inputs.getByRole('log',{name:'Conversation with JumpServe'}));
@@ -567,8 +687,6 @@ test('Step 1 collects replies and starts a private follow-up only at the ownerâ€
  assert.ok(inputs.getByText('The load times for the original websites are missing.'));
  assert.equal(inputs.queryByText('Technical details'),null);
  assert.equal(inputs.queryByText(/absolute relative PLT error/),null);
- assert.equal(screen.queryByText('Assessment complete.'), null);
- assert.equal(screen.getByRole('button', {name:/Step 5.*Experiment Results/}).disabled, true);
  assert.equal(screen.getByRole('link', {name:'View follow-up assessment'}).getAttribute('href'),
    `/research-verification/assessment/${followUpId}/step/1`);
  const form = inputs.getByRole('form',{name:'Reply to JumpServe'});
@@ -637,7 +755,8 @@ test('Step 1 collects replies and starts a private follow-up only at the ownerâ€
  assert.ok(conversation.getByText(note));
  const expectedPath = `/research-verification/assessment/${sent[0].assessment_id}/step/1`;
  assert.equal(inputs.getByRole('link',{name:'View follow-up assessment'}).getAttribute('href'),expectedPath);
- assert.equal((await screen.findByRole('link',{name:'Reply to JumpServe'})).getAttribute('href'),expectedPath);
+ assert.equal((await screen.findByRole('link',{name:'Reply to JumpServe'})).getAttribute('href'),
+   `/research-verification/assessment/${sent[0].assessment_id}/step/4`);
 });
 
 test('a public viewer sees live milestones and opens the completed assessment without uploader controls', async t => {

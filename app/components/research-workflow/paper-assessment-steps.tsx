@@ -22,8 +22,9 @@ export function PaperWizardRoute({ assessmentId, children }: { assessmentId: str
   return children({ requestedStep: numberedStep ?? parsePaperAssessmentStep(params.get("step")), navigate });
 }
 
-export function PaperAssessmentSteps({ current = "upload", assessment = false, implementation = false, execution = false, results = false, busy = false, onStep, path, suffix = "" }: {
-  current?: PaperAssessmentStep; assessment?: boolean; implementation?: boolean; execution?: boolean; results?: boolean; busy?: boolean; onStep?: (step: PaperAssessmentStep) => void; path?: string; suffix?: string;
+export function PaperAssessmentSteps({ current = "upload", assessment = false, implementation = false, execution = false, results = false,
+  busy = false, onStep, path, suffix = "", executionTitle }: {
+  current?: PaperAssessmentStep; assessment?: boolean; implementation?: boolean; execution?: boolean; results?: boolean; busy?: boolean; onStep?: (step: PaperAssessmentStep) => void; path?: string; suffix?: string; executionTitle?: string;
 }) {
   const available = { upload: true, breakdown: assessment, implementation, execution, results };
   return <nav aria-label="Assessment steps" className="border-b pb-4">
@@ -34,7 +35,7 @@ export function PaperAssessmentSteps({ current = "upload", assessment = false, i
           <Button nativeButton={!href} render={href ? <Link href={href} scroll={step.id === "upload" ? undefined : false} /> : undefined} variant={current === step.id ? "secondary" : "ghost"} className="h-auto w-full justify-start gap-3 whitespace-normal px-3 py-3 text-left" aria-current={current === step.id ? "step" : undefined}
             disabled={busy || !available[step.id]} onClick={href ? undefined : () => onStep?.(step.id)}>
             <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{index + 1}</span>
-            <span><span className="sr-only">Step {index + 1}: </span>{step.title}</span>
+            <span><span className="sr-only">Step {index + 1}: </span>{step.id === "execution" ? executionTitle ?? step.title : step.title}</span>
           </Button>
         </li>;
       })}

@@ -7,10 +7,12 @@ import { promisify } from 'node:util';
 import { assembleHostedPrimaryClaimReport, parsePrimaryClaimInventory, preparePrimaryClaimCoverage } from '../../lib/assessment-primary-claims.ts';
 import { assessmentExecutionTimes } from '../../lib/assessment-execution-time.ts';
 import { canonicalJson, prepareAssessmentBundle } from '../../lib/jumpserve-assessment-bundle.ts';
+import { projectWizardExperiments } from '../../lib/hosted-assessment-wizard.ts';
 import { MAX_SUMMARY_CAMPAIGNS, parseCampaignProgress } from '../../lib/uploaded-worker-summary.ts';
 import { primaryCoverageFile, primaryInventoryFile, readAssessmentFileBytes, readPrimaryClaimFile } from './jumpserve-primary-claim-file.mjs';
 import { capabilityReceiptFile, continueHostedClaims, writeCampaignDeadline } from './jumpserve-hosted-claim-continuation.mjs';
 import { readActivityLines } from './jumpserve-activity-lines.mjs';
+import { hostedWizardInputsReady, watchHostedWizardDraft } from './jumpserve-hosted-wizard.mjs';
 
 export const hostedFinalizationFile = 'hosted-finalization.json';
 const reportFile = 'jumpserve-assessment.json';
@@ -23,7 +25,7 @@ const protocolDigest = bytes => createHash('sha256').update(bytes).digest('hex')
 function protocolTestbeds(bytes) {
   try {
     const experiments = JSON.parse(bytes)?.experiments;
-    if (Array.isArray(experiments)) return {
+    if (Array.isArray(experiments) && experiments.length) return {
       campaign: experiments.some(experiment => experiment?.campaign),
       aws: experiments.some(experiment => experiment?.aws_testbed),
     };
@@ -63,7 +65,7 @@ async function hasLauncherQualification(output, bytes) {
   return qualified.some(Boolean);
 }
 
-async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal, requireQualification, durableCheckpoint) {
+async function freezeCampaignProtocol(output, checkpointDirectory, evidenceChecker, signal, requireQualification, durableCheckpoint, wizardInput) {
   if (durableCheckpoint) {
     const previous = await readAssessmentFileBytes(join(durableCheckpoint, protocolFile), maxProtocolBytes).catch(error => {
       if (error.code !== 'ENOENT') throw error;
@@ -79,7 +81,9 @@ async function freezeCampaignProtocol(output, checkpointDirectory, evidenceCheck
   while (!signal.aborted) {
     const bytes = await readAssessmentFileBytes(join(output, protocolFile), maxProtocolBytes).catch(() => null);
     const beds = protocolTestbeds(bytes);
-    if ((beds.campaign || beds.aws) && (!beds.campaign || !requireQualification || await hasLauncherQualification(output, bytes))) {
+    if ((beds.campaign || beds.aws || (wizardInput && beds.campaign !== undefined)) &&
+        (!wizardInput || await hostedWizardInputsReady(wizardInput)) &&
+        (!beds.campaign || !requireQualification || await hasLauncherQualification(output, bytes))) {
       const digest = await saveCampaignProtocol(bytes, checkpointDirectory, evidenceChecker, signal, durableCheckpoint);
       if (digest) return { digest, experiments: JSON.parse(bytes).experiments };
     }
@@ -313,11 +317,18 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
     }
     publish?.('generating');
     const stop = new AbortController();
+    const wizard = input.wizardEnabled && onActivity ? watchHostedWizardDraft(input, stop.signal, onActivity) : undefined;
     const frozen = input.primaryClaimTracking
       ? freezeCampaignProtocol(input.output, checkpointDirectory, evidenceChecker, stop.signal, input.requireLauncherQualification,
-        input.durableCheckpoint)
+        input.durableCheckpoint, input.wizardEnabled ? input : undefined)
         .catch(error => ({ error }))
-        .then(result => result ?? {})
+        .then(result => {
+          if (input.wizardEnabled && result?.experiments) {
+            const experiments = projectWizardExperiments(result.experiments);
+            if (experiments) onActivity?.({ kind: 'assessment_wizard', snapshot: { experiments } });
+          }
+          return result ?? {};
+        })
       : Promise.resolve({});
     const progress = publish
       ? publishCampaignProgress(input.output, frozen, stop.signal, workerStartedAt,
@@ -344,6 +355,7 @@ export async function runHostedAssessmentHandoff({ input, workers, evidenceCheck
       stop.abort();
       await frozen;
       await progress;
+      await wizard;
     }
     let frozenProtocolSha256 = null;
     if (input.primaryClaimTracking) {

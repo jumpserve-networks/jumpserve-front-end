@@ -34,6 +34,7 @@ const replacements = {
       return {bundle:state.preview.bundle,owner,pdfReady:owner&&state.preview.pdfReady};
     }
     export async function readLocalAssessmentSource(owner,assessmentId){globalThis.__routeState.sourceReads??=[];globalThis.__routeState.sourceReads.push({owner,assessmentId});return globalThis.__routeState.source??null;}
+    export async function localAssessmentSourceDownload(owner){const state=globalThis.__routeState;return owner===state.previewOwner?state.sourcePdf??null:null;}
     export async function assessmentMaterialsContext(){return globalThis.__routeState.materialsContext??null;}
     export function uploadedAssessmentStartsEnabled(){return Boolean(globalThis.__routeState.hostedStarts);}
     export async function assessmentMaterialsAvailable(){return Boolean(globalThis.__routeState.materialsAvailable);}
@@ -45,6 +46,8 @@ const replacements = {
   `,
   '@/app/components/research-workflow/shared-local-paper-assessment': boundary('SharedLocalPaperAssessment'),
   '@/app/components/research-workflow/skill-assessment': boundary('SkillAssessment'),
+  '@/app/components/research-workflow/assessment-input-chat': boundary('AssessmentInputChat'),
+  '@/app/components/research-workflow/hosted-assessment-wizard': boundary('SavedHostedWizardQuestions'),
   '@/app/components/auth-button': boundary('AuthButton'),
   '@/app/components/profile-editor': boundary('ProfileEditor'),
   '@/app/components/platform-updates': boundary('PlatformUpdates'),
@@ -572,7 +575,26 @@ test('Step 1 scopes private source and live progress to the signed-in uploader',
  assert.equal(capture('UploadedAssessmentProgress').pdfHref,assessmentPath+'/paper');
 });
 
-test('an uploader remains on Step 1 until the follow-up clears a recorded dependency', async () => {
+test('the uploader can open Step 2 and read the private source PDF before the result is saved', async () => {
+ const owner = google();
+ state.user = owner;
+ state.previewOwner = owner.id;
+ state.uploadRun = { status: 'queued', followUp: false };
+ state.sourcePdf = 'https://storage.example.test/verified-source.pdf';
+ await renderPage('reviewStep', stepProps(2));
+ const progress = capture('UploadedAssessmentProgress');
+ assert.equal(progress.current, 'breakdown');
+ assert.equal(progress.status, 'queued');
+ assert.equal(progress.pdfHref, assessmentPath + '/paper');
+ const request = new Request('https://jumpserve.example' + assessmentPath + '/paper');
+ const response = await pages.assessmentPdf.GET(request, { params: Promise.resolve({ assessmentId: ID }) });
+ assert.equal(response.headers.get('location'), state.sourcePdf);
+ state.user = { ...google(), id: OTHER };
+ const denied = await pages.assessmentPdf.GET(request, { params: Promise.resolve({ assessmentId: ID }) });
+ assert.equal(denied.status, 404);
+});
+
+test('Step 4 offers one question for a recorded dependency and Step 5 shows the saved results', async () => {
  const owner = google();
  const blocked = { id:'C1', claim:'The emulator matches the browser.', outcome:'inconclusive',
   finding:'The comparison needs paired observations.\n\nThe next planned comparison requires a supporting file or dataset. Use Provide missing inputs to supply it for this claim.' };
@@ -594,17 +616,18 @@ test('an uploader remains on Step 1 until the follow-up clears a recorded depend
  state.uploadRun = { status:'completed', followUp:false };
  state.materialsContext = { available:true, followUpId:OTHER };
 
- for (const step of [2, 3, 4, 5]) {
-   await assert.rejects(pages.reviewStep.default(stepProps(step, {chat:'1'})),
-    { code:'NEXT_REDIRECT', url:stepPath(1)+'?chat=1' });
- }
- await renderPage('reviewStep', stepProps(1));
- assert.deepEqual(capture('UploadedAssessmentProgress').dependencyWait, {
-   claims:[{id:'C1',claim:blocked.claim,title:'Data from the study',
+ await renderPage('reviewStep', stepProps(4));
+ assert.equal(capture('SkillAssessment').current, 'execution');
+ const content = capture('SkillAssessment').ownerContent.props.children;
+ assert.equal(content[0].props.step, 4);
+ assert.equal(content[1].length, 1);
+ assert.deepEqual(content[1][0].props.claims, [{id:'C1',claim:blocked.claim,title:'Data from the study',
     guidance:'Upload the measurements or files needed to check the paper’s results.',
-    summary:'The load times for the original websites are missing.'}],
-   canProvide:true,followUpId:OTHER,
- });
+    summary:'The load times for the original websites are missing.'}]);
+ assert.equal(content[1][0].props.followUpId, OTHER);
+ await renderPage('reviewStep', stepProps(5));
+ assert.equal(capture('SkillAssessment').current, 'results');
+ assert.equal(capture('SkillAssessment').ownerContent, undefined);
 
  state.captures = [];
  state.user = null;

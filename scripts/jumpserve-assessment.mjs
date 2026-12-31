@@ -271,6 +271,14 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       const response = await post({ action: 'request_uploaded_time_extension', assessment_id: id, lease_id: leaseId }, key);
       return response.requested === true;
     },
+    async syncUploadedAssessmentWizard(id, leaseId, snapshot, key) {
+      const response = await post({ action: 'sync_uploaded_assessment_wizard', assessment_id: id,
+        lease_id: leaseId, snapshot }, key, 5_000);
+      if (!response.state || typeof response.state !== 'object' || Array.isArray(response.state)) {
+        throw new Error('JumpServe did not confirm the assessment wizard state.');
+      }
+      return response.state;
+    },
     updateUploadedCheckpoint: (id, leaseId, { at = null, state = null, retry = false } = {}, key) =>
       post({ action: 'update_uploaded_checkpoint', assessment_id: id, lease_id: leaseId, at, state, retry }, key, 10_000),
     async claimUploadedFinalization(id, leaseId, key) {

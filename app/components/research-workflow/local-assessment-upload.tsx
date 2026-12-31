@@ -1,23 +1,25 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useEffect, useRef, useState, useTransition, type FormEvent, type ReactNode, type Ref } from "react";
 import { WorkerHeartbeat } from "@/app/components/platform-worker-heartbeat";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { readBrowserSession, requireAccessToken } from "@/lib/browser-auth";
-import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, localAssessmentSourcePage, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
+import { assessmentExpectsWorkerHeartbeat, EXPERIMENT_TIME_ERROR, fetchUploadedAssessmentProgress, formatExperimentMinutes, isExperimentMinutes, isUploadedAssessmentStatus, LOCAL_ASSESSMENT_SOURCE_API, MAX_EXPERIMENT_MINUTES, PAPER_UPLOAD_BUCKET, readUploadedPaperTitle, uploadedAssessmentFailureMessage, uploadedAssessmentWorkerSteps, type AssessmentVisibility, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
-import { researchAssessmentPath } from "@/lib/research-pathways";
+import type { PaperAssessmentStep } from "@/lib/paper-assessment-wizard";
+import { researchAssessmentPath, researchAssessmentStepPath } from "@/lib/research-pathways";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES, paperUploadMetadata } from "@/lib/research-paper-upload";
 import { createClient } from "@/lib/supabase/client";
 import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { campaignProgressText, workerTaskLabels, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 import { cn } from "@/lib/utils";
-import { AssessmentAdvancedOptions, experimentMinutesFromForm } from "./assessment-advanced-options";
-import { AssessmentInputChat, type PendingAssessmentInputs } from "./assessment-input-chat";
+import { AssessmentAdvancedOptions, ExperimentTimeSlider, experimentMinutesFromForm } from "./assessment-advanced-options";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
+import { AssessmentPaperPreview, HostedExperimentPlan, HostedWizardQuestions, useHostedAssessmentWizard } from "./hosted-assessment-wizard";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { useUploadedAssessments } from "./paper-uploads-provider";
 import { SkillAssessmentHeader, type SkillAssessmentHeaderPaper } from "./skill-assessment-header";
@@ -70,15 +72,15 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
     const materials = materialsFormValues(form);
     const withMaterials = materialsAvailable && hasSupportingMaterials(materials);
     const hostedId = withMaterials ? undefined : crypto.randomUUID();
+    let verifiedSource: LocalAssessmentSource | undefined;
     function report(message: string) {
-      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "uploading", fileName, message, visibility, maxExperimentMinutes });
+      if (hostedId) track({ assessmentId: hostedId, ownerId, status: "uploading", fileName, message, visibility,
+        maxExperimentMinutes, source: verifiedSource });
       else setProgress(message);
     }
     if (hostedId) {
       report("Checking PDF…");
-      startNavigation(() => router.replace(localAssessmentSourcePage(hostedId)));
     }
-    let verifiedSource: LocalAssessmentSource | undefined;
     try {
       const metadata = await paperUploadMetadata(file, LOCAL_ASSESSMENT_PDF_MAX_BYTES);
       const assessmentId = hostedId ?? (reservation.current?.sha256 === metadata.sha256 ? reservation.current.id : crypto.randomUUID());
@@ -106,11 +108,12 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
       }
       verifiedSource = metadata;
       report(withMaterials ? "Preparing supporting materials…" : "Queuing assessment…");
+      if (hostedId) startNavigation(() => router.replace(researchAssessmentStepPath(hostedId, "breakdown")));
       const status = withMaterials ? await startWithSupportingMaterials({ values: materials, sourceId: assessmentId, assessmentId, token, visibility, maxExperimentMinutes })
         : (await requestSource("start", assessmentId, metadata, token, visibility, maxExperimentMinutes)).status;
       if (!isUploadedAssessmentStatus(status)) throw new Error("JumpServe could not confirm the assessment start. Try again.");
       track({ assessmentId, ownerId, status, fileName });
-      if (withMaterials) startNavigation(() => router.replace(localAssessmentSourcePage(assessmentId)));
+      if (withMaterials) startNavigation(() => router.replace(researchAssessmentStepPath(assessmentId, "breakdown")));
     } catch (error) {
       const message = error instanceof Error ? error.message : "JumpServe could not upload the PDF. Try again.";
       if (hostedId) track({ assessmentId: hostedId, ownerId, status: "upload_failed", fileName, message, visibility, maxExperimentMinutes, source: verifiedSource });
@@ -124,7 +127,7 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
     <form onSubmit={upload} className="max-w-xl space-y-3">
       <label htmlFor="assessment-source-pdf" className="text-sm font-medium">Research paper PDF</label>
       <Input id="assessment-source-pdf" name="paper" type="file" accept=".pdf,application/pdf" required disabled={busy} aria-describedby="assessment-source-hint" />
-      <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to {LOCAL_ASSESSMENT_PDF_MAX_BYTES / 1_000_000} MB. Your upload is private.</p>
+      <p id="assessment-source-hint" className="text-sm text-muted-foreground">Up to {LOCAL_ASSESSMENT_PDF_MAX_BYTES / 1_000_000} MB.</p>
       <AssessmentAdvancedOptions disabled={busy} slider>
         <div className="border-t pt-3">
           <AssessmentVisibilityChoice visibility={visibility} onChange={setVisibility} disabled={busy} />
@@ -143,7 +146,8 @@ export function LocalAssessmentUpload({ ownerId, materialsAvailable }: { ownerId
   );
 }
 
-export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref, chatInitiallyOpen, dependencyWait }: {
+export function UploadedAssessmentProgress({ assessmentId, ownerId, source, status, followUp, unavailable, hosted, paper, pdfHref,
+  chatInitiallyOpen, current = "upload" }: {
   assessmentId: string;
   ownerId: string;
   source: LocalAssessmentSource | null;
@@ -154,7 +158,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   paper?: SkillAssessmentHeaderPaper;
   pdfHref?: string;
   chatInitiallyOpen?: boolean;
-  dependencyWait?: PendingAssessmentInputs;
+  current?: PaperAssessmentStep;
 }) {
   const router = useRouter();
   const { runs, track, progressRequest, clearProgressRequest } = useUploadedAssessments();
@@ -175,11 +179,16 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
   const missingStatus = unavailable && !upload && (hosted || !verifiedSource);
   const refresh = missingStatus && !currentStatus;
   const completed = currentStatus === "completed";
-  const waitingForDependencies = completed && dependencyWait;
-  const stepsAvailable = completed && !waitingForDependencies;
+  const stepsAvailable = completed;
   const active = currentStatus === "queued" || currentStatus === "running";
+  const step = current === "breakdown" ? 2 : current === "implementation" ? 3 : current === "execution" ? 4 : null;
+  const wizard = useHostedAssessmentWizard(assessmentId, ownerId, step !== null && Boolean(currentStatus),
+    active || currentStatus === "awaiting_extension");
+  const pending = Object.values(wizard.state.questions ?? {}).filter(question => !Object.hasOwn(wizard.state.answers, question.id));
+  const paperReady = wizard.claims.length > 0 && !pending.some(question => question.step === 2);
+  const planReady = Boolean(wizard.state.experiments?.length) && !pending.some(question => question.step <= 3);
   const paperTitle = paper?.title;
-  const readSourceTitle = !paperTitle && !currentStatus && Boolean(verifiedSource);
+  const readSourceTitle = !paperTitle && !currentStatus && !upload && Boolean(verifiedSource);
 
   useEffect(() => {
     if (progressRequest?.assessmentId !== assessmentId || progressRequest.ownerId !== ownerId) return;
@@ -249,16 +258,51 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
 
   const path = researchAssessmentPath(assessmentId);
   const sourceDownload = currentStatus || verifiedSource ? `${LOCAL_ASSESSMENT_SOURCE_API}?assessment_id=${assessmentId}` : undefined;
+  const paperPdf = pdfHref ?? sourceDownload;
+  const next = current === "breakdown" && paperReady ? "implementation" :
+    current === "implementation" && planReady ? "execution" : current === "execution" && completed ? "results" : null;
+  const questionStep = pending.find(question => question.step !== step)?.step;
   return <>
-    <PaperAssessmentSteps path={path} assessment={stepsAvailable} implementation={stepsAvailable} execution={stepsAvailable} results={stepsAvailable} />
+    <PaperAssessmentSteps current={current} path={path} executionTitle="Experiment Activity" assessment={stepsAvailable || Boolean(verifiedSource || currentStatus)}
+      implementation={stepsAvailable || paperReady || current === "implementation"}
+      execution={stepsAvailable || planReady || current === "execution" || currentStatus === "awaiting_extension"}
+      results={stepsAvailable} />
     <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
-      step="upload" chatReady={Boolean(paper)} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref ?? sourceDownload} />
-    <AssessmentProgressPanel progress={currentStatus === "running" ? detail : null}
+      step={current} chatReady={Boolean(paper) && completed} chatInitiallyOpen={chatInitiallyOpen} pdfHref={paperPdf} />
+    {step !== null ? <HostedWizardQuestions assessmentId={assessmentId} ownerId={ownerId} step={step}
+      wizard={wizard} closed={completed || currentStatus === "failed"} /> : null}
+    {questionStep && active ? <Link className="text-sm text-primary underline underline-offset-4"
+      href={`${path}/step/${questionStep}`}>Answer JumpServe’s question on Step {questionStep}</Link> : null}
+    {step !== null && wizard.unavailable ? <p role="status" className="text-sm text-muted-foreground">
+      Assessment details are temporarily unavailable.
+    </p> : null}
+    {current === "breakdown" ? <>
+      {paperReady ? <section aria-label="Paper breakdown" className="space-y-4">
+        <h2 className="text-lg font-semibold">Paper Breakdown</h2>
+        {wizard.state.overview ? <>
+          <p className="whitespace-pre-wrap">{wizard.state.overview.text}</p>
+          <p className="text-xs text-muted-foreground">PDF pages {wizard.state.overview.pages.join(", ")}</p>
+        </> : null}
+        <h3 className="font-semibold">Claims and decision rules</h3>
+        {wizard.claims.map(claim => <article key={claim.id} id={`claim-${claim.id}`} className="scroll-mt-24 space-y-1 border-t pt-3">
+          <h4 className="font-medium">{claim.id} · {claim.claim}</h4>
+          <a className="text-sm text-primary underline underline-offset-4" href={`#pdf-claim-${claim.id}`}>PDF page {claim.page}</a>
+          <p className="whitespace-pre-wrap text-sm">{claim.criterion}</p>
+        </article>)}
+      </section> : null}
+      {paperPdf ? <AssessmentPaperPreview pdfHref={paperPdf} claims={wizard.claims} /> : null}
+    </> : null}
+    {(current === "implementation" || current === "execution") && planReady && wizard.state.experiments ?
+      <HostedExperimentPlan assessmentId={assessmentId} experiments={wizard.state.experiments}
+        activity={wizard.state.activity} summary={detail?.worker_summary} running={current === "execution"} /> : null}
+    {next ? <Button nativeButton={false} render={<Link href={researchAssessmentStepPath(assessmentId, next)} />}>
+      Continue
+    </Button> : null}
+    <AssessmentProgressPanel progress={currentStatus === "running" && (current === "execution" || current === "upload") ? detail : null}
       panelRef={progressPanel} borderRef={progressBorder}>
       {currentStatus ? <>
-        {waitingForDependencies ? <AssessmentInputChat key={`inputs-${ownerId}-${assessmentId}`} assessmentId={assessmentId} ownerId={ownerId} {...waitingForDependencies} />
-          : completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
-        {currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
+        {completed ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}
+        {(current === "execution" || current === "upload") && currentStatus === "awaiting_extension" && detail?.experiment_extension_requested_at &&
           isExperimentMinutes(detail.max_experiment_minutes) ? <AssessmentTimeExtension
             key={detail.experiment_extension_requested_at} assessmentId={assessmentId} ownerId={ownerId}
             requestedAt={detail.experiment_extension_requested_at} currentMinutes={detail.max_experiment_minutes} /> : null}
@@ -323,7 +367,7 @@ function AssessmentTimeExtension({ assessmentId, ownerId, requestedAt, currentMi
   currentMinutes: number;
 }) {
   const maximum = MAX_EXPERIMENT_MINUTES - currentMinutes;
-  const [minutes, setMinutes] = useState(String(Math.min(30, maximum)));
+  const [minutes, setMinutes] = useState(Math.min(30, maximum));
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState("");
@@ -358,20 +402,18 @@ function AssessmentTimeExtension({ assessmentId, ownerId, requestedAt, currentMi
     <p className="text-sm text-muted-foreground">
       The assessment paused at its current time limit with experiments still to do. More time starts when a worker resumes from the checkpoint.
     </p>
-    <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+    <form className="space-y-3" onSubmit={event => {
       event.preventDefault();
-      const additional = Number(minutes);
-      if (isExperimentMinutes(additional) && additional <= maximum) void answer(additional);
+      if (isExperimentMinutes(minutes) && minutes <= maximum) void answer(minutes);
     }}>
-      <label className="grid gap-1 text-sm font-medium">
-        Additional minutes
-        <Input className="w-36" type="number" min={1} max={maximum} step={1} required value={minutes}
-          disabled={submitting || confirmed} onChange={event => setMinutes(event.target.value)} />
-      </label>
-      <Button type="submit" disabled={submitting || confirmed}>Extend time</Button>
-      <Button type="button" variant="outline" disabled={submitting || confirmed} onClick={() => void answer(0)}>
-        Finish with saved evidence
-      </Button>
+      {maximum > 0 ? <ExperimentTimeSlider label="Additional experiment time" minutes={minutes} onChange={setMinutes}
+        maximum={maximum} step={1} disabled={submitting || confirmed} /> : null}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={maximum < 1 || submitting || confirmed}>Extend time</Button>
+        <Button type="button" variant="outline" disabled={submitting || confirmed} onClick={() => void answer(0)}>
+          Finish with saved evidence
+        </Button>
+      </div>
     </form>
     {confirmed ? <p role="status" className="text-sm">Decision saved. Waiting for a worker.</p> : null}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}

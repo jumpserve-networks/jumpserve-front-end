@@ -46,6 +46,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
       return 'queued';
     };
     export { oldestUnstartedAssessmentSeconds } from '${actualStore}';
+    export { answerHostedAssessmentQuestion, readHostedAssessmentWizard, syncHostedAssessmentWizard } from '${actualStore}';
     export const claimUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture?.claim(...args) ?? null;
     export const claimUploadedFinalization = async (id, lease) => id === '${assessmentId}' && lease === '${leaseId}';
     export const finishUploadedAssessment = async (...args) => globalThis.__assessmentCoordinatorFixture
@@ -64,6 +65,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
 const { GET: source, POST: start } = await import('../app/(modules)/research-verification/api/assessment-source/route.ts');
 const { GET: inProgress } = await import('../app/(modules)/research-verification/api/assessment-source/in-progress/route.ts');
 const { POST: worker } = await import('../app/(modules)/research-verification/api/assessment-results/route.ts');
+const { GET: readWizard, POST: replyWizard } = await import('../app/(modules)/research-verification/api/assessment-wizard/route.ts');
 const { GET: savedAssessments } = await import('../app/(modules)/research-verification/api/private-assessments/route.ts');
 const { openAssessmentRunEvidence, readCompletedSkillAssessment, readUploadedAssessmentRun, readUploadedAssessmentStatus } = await import(actualStore);
 hook.deregister();
@@ -107,6 +109,41 @@ test('an uploader can answer a specific time extension request through a verifie
   assert.deepEqual(await (await post(body, 'uploader-access')).json(), { status: 'accepted' });
   assert.deepEqual(await (await post({ ...body, additional_minutes: 0 }, 'uploader-access')).json(), { status: 'accepted' });
   assert.equal(reads.mock.callCount(), 3);
+});
+
+test('wizard questions and replies are available only to the assessment owner', async t => {
+  mockSupabaseEnvironment(t);
+  const question = { id: 'conditions', step: 2, prompt: 'Which version ran?', why: 'Identify the tested setup.',
+    claim_ids: ['C1'], experiment_ids: [] };
+  const state = { questions: { conditions: question },
+    answers: { conditions: { text: 'The first version.', answered_at: '2026-12-31T12:10:00Z' } } };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/research_answer_uploaded_assessment_question')) {
+      const decision = JSON.parse(options.body);
+      assert.equal(decision.p_assessment, assessmentId);
+      assert.equal(decision.p_question, question.id);
+      return Response.json(decision.p_owner === uploader ? state.answers.conditions : null);
+    }
+    assert.equal(parsed.searchParams.get('assessment_id'), `eq.${assessmentId}`);
+    if (parsed.pathname.endsWith('/research_uploaded_assessment_runs')) {
+      return Response.json(parsed.searchParams.get('owner_id') === `eq.${uploader}` ? [{ wizard_state: state }] : []);
+    }
+    assert.ok(parsed.pathname.endsWith('/research_uploaded_assessment_claims'));
+    return Response.json([{ id: 'C1', page: 3, claim: 'There is a measurable improvement.', scope: 'Local network.',
+      criterion: 'Compare the paired baseline and treatment measures.' }]);
+  });
+  const path = '/research-verification/api/assessment-wizard';
+  const read = token => readWizard(new Request(`${origin}${path}?assessment_id=${assessmentId}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  }));
+  assert.equal((await read()).status, 401);
+  assert.equal((await read('other-access')).status, 404);
+  assert.deepEqual((await (await read('uploader-access')).json()).state, state);
+  const body = { assessment_id: assessmentId, question_id: question.id, text: 'The first version.' };
+  assert.equal((await replyWizard(request(path, body, 'other-access'))).status, 404);
+  assert.equal((await replyWizard(request(path, { ...body, owner_id: uploader }, 'uploader-access'))).status, 400);
+  assert.deepEqual(await (await replyWizard(request(path, body, 'uploader-access'))).json(), { answer: state.answers.conditions });
 });
 
 test('an extension is offered for unfinished timed experiments and never for completed claims or missing prerequisites', () => {
