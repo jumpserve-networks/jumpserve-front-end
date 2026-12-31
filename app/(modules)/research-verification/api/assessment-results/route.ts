@@ -63,6 +63,20 @@ export async function POST(request: Request) {
   const { action, assessment_id } = input;
   const saved = (ids: Record<string, string>) => reply({ status: "saved_private", ...ids });
 
+  if (action === "prepare_uploaded_paper_breakdown") {
+    if (!coordinator) return reply({ error: "Coordinator access is required." }, 403);
+    if (fields !== "action,assessment_id,lease_id,paper" || !isResearchId(assessment_id) || !isResearchId(input.lease_id)) {
+      return reply({ error: "A valid paper breakdown request is required." }, 400);
+    }
+    try {
+      const { prepareHostedPaperBreakdown } = await import("@/lib/hosted-paper-breakdown-server");
+      const result = await prepareHostedPaperBreakdown(assessment_id, input.lease_id, input.paper, request.signal);
+      return result.status === "unavailable" ? reply({ error: "The paper breakdown lease is unavailable." }, 409) : reply(result);
+    } catch {
+      return reply({ status: "fallback" });
+    }
+  }
+
   if (coordinator && action === "coordinator_queue_health" && fields === "action") {
     try {
       return reply({ oldest_queued_seconds: await oldestUnstartedAssessmentSeconds() });

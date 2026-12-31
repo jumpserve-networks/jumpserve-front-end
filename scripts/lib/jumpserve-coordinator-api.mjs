@@ -13,23 +13,25 @@ export function assessmentCoordinatorPost(endpoint, { credentials = fromInstance
   }
   const signer = new SignatureV4({ credentials, region: host[1], service: 'execute-api', sha256: Sha256 });
 
-  return async (input, _legacyKey, timeoutMs = 30_000) => {
+  return async (input, _legacyKey, timeoutMs = 30_000, { signal, retry = true } = {}) => {
     const body = JSON.stringify(input);
     const post = async () => {
       const signed = await signer.sign({
         protocol: url.protocol, hostname: url.hostname, method: 'POST', path: url.pathname, body,
         headers: { host: url.hostname, 'content-type': 'application/json' },
       });
+      const timeout = AbortSignal.timeout(timeoutMs);
       return fetchRequest(url, { method: 'POST', headers: signed.headers, body, redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs) });
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
     };
     let response = await post().catch(() => null);
     // Retry the same operation and lease when the reply may have been lost.
-    if (!response || response.status >= 500) {
+    if (retry && !signal?.aborted && (!response || response.status >= 500)) {
       response = await post().catch(() => {
         throw new AssessmentCoordinatorRequestError('Could not reach the assessment coordinator API with the EC2 role.');
       });
     }
+    if (!response) throw new AssessmentCoordinatorRequestError('The coordinator API did not confirm the request.');
     const result = await response.json().catch(() => null);
     if (!response.ok || !result) throw new AssessmentCoordinatorRequestError(`Assessment coordinator API returned HTTP ${response.status}.`);
     return result;

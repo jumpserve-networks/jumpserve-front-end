@@ -271,6 +271,12 @@ export function privateResultsClient(url = process.env.JUMPSERVE_URL ?? PRODUCTI
       const response = await post({ action: 'request_uploaded_time_extension', assessment_id: id, lease_id: leaseId }, key);
       return response.requested === true;
     },
+    async prepareUploadedPaperBreakdown(id, leaseId, paper, signal) {
+      if (!coordinatorApi) return null;
+      const response = await post({ action: 'prepare_uploaded_paper_breakdown', assessment_id: id,
+        lease_id: leaseId, paper }, undefined, 25_000, { signal, retry: false });
+      return response.status === 'prepared' ? response.breakdown : null;
+    },
     async syncUploadedAssessmentWizard(id, leaseId, snapshot, key) {
       const response = await post({ action: 'sync_uploaded_assessment_wizard', assessment_id: id,
         lease_id: leaseId, snapshot }, key, 5_000);
