@@ -249,6 +249,7 @@ const fixture = createServer(async (req, res) => {
     return send(200, record?.study_id && !record.deleted ? record.bundle : null);
   }
   if (!service) return send(403, { message: 'Fixture service only' });
+  if (path === 'rpc/research_assessment_deleted') return send(200, previews.get(input.p_study)?.deleted ?? false);
   if (path === 'research_assessment_chat_prompts') {
     assert.equal(req.method, 'GET');
     assert.equal(url.searchParams.get('select'), 'prompt');
@@ -875,6 +876,7 @@ try {
   await notices.getByText(/no PDF signature/i).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Copy assessment prompt' }).count(), 0);
   await page.goto(uploadPage);
+  await page.getByText('Advanced options', { exact: true }).click();
   await page.getByRole('radio', { name: /^Private/ }).check();
   await fileInput.setInputFiles({ name: 'paper.pdf', mimeType: 'application/octet-stream', buffer: sourcePdf });
   await page.getByRole('button', { name: 'Upload and start assessment' }).click();
@@ -887,7 +889,7 @@ try {
   assert.equal(activeRun?.assessment_id, assessmentId);
   assert.equal(await page.locator('[aria-label="assessment prompt"]').count(), 0);
   await page.reload();
-  await page.getByText('Queued for a worker', { exact: true }).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Waiting for a worker.' }).waitFor();
   const downloaded = await context.request.get(sourceDownload);
   assert.deepEqual(await downloaded.body(), sourcePdf);
   assert.equal(downloaded.headers()['content-disposition'], `attachment; filename="paper-${assessmentId}.pdf"`);

@@ -166,10 +166,17 @@ async function sourceIdentity(db: ServiceDatabase, owner: string, assessmentId: 
   return data;
 }
 
+async function assessmentWasDeleted(db: ServiceDatabase, assessmentId: string) {
+  const { data, error } = await db.rpc("research_assessment_deleted", { p_study: assessmentId });
+  if (error && error.code !== "PGRST202") throw new Error("JumpServe could not verify that the assessment is active.");
+  return data === true;
+}
+
 export async function readLocalAssessmentSource(owner: string, assessmentId: string) {
   const db = await serviceDatabase();
   const source = await sourceIdentity(db, owner, assessmentId);
-  return source && await verifiedPdfObject(db.storage.from(PAPER_UPLOAD_BUCKET), sourceObject(owner, source.sha256), source.sha256, source.byte_count);
+  if (!source || await assessmentWasDeleted(db, assessmentId)) return null;
+  return verifiedPdfObject(db.storage.from(PAPER_UPLOAD_BUCKET), sourceObject(owner, source.sha256), source.sha256, source.byte_count);
 }
 
 export async function readLocalAssessmentSourceTitle(owner: string, assessmentId: string) {
@@ -206,7 +213,8 @@ export async function localAssessmentSourceTicket(owner: string, assessmentId: s
   const db = await serviceDatabase();
   const source = await sourceIdentity(db, owner, assessmentId);
   const storage = db.storage.from(PAPER_UPLOAD_BUCKET);
-  if (!source || !await verifiedPdfObject(storage, sourceObject(owner, source.sha256), source.sha256, source.byte_count)) return null;
+  if (!source || await assessmentWasDeleted(db, assessmentId) ||
+      !await verifiedPdfObject(storage, sourceObject(owner, source.sha256), source.sha256, source.byte_count)) return null;
   const filename = localAssessmentSourceFilename(assessmentId);
   const { data, error } = await storage.createSignedUrl(sourceObject(owner, source.sha256), expiresIn, { download: filename });
   if (error || !data) throw new Error("JumpServe could not prepare the private PDF download.");
@@ -940,7 +948,7 @@ export async function readAssessmentPreview(owner: string, id: string) {
     .eq("owner_id", owner).eq("id", id)
     .or("completed_at.not.is.null,study_id.not.is.null").maybeSingle();
   if (error) throw new Error("JumpServe could not load the private assessment.");
-  if (!data) return null;
+  if (!data || (data.study_id && await assessmentWasDeleted(db, data.study_id))) return null;
   const { bundle } = prepareAssessmentBundle(data.bundle);
   const pdfReady = !!bundle.paper.pdf_copy && await verifiedPdf(db, owner, id);
   return { bundle, studyId: data.study_id as string | null, pdfReady };
