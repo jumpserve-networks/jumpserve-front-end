@@ -5,8 +5,9 @@ import { getConfiguredSiteUrl } from "@/lib/site-url";
 export const MCP_SCOPE = "assessments:share";
 export const MCP_SOURCE_SCOPE = "assessments:read-source";
 export const MCP_TRAINING_SCOPE = "training-batches:start";
+export const MCP_HOSTED_ASSESSMENT_SCOPE = "assessments:run-hosted";
 export const MCP_DOWNLOAD_SCOPE = `${MCP_SCOPE} ${MCP_SOURCE_SCOPE}`;
-export const MCP_SCOPES = [MCP_SCOPE, MCP_SOURCE_SCOPE, MCP_TRAINING_SCOPE];
+export const MCP_SCOPES = [MCP_SCOPE, MCP_SOURCE_SCOPE, MCP_TRAINING_SCOPE, MCP_HOSTED_ASSESSMENT_SCOPE];
 export const CLI_CLIENT_ID = "jumpserve-cli";
 export const CLI_SCOPE = "assessments:start";
 export const CLI_RESULTS_CLIENT_ID = "jumpserve-cli-results";
@@ -123,7 +124,8 @@ export function parseAuthorizationRequest(query: URLSearchParams, resource: stri
       ((cli || resourceIndicator !== null) && resourceIndicator !== resource)) return null;
   const scopes = scope.split(" ");
   return { clientId, clientName: client.name, redirectUri, challenge, state,
-    readSources: scopes.includes(MCP_SOURCE_SCOPE), startTraining: scopes.includes(MCP_TRAINING_SCOPE) };
+    readSources: scopes.includes(MCP_SOURCE_SCOPE), startTraining: scopes.includes(MCP_TRAINING_SCOPE),
+    ...(scopes.includes(MCP_HOSTED_ASSESSMENT_SCOPE) && { runHostedAssessments: true }) };
 }
 
 export function opaqueCredential() {

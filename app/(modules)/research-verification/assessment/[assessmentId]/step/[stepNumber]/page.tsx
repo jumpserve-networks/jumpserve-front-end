@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { AssessmentChatDrawer, AssessmentChatTrigger } from "@/app/components/research-workflow/assessment-chat-drawer";
 import { AssessmentDetail } from "@/app/components/research-workflow/assessment-detail";
 import { AssessmentInputChat } from "@/app/components/research-workflow/assessment-input-chat";
 import { SavedHostedWizardQuestions } from "@/app/components/research-workflow/hosted-assessment-wizard";
@@ -9,6 +10,7 @@ import { PaperReviewPanel } from "@/app/components/research-workflow/paper-revie
 import { SharedLocalPaperAssessment } from "@/app/components/research-workflow/shared-local-paper-assessment";
 import { SkillAssessment } from "@/app/components/research-workflow/skill-assessment";
 import { SkillAssessmentHeader } from "@/app/components/research-workflow/skill-assessment-header";
+import { isAssessmentChatClaimId } from "@/lib/assessment-chat";
 import { getGoogleUser, requireGoogleUser } from "@/lib/auth";
 import { assessmentMissingDependencies } from "@/lib/assessment-dependencies";
 import { assessmentMaterialsContext, readCompletedSkillAssessment, readLocalAssessmentSource, readPublicInProgressPaperTitle, readPublicUploadedAssessmentProgress, readSharedSkillAssessment, readUploadedAssessmentRun, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
@@ -61,7 +63,9 @@ async function AssessmentUploadStep({ assessmentId, ownerId, paper, shared, pdfR
       source={source ?? null} status={uploadedRun?.status ?? null} followUp={uploadedRun?.followUp} unavailable={unavailable} hosted={uploadedAssessmentStartsEnabled()}
       paper={paperHeader} pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} current={current} /> : paperHeader ? <>
       <PaperAssessmentSteps path={path} assessment implementation execution results />
-      <SkillAssessmentHeader paper={paperHeader} assessmentId={assessmentId} step="upload" pdfHref={pdfHref} chatInitiallyOpen={chatInitiallyOpen} />
+      <AssessmentChatDrawer assessmentId={assessmentId} step="upload" defaultOpen={chatInitiallyOpen}>
+        <SkillAssessmentHeader paper={paperHeader} pdfHref={pdfHref} chat={<AssessmentChatTrigger />} />
+      </AssessmentChatDrawer>
       <section aria-label="Assessment progress" className="content-panel max-w-3xl rounded-xl border p-6">
         <p className="text-sm font-medium">Assessment complete.</p>
       </section>
@@ -83,7 +87,9 @@ export default async function AssessmentStepPage({ params, searchParams }: {
   const stepPath = researchAssessmentStepPath(assessmentId, current);
   if (input?.step !== undefined) redirect(stepPath + researchSearchSuffix(query));
   const chatInitiallyOpen = query.chat === "1";
+  const chatClaimId = chatInitiallyOpen && current === "breakdown" && isAssessmentChatClaimId(query.chatClaim) ? query.chatClaim : undefined;
   delete query.chat;
+  delete query.chatClaim;
   const followUp = current !== "upload" && Boolean(gap);
   if (followUp) await requireGoogleUser(stepPath + researchSearchSuffix(query));
   const [sharedSkill, user] = await Promise.all([
@@ -124,7 +130,7 @@ export default async function AssessmentStepPage({ params, searchParams }: {
     return <main className={`${assessmentPageWidth} ${sharedSkill ? "py-6" : "py-8"}`} data-testid="assessment-detail">
       {!sharedSkill ? <meta name="robots" content="noindex, nofollow" /> : null}
       <SkillAssessment bundle={bundle} assessmentId={assessmentId} current={current} query={query} pdfReady={privateSkill?.pdfReady}
-        chatInitiallyOpen={chatInitiallyOpen} {...(ownerContent && { ownerContent })}
+        chatInitiallyOpen={chatInitiallyOpen} {...(chatClaimId && { chatClaimId })} {...(ownerContent && { ownerContent })}
         {...(materials?.available && user ? { materialsOwner: { assessmentId, ownerId: user.id } } : {})} />
     </main>;
   }

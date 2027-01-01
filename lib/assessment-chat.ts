@@ -5,7 +5,8 @@ import { ASSESSMENT_CHAT_API_PATH } from "@/lib/test-modules";
 
 export type AssessmentChatStep = PaperAssessmentStep;
 export type AssessmentChatMessage = { role: "user" | "assistant"; content: string };
-export type AssessmentChatContext = { assessmentId: string; step: AssessmentChatStep; userId: string };
+export type AssessmentChatContext = { assessmentId: string; step: AssessmentChatStep; userId: string; claimId?: string };
+export type AssessmentChatDraft = { claimId: string; text: string };
 export const ASSESSMENT_CHAT_MAX_MESSAGES = 7;
 export const ASSESSMENT_CHAT_QUESTION_LIMIT = 4000;
 export const ASSESSMENT_CHAT_ANSWER_LIMIT = 6000;
@@ -13,6 +14,10 @@ export const ASSESSMENT_CHAT_BODY_LIMIT = 208_000;
 
 export function isAssessmentChatStep(value: unknown): value is AssessmentChatStep {
   return PAPER_ASSESSMENT_STEPS.some(step => step.id === value);
+}
+
+export function isAssessmentChatClaimId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(value);
 }
 
 export function isAssessmentChatPrompt(value: unknown): value is string {
@@ -23,8 +28,10 @@ export function assessmentChatPath(assessmentPath: string, step: AssessmentChatS
   return `${assessmentPath}/chat?${new URLSearchParams({ step })}`;
 }
 
-export function assessmentChatDrawerPath(assessmentId: string, step: AssessmentChatStep) {
-  return `${researchAssessmentStepPath(assessmentId, step)}?chat=1`;
+export function assessmentChatDrawerPath(assessmentId: string, step: AssessmentChatStep, claimId?: string) {
+  const query = new URLSearchParams({ chat: "1" });
+  if (step === "breakdown" && claimId) query.set("chatClaim", claimId);
+  return `${researchAssessmentStepPath(assessmentId, step)}?${query}`;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -42,8 +49,11 @@ export async function loadAssessmentChatPrompt(step: AssessmentChatStep, token: 
 }
 
 export function parseAssessmentChatRequest(value: unknown) {
-  if (!record(value) || Object.keys(value).sort().join(",") !== "assessment_id,messages,step") return null;
-  const { assessment_id, step, messages } = value;
+  if (!record(value)) return null;
+  const { assessment_id, step, messages, claim_id } = value;
+  const expected = claim_id === undefined ? "assessment_id,messages,step" : "assessment_id,claim_id,messages,step";
+  if (Object.keys(value).sort().join(",") !== expected ||
+      (claim_id !== undefined && (step !== "breakdown" || !isAssessmentChatClaimId(claim_id)))) return null;
   if (!isResearchId(assessment_id) || !isAssessmentChatStep(step) || !Array.isArray(messages) ||
       messages.length < 1 || messages.length > ASSESSMENT_CHAT_MAX_MESSAGES || messages.length % 2 === 0) return null;
   const turns: AssessmentChatMessage[] = [];
@@ -54,16 +64,16 @@ export function parseAssessmentChatRequest(value: unknown) {
         typeof item.content !== "string" || !item.content.trim() || item.content.length > limit) return null;
     turns.push({ role, content: item.content.trim() });
   }
-  return { assessmentId: assessment_id, step, messages: turns };
+  return { assessmentId: assessment_id, step, messages: turns, ...(typeof claim_id === "string" && { claimId: claim_id }) };
 }
 
 export async function sendAssessmentMessage(
-  { assessmentId, step }: AssessmentChatContext, messages: AssessmentChatMessage[], token: string,
+  { assessmentId, step, claimId }: AssessmentChatContext, messages: AssessmentChatMessage[], token: string,
 ) {
   const response = await fetch(ASSESSMENT_CHAT_API_PATH, {
     method: "POST", cache: "no-store",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ assessment_id: assessmentId, step, messages }),
+    body: JSON.stringify({ assessment_id: assessmentId, step, messages, ...(claimId && { claim_id: claimId }) }),
     signal: AbortSignal.timeout(35_000),
   });
   const result: unknown = await response.json().catch(() => null);

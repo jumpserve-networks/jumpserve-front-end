@@ -19,7 +19,7 @@ export function PaperWorkNotices() {
     {state.activity.map(item => {
       const pending = workPending(item.stage) && !state.error && !item.status_error;
       const Icon = pending ? LoaderCircle : item.stage === "ready" ? CheckCircle2 : CircleAlert;
-      return <article key={`${item.id}:${item.step}`} data-paper-work-notice={`${item.id}:${item.step}`} aria-atomic="true" className="space-y-3 bg-card p-4 text-card-foreground shadow-lg">
+      return <article key={`${item.id}:${item.step}`} data-paper-work-notice={`${item.id}:${item.step}`} aria-atomic="true" className="space-y-3 bg-notification p-4 text-card-foreground shadow-lg">
         <div className="flex items-start justify-between gap-3"><div className="flex items-start gap-2"><Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 text-primary${pending ? " animate-spin" : ""}`} /><h2 className="text-sm font-semibold">{paperWorkHeading(item)}</h2></div><Button size="icon-sm" variant="ghost" aria-label={`Dismiss Step ${item.step} notification for ${item.title}`} onClick={() => manager.dismiss(item)}><X aria-hidden="true" /></Button></div>
         <p className="break-words text-sm font-medium">{item.title}</p>
         {item.step === 4 ? <p className="text-sm text-muted-foreground">{item.ready} of {item.total} experiment command packages ready.{item.needs_attention ? ` ${item.needs_attention} need attention.` : ""}</p> : null}
@@ -29,7 +29,7 @@ export function PaperWorkNotices() {
         <Link prefetch={false} href={workPath(item)} onClick={() => manager.dismiss(item)} className={buttonVariants({ size: "sm" })}>View Step {item.step}</Link>
       </article>;
     })}
-    {state.error && state.activity.length ? <div role="alert" className="space-y-2 bg-card p-4 text-sm"><p>{state.error}</p><p>The last recorded progress is retained. JumpServe will retry automatically.</p><Button size="sm" variant="outline" onClick={() => void manager.refresh()}>Retry background status</Button></div> : null}
-    {state.persistenceError ? <p className="bg-card p-3 text-sm">{state.persistenceError}</p> : null}
+    {state.error && state.activity.length ? <div role="alert" className="space-y-2 bg-notification p-4 text-sm"><p>{state.error}</p><p>The last recorded progress is retained. JumpServe will retry automatically.</p><Button size="sm" variant="outline" onClick={() => void manager.refresh()}>Retry background status</Button></div> : null}
+    {state.persistenceError ? <p className="bg-notification p-3 text-sm">{state.persistenceError}</p> : null}
   </>;
 }

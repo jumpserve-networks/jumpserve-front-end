@@ -250,6 +250,11 @@ test('legacy assessment chat links preserve sign-in and open the drawer on the n
   await renderPage('reviewStep',stepProps(4,{chat:'1',tag:'fixture'}));
   assert.equal(capture('SkillAssessment').chatInitiallyOpen,true);
   assert.deepEqual(capture('SkillAssessment').query,{tag:'fixture'});
+  state.captures = [];
+  await renderPage('reviewStep', stepProps(2,{chat:'1',chatClaim:'C2'}));
+  assert.equal(capture('SkillAssessment').chatInitiallyOpen, true);
+  assert.equal(capture('SkillAssessment').chatClaimId, 'C2');
+  assert.deepEqual(capture('SkillAssessment').query, {});
 });
 
 test('retired Verifier step links open Experiment Results and drop the Verifier cursor', async () => {

@@ -12,19 +12,27 @@ import {
   ASSESSMENT_CHAT_QUESTION_LIMIT,
   sendAssessmentMessage,
   type AssessmentChatContext,
+  type AssessmentChatDraft,
   type AssessmentChatMessage,
 } from "@/lib/assessment-chat";
 
-export function ChatPanel({ assessment, initialMessage = "" }: {
+export function ChatPanel({ assessment, initialMessage = "", draft }: {
   assessment: AssessmentChatContext;
   initialMessage?: string;
+  draft?: AssessmentChatDraft;
 }) {
   const [messages, setMessages] = useState<AssessmentChatMessage[]>([]);
-  const [input, setInput] = useState(initialMessage);
+  const [input, setInput] = useState(draft?.text ?? initialMessage);
+  const [appliedDraft, setAppliedDraft] = useState(draft);
   const [isLoading, setIsLoading] = useState(false);
   const [sendError, setSendError] = useState("");
   const conversationVersion = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  if (draft !== appliedDraft) {
+    setAppliedDraft(draft);
+    if (draft) setInput(draft.text);
+  }
 
   useEffect(() => () => { conversationVersion.current += 1; }, []);
 
@@ -49,12 +57,12 @@ export function ChatPanel({ assessment, initialMessage = "" }: {
         role,
         content: role === "assistant" ? content.slice(0, ASSESSMENT_CHAT_ANSWER_LIMIT) : content,
       }));
-      const response = await sendAssessmentMessage(assessment, turns, token);
+      const response = await sendAssessmentMessage({ ...assessment, claimId: draft?.claimId }, turns, token);
       if (version !== conversationVersion.current) return;
       setMessages((prev) => [...prev, { role: "assistant", content: response }]);
     } catch (error) {
       if (version !== conversationVersion.current) return;
-      setInput(text);
+      setInput(current => current || text);
       setMessages((prev) => prev.slice(0, -1));
       setSendError(error instanceof Error ? error.message : "Unable to send your message. Please try again.");
     } finally {
@@ -65,7 +73,7 @@ export function ChatPanel({ assessment, initialMessage = "" }: {
   function handleNewChat() {
     conversationVersion.current += 1;
     setMessages([]);
-    setInput(initialMessage);
+    setInput(draft?.text ?? initialMessage);
     setSendError("");
     setIsLoading(false);
   }
@@ -84,8 +92,8 @@ export function ChatPanel({ assessment, initialMessage = "" }: {
             <div className="flex h-full items-center justify-center">
               <div className="text-center">
                 <p className="text-lg font-medium text-muted-foreground">Ask about this assessment</p>
-                {initialMessage && (
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setInput(initialMessage)}
+                {(draft?.text || initialMessage) && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setInput(draft?.text ?? initialMessage)}
                     className="mt-4 h-auto max-w-full whitespace-normal rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-border hover:text-primary dark:hover:border-primary/40">
                     Use suggested prompt
                   </Button>

@@ -17,6 +17,7 @@ import { formatTrainingBatchDuration } from "@/lib/training-batch";
 import { campaignProgressText, workerTaskLabels, type UploadedWorkerSummary } from "@/lib/uploaded-worker-summary";
 import { cn } from "@/lib/utils";
 import { AssessmentAdvancedOptions, ExperimentTimeSlider, experimentMinutesFromForm } from "./assessment-advanced-options";
+import { AssessmentChatDrawer, AssessmentChatTrigger } from "./assessment-chat-drawer";
 import { AssessmentMaterialsFields, hasSupportingMaterials, materialsFormValues, startWithSupportingMaterials } from "./assessment-materials-fields";
 import { AssessmentVisibilityChoice } from "./assessment-visibility-choice";
 import { AssessmentPaperPreview, continueHostedWizard, HostedExperimentPlan, HostedWizardQuestions, useHostedAssessmentWizard } from "./hosted-assessment-wizard";
@@ -196,6 +197,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
     active || paused || currentStatus === "awaiting_extension");
   const pending = Object.values(wizard.state.questions ?? {}).filter(question => !Object.hasOwn(wizard.state.answers, question.id));
   const paperReady = wizard.claims.length > 0 && !pending.some(question => question.step === 2);
+  const chatReady = Boolean(paper) && completed || current === "breakdown" && wizard.claims.length > 0;
   const overview = wizard.state.overview;
   const planReady = Boolean(wizard.state.experiments?.length) && !pending.some(question => question.step <= 3);
   const paperTitle = paper?.title;
@@ -310,13 +312,14 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
       <Button type="submit" disabled={starting}>{starting ? "Queuing assessment…" : "Start assessment"}</Button>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     </form> : <AssessmentStartUnavailable />);
-  return <>
+  return <AssessmentChatDrawer key={`${assessmentId}:${current}`} assessmentId={assessmentId} step={current}
+    defaultOpen={chatInitiallyOpen} available={chatReady}>
     <PaperAssessmentSteps current={current} path={path} executionTitle="Experiment Activity" assessment={stepsAvailable || Boolean(verifiedSource || currentStatus)}
       implementation={stepsAvailable || canOpenPlan || current === "implementation"}
       execution={stepsAvailable || canOpenExecution || current === "execution" || currentStatus === "awaiting_extension"}
       results={stepsAvailable} />
-    <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }} assessmentId={assessmentId}
-      step={current} chatReady={Boolean(paper) && completed} chatInitiallyOpen={chatInitiallyOpen} pdfHref={paperPdf} />
+    <SkillAssessmentHeader paper={paper ?? { title: notice?.paperTitle ?? sourceTitle ?? notice?.fileName ?? "Assess a Paper" }}
+      chat={chatReady ? <AssessmentChatTrigger /> : null} pdfHref={paperPdf} />
     {compact ? <section ref={progressPanel} className="scroll-mt-24">
       <p role={currentStatus === "failed" ? "alert" : "status"} className="text-sm text-muted-foreground">{compactStatus}</p>
       {uploadStart}
@@ -380,7 +383,7 @@ export function UploadedAssessmentProgress({ assessmentId, ownerId, source, stat
         {uploadStart}
       </>}
     </AssessmentProgressPanel> : null}
-  </>;
+  </AssessmentChatDrawer>;
 }
 
 function AssessmentProgressPanel({ progress, panelRef, borderRef, children }: {
@@ -512,7 +515,7 @@ export function PublicUploadedAssessmentProgress({ assessmentId, viewerId, initi
 
   return <>
     <PaperAssessmentSteps path={researchAssessmentPath(assessmentId)} />
-    <SkillAssessmentHeader paper={{ title: (progress && title) || "Assess a Paper" }} assessmentId={assessmentId} step="upload" chatReady={false} />
+    <SkillAssessmentHeader paper={{ title: (progress && title) || "Assess a Paper" }} />
     <AssessmentProgressPanel progress={progress}>
       {progress ? <>
         {progress.status === "completed" ? <p role="status" className="text-sm font-medium">Assessment complete.</p> : null}

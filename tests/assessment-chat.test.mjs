@@ -4,6 +4,7 @@ import { beforeEach, test } from 'node:test';
 
 const privateId = '10000000-0000-4000-8000-000000000001';
 const publicId = '20000000-0000-4000-8000-000000000002';
+const inProgressId = '30000000-0000-4000-8000-000000000003';
 const bundle = {
   paper: { title: 'Queue experiment', authors: ['Test Author'], domain: 'Networking', url: 'https://example.test/paper', pdf_copy: true, sha256: 'a'.repeat(64) },
   wizard: {
@@ -35,6 +36,15 @@ const replacements = {
     }
     export async function readCompletedSkillAssessment(viewer, id) {
       return viewer === 'owner' && id === '${privateId}' ? { bundle: globalThis.__assessmentChatBundle } : null;
+    }
+    export async function readHostedAssessmentWizard(viewer, id) {
+      return viewer === 'owner' && id === '${inProgressId}' ? {
+        claims: [
+          { id: 'C1', page: 1, claim: 'The counters change.', criterion: 'Compare intervals.', scope: 'One route.' },
+          { id: 'C2', page: 2, claim: 'The effect holds with a second route.', criterion: 'Compare both routes.', scope: 'Two routes.' },
+        ],
+        state: { overview: { text: 'A study about network counters.', pages: [1] }, answers: { input: { text: 'Private author reply', answered_at: '2026-12-31T00:00:00Z' } } },
+      } : null;
     }
     export async function openAssessmentRunEvidence(viewer, id) {
       if (viewer !== 'owner' || id !== '${publicId}') return null;
@@ -116,6 +126,22 @@ test('the prompt endpoint reads current text for a valid step and requires a Goo
   assert.deepEqual(await unavailable.json(), { error: 'The suggested prompt is unavailable.' });
   assert.deepEqual(reads, ['breakdown', 'breakdown', 'upload']);
   assert.deepEqual(calls, []);
+});
+
+test('claim chat uses the saved Step 2 claim for the assessment owner while work is in progress', async () => {
+  const request = { assessment_id: inProgressId, step: 'breakdown', messages, claim_id: 'C2' };
+  assert.equal((await post(request, 'other')).status, 404);
+  assert.equal((await post({ ...request, claim_id: 'unknown' }, 'owner')).status, 404);
+  assert.equal((await post({ ...request, claim_id: 'invalid id' }, 'owner')).status, 400);
+  assert.equal((await post({ ...request, step: 'execution' }, 'owner')).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await post(request, 'owner')).status, 200);
+  const { input } = calls[0];
+  const context = JSON.parse(input.input[0].content);
+  assert.equal(context.selected_claim, 'C2');
+  assert.equal(context.evidence.claims.records[0].criterion, 'Compare both routes.');
+  assert.doesNotMatch(input.input[0].content, /Private author reply/);
+  assert.equal(input.tools, undefined);
 });
 
 test('assessment chat grounds the first turn in its saved step and retrieves detailed evidence on demand', async () => {

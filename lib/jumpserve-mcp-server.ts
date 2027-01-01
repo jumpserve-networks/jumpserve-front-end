@@ -12,6 +12,7 @@ import { DEFAULT_TRAINING_SET, isTrainingBatchId, isTrainingSetId, trainingSetLa
 import { assessmentExpectsWorkerHeartbeat, isPaperSha256, localAssessmentSourcePage, uploadedAssessmentActivityLabels, type LocalAssessmentSource, type UploadedAssessmentRunProgress, type UploadedAssessmentStatus } from "@/lib/local-assessment-source";
 import { workerHeartbeat } from "@/lib/platform-worker-heartbeat";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
+import type { hostedAssessmentTools } from "@/lib/jumpserve-hosted-assessment-tools";
 
 export const DOWNLOAD_ASSESSMENT_PDF_TOOL = "download_assessment_pdf";
 export const SAVE_VERIFIER_RESULT_TOOL = "save_verifier_result";
@@ -54,6 +55,11 @@ export function isUploadedAssessmentWriteRequest(body: unknown) {
     request.data.params.name === START_UPLOADED_ASSESSMENT_TOOL);
 }
 
+export function isHostedAssessmentRequest(body: unknown, tools: ReturnType<typeof hostedAssessmentTools>) {
+  const request = CallToolRequestSchema.safeParse(body);
+  return request.success && tools.some(tool => tool.definition.name === request.data.params.name);
+}
+
 export async function serveJumpServeTools(request: Request, body: unknown, origin: string, tools: {
   getInstructions: (role: SkillRole, versionId?: string) => Promise<PublishedSkillInstructions | null>;
   download: (id: string) => Promise<Record<string, string | number> | null>;
@@ -64,6 +70,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   submit: (id: string) => Promise<string>;
   getTrainingBatch: (id: number) => Promise<TrainingBatch | null>;
   startTrainingBatch: (requestId: string, trainingSet: TrainingSetId) => Promise<number>;
+  hostedAssessments?: ReturnType<typeof hostedAssessmentTools>;
   uploadedAssessments?: {
     prepare: (id: string, source: LocalAssessmentSource) => Promise<{ status: "stored" } | { status: "pending"; upload_url: string }>;
     start: (id: string) => Promise<UploadedAssessmentStatus>;
@@ -73,6 +80,7 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   const server = new Server({ name: "JumpServe", version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: [
+      ...(tools.hostedAssessments?.map(tool => tool.definition) ?? []),
       {
         name: DOWNLOAD_ASSESSMENT_PDF_TOOL,
         description: "Fetch a private Step 1 research PDF from your Google account by its assessment ID. Download the returned short-lived URL directly to your local workspace and verify the SHA-256 and byte count. Use the JumpServe skill download_paper.py helper when available. Keep the ticket out of the assessment bundle and user-facing output. If access expires, request a fresh ticket for the same ID.",
@@ -178,6 +186,11 @@ export async function serveJumpServeTools(request: Request, body: unknown, origi
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments;
     try {
+      const hosted = tools.hostedAssessments?.find(tool => tool.definition.name === params.name);
+      if (hosted) {
+        if (!args || !isResearchId(args.assessment_id)) throw new Error("A valid assessment ID is required.");
+        return result(await hosted.call(args.assessment_id, args));
+      }
       if (tools.uploadedAssessments && args && isResearchId(args.assessment_id)) {
         const id = args.assessment_id;
         if (params.name === PREPARE_UPLOADED_ASSESSMENT_TOOL && Object.keys(args).length === 3 &&
