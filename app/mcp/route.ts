@@ -1,6 +1,7 @@
-import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
-import { connectorActor, connectorMayDownloadSource, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, queueUploadedAssessment, readLocalAssessmentSource, readUploadedAssessmentProgress, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment, uploadedAssessmentCoordinator } from "@/lib/jumpserve-mcp-store";
-import { isAssessmentPdfDownloadRequest, isTrainingBatchStartRequest, isUploadedAssessmentWriteRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
+import { BoundedBodyError, isOpaqueCredential, mcpConfig, MCP_DOWNLOAD_SCOPE, MCP_HOSTED_ASSESSMENT_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, readBoundedBody } from "@/lib/jumpserve-mcp-oauth";
+import { connectorActor, connectorMayDownloadSource, connectorMayRunHostedAssessments, connectorMayStartTraining, getSkillInstructions, localAssessmentSourceTicket, previewAssessment, queueUploadedAssessment, readLocalAssessmentSource, readUploadedAssessmentProgress, reserveLocalAssessmentSource, saveCoachReport, saveGeneratorResult, saveVerifierResult, submitAssessment, uploadedAssessmentCoordinator, uploadedAssessmentStartsEnabled } from "@/lib/jumpserve-mcp-store";
+import { isAssessmentPdfDownloadRequest, isHostedAssessmentRequest, isTrainingBatchStartRequest, isUploadedAssessmentWriteRequest, isVerifierSaveRequest, serveJumpServeTools } from "@/lib/jumpserve-mcp-server";
+import { hostedAssessmentTools } from "@/lib/jumpserve-hosted-assessment-tools";
 import { isPaperSha256 } from "@/lib/local-assessment-source";
 import { MAX_VERIFIER_REQUEST_BYTES } from "@/lib/jumpserve-verification";
 import { getSyntheticBatchConfiguration, getTrainingBatchHistorySource, readTrainingBatch, requestSyntheticBatchStart, TrainingSetSelectionConflict } from "@/lib/synthetic-batch-server";
@@ -40,6 +41,17 @@ export async function POST(request: Request) {
   } catch (error) {
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid request body." } },
       { status: error instanceof BoundedBodyError ? error.status : exceedsAssessmentLimit ? 413 : 400 });
+  }
+  const hostedAssessments = uploadedAssessmentStartsEnabled() ? hostedAssessmentTools(actor, config.issuer) : undefined;
+  if (hostedAssessments && isHostedAssessmentRequest(body, hostedAssessments)) {
+    try {
+      if (!await connectorMayRunHostedAssessments(token, config.resource)) return new Response(null, { status: 403, headers: {
+        "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${config.metadata}", scope="${MCP_SCOPE} ${MCP_HOSTED_ASSESSMENT_SCOPE}"`,
+        "Cache-Control": "no-store",
+      } });
+    } catch {
+      return new Response(null, { status: 503 });
+    }
   }
   let sourceAccess: Promise<boolean> | undefined;
   const mayDownload = () => sourceAccess ??= connectorMayDownloadSource(token, config.resource);
@@ -89,6 +101,7 @@ export async function POST(request: Request) {
     }
   }
   const response = await serveJumpServeTools(request, body, config.issuer, {
+    hostedAssessments,
     getInstructions: getSkillInstructions,
     download: async id => {
       if (!await mayDownload()) throw new Error("Reconnect the JumpServe plugin to allow downloading Step 1 PDFs.");

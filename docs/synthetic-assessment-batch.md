@@ -555,6 +555,34 @@ and `x-upsert: false`. Call `start_uploaded_assessment` with the same UUID,
 then use `get_uploaded_assessment` to follow it through the database save.
 Each call reuses the same assessment ID.
 
+### Start private hosted assessment steps from a terminal
+
+Apply `202701010001_jumpserve_mcp_hosted_assessment_access.sql` before releasing
+the website. Authorize the new permission once on the JumpServe consent page.
+The existing connector can then run each command without a browser session.
+
+```sh
+codex mcp login jumpserve --no-browser --scopes assessments:share,assessments:read-source,assessments:run-hosted
+```
+
+Use the JumpServe MCP tools from a Codex CLI session in this order.
+
+| Step | Tool and inputs |
+| --- | --- |
+| 1. Prepare the PDF | Call `prepare_hosted_assessment` with a new `assessment_id`, `sha256`, and `byte_count`. If pending, PUT the PDF to the returned `upload_url` with `Content-Type: application/pdf` and `x-upsert: false`. To retry a paper already in your account, pass its `source_assessment_id` in place of the hash and byte count. |
+| 2. Break down the paper | Call `start_hosted_assessment` with the new `assessment_id`. You can specify `max_experiment_minutes`. The default is 60 minutes. |
+| 3. Plan experiments | Review the paper breakdown in `get_hosted_assessment`. After the owner approves it, call `continue_hosted_assessment` with `from_step: 2`. |
+| 4. Run experiments | Review the plan in `get_hosted_assessment`. After the owner approves it, call `continue_hosted_assessment` with `from_step: 3`. |
+| 5. Read the results | Once the status is `completed`, call `get_hosted_assessment_results` with the same `assessment_id`. |
+
+Call `get_hosted_assessment` after each start to see the current step, saved
+work, worker events and outstanding questions. Submit the owner’s replies with
+`answer_hosted_assessment_question`. If the run requests more experiment time,
+use `answer_hosted_assessment_extension` with the recorded request timestamp and
+the owner’s decision. Pass zero additional minutes to finish with saved evidence.
+On an uncertain response, check progress and retry with the same assessment ID
+and arguments. Keep signed upload URLs out of user-facing messages and logs.
+
 After the assessment result is saved, the coordinator archives the commands,
 testbed descriptions, and verified text observations referenced by its run
 receipts. The archive uses the private assessment materials bucket. Chat reads

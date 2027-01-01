@@ -7,6 +7,7 @@ import { paperDetailTree } from "@/lib/paper-detail-dependencies";
 import { PAPER_BREAKDOWN_SECTIONS } from "@/lib/research-paper-breakdown";
 import { researchAssessmentPath, researchAssessmentStepPath, researchSearchSuffix } from "@/lib/research-pathways";
 import { AnnotatedPaper } from "./annotated-paper";
+import { AssessmentChatDrawer, AssessmentChatTrigger } from "./assessment-chat-drawer";
 import { PaperAssessmentSteps } from "./paper-assessment-steps";
 import { PaperDetailOutline } from "./paper-detail-outline";
 import { PaperPdfSource } from "./paper-pdf-source";
@@ -15,11 +16,12 @@ import { SkillAssessmentHeader } from "./skill-assessment-header";
 import { SkillReproducibilitySummary, type MaterialsOwner } from "./skill-assessment-reproducibility";
 
 type Wizard = NonNullable<AssessmentBundle["wizard"]>;
-type Stage = "breakdown" | "implementation" | "execution" | "results";
+type ExperimentStage = "implementation" | "execution";
+type Stage = "breakdown" | ExperimentStage | "results";
 
 function AssessmentOutline({ wizard, stage }: {
   wizard: Wizard;
-  stage: Exclude<Stage, "results">;
+  stage: ExperimentStage;
 }) {
   return <div className="space-y-5">{PAPER_BREAKDOWN_SECTIONS.map((section, index) => {
     const prefix = String(index + 1);
@@ -39,22 +41,15 @@ function AssessmentOutline({ wizard, stage }: {
         experiments={wizard.experiments} prefix={prefix} sourceCount={nodes.length} stage={stage}
       /> : null}
     </>;
-    return <details key={section.id} open={stage === "breakdown" || isExperiment}>
+    return <details key={section.id} open={isExperiment}>
       <summary id={id} className="cursor-pointer font-semibold">{title}</summary>
       <div className="space-y-3 pt-3">{content}</div>
     </details>;
   })}</div>;
 }
 
-function PaperBreakdown({ wizard }: Pick<AssessmentBundle, "wizard">) {
-  return <section className="max-w-5xl space-y-6" aria-labelledby="skill-breakdown">
-    <h2 id="skill-breakdown" className="text-lg font-semibold">Paper Breakdown</h2>
-    {wizard ? <AssessmentOutline wizard={wizard} stage="breakdown" /> : null}
-  </section>;
-}
-
 function ExperimentPlan({ methods, wizard, stage }: Pick<AssessmentBundle, "methods" | "wizard"> & {
-  stage: "implementation" | "execution";
+  stage: ExperimentStage;
 }) {
   const setup = stage === "execution";
   const savedMethods = setup ? methods.filter(method => method.commands) : methods;
@@ -93,8 +88,9 @@ function ExperimentResults({ summary, claims, runs, limitations, limitation_summ
   </section>;
 }
 
-export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen, materialsOwner, ownerContent }: {
+export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady = true, chatInitiallyOpen, chatClaimId, materialsOwner, ownerContent }: {
   bundle: AssessmentBundle; assessmentId: string; current: Stage; query: Record<string, string | string[] | undefined>; pdfReady?: boolean; chatInitiallyOpen?: boolean;
+  chatClaimId?: string;
   materialsOwner?: MaterialsOwner;
   ownerContent?: ReactNode;
 }) {
@@ -102,21 +98,21 @@ export function SkillAssessment({ bundle, assessmentId, current, query, pdfReady
   const path = researchAssessmentPath(assessmentId);
   const pdfHref = paper.pdf_copy && pdfReady ? `${path}/paper` : undefined;
   const next = current === "breakdown" ? "implementation" : current === "implementation" ? "execution" : "results";
-  return <article className="min-w-0 space-y-7 break-words">
-    <PaperAssessmentSteps current={current} assessment implementation execution results path={path} suffix={researchSearchSuffix(query)} />
-    <SkillAssessmentHeader paper={paper} assessmentId={assessmentId} step={current} chatInitiallyOpen={chatInitiallyOpen} pdfHref={pdfHref} />
-    {ownerContent}
-    {current === "breakdown" ? <>
-      <PaperBreakdown wizard={wizard} />
-      {pdfHref ? <PaperPdfSource sourceHref={pdfHref}>
+  return <AssessmentChatDrawer key={`${assessmentId}:${current}`} assessmentId={assessmentId} step={current}
+    defaultOpen={chatInitiallyOpen} initialClaim={chatClaimId ? claims.find(claim => claim.id === chatClaimId) : undefined}>
+    <article className="min-w-0 space-y-7 break-words">
+      <PaperAssessmentSteps current={current} assessment implementation execution results path={path} suffix={researchSearchSuffix(query)} />
+      <SkillAssessmentHeader paper={paper} pdfHref={pdfHref} chat={<AssessmentChatTrigger />} />
+      {ownerContent}
+      {current === "breakdown" && pdfHref ? <PaperPdfSource sourceHref={pdfHref}>
         <AnnotatedPaper pdfHref={pdfHref} mode="claims" annotations={claims.map(claim => ({ ...claim, finding: "", runIds: [] }))} />
       </PaperPdfSource> : null}
-    </> : null}
-    {current === "implementation" || current === "execution" ? <ExperimentPlan methods={methods} wizard={wizard} stage={current} /> : null}
-    {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations}
-      limitation_summaries={limitation_summaries} wizard={wizard} materialsOwner={materialsOwner} pdfHref={pdfHref} /> : null}
-    {current !== "results" ? <Button nativeButton={false} render={<Link href={researchAssessmentStepPath(assessmentId, next) + researchSearchSuffix(query)} />}>
-      Continue
-    </Button> : null}
-  </article>;
+      {current === "implementation" || current === "execution" ? <ExperimentPlan methods={methods} wizard={wizard} stage={current} /> : null}
+      {current === "results" ? <ExperimentResults summary={summary} claims={claims} runs={runs} limitations={limitations}
+        limitation_summaries={limitation_summaries} wizard={wizard} materialsOwner={materialsOwner} pdfHref={pdfHref} /> : null}
+      {current !== "results" ? <Button nativeButton={false} render={<Link href={researchAssessmentStepPath(assessmentId, next) + researchSearchSuffix(query)} />}>
+        Continue
+      </Button> : null}
+    </article>
+  </AssessmentChatDrawer>;
 }

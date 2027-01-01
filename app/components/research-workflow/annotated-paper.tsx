@@ -7,6 +7,7 @@ import { Input } from "@/app/components/ui/input";
 import { skillClaimOutcomeLabel, type AssessmentClaimOutcome } from "@/lib/assessment-claim-outcomes";
 import type { AssessmentBundle } from "@/lib/jumpserve-assessment-bundle";
 import { cn } from "@/lib/utils";
+import { ClaimChatTrigger } from "./assessment-chat-drawer";
 import { usePaperPageCanvas, usePaperPdf } from "./paper-pdf-source";
 import { ResearchSelect } from "./select";
 
@@ -154,15 +155,18 @@ function PaperPages({ annotations, pageCount, showOutcomes }: { annotations: Cla
         {showOutcomes ? <ResearchSelect label="Filter claims by outcome" value={filter} onChange={value => { setFilter(value); setSelection(undefined); }}
           options={[{ value: "", label: "All outcomes" }, ...Object.entries(skillClaimOutcomeLabel).map(([value, label]) => ({ value, label }))]} /> : null}
         {visible.length ? <ul className="max-h-64 divide-y overflow-auto rounded-md border">
-          {visible.map(annotation => <li key={annotation.id}>
+          {visible.map(annotation => <li key={annotation.id} className={cn(!showOutcomes && "flex items-center gap-1 pr-1.5",
+            !showOutcomes && active?.id === annotation.id && "bg-accent")}>
             <Button type="button" variant="ghost" aria-pressed={active?.id === annotation.id} aria-controls={`${id}-annotation`}
-              onClick={() => selectAnnotation(annotation)} className={cn("h-auto w-full justify-start rounded-none p-2.5 text-left whitespace-normal", active?.id === annotation.id && "bg-accent")}>
+              onClick={() => selectAnnotation(annotation)} className={cn("h-auto w-full justify-start rounded-none p-2.5 text-left whitespace-normal",
+                showOutcomes ? active?.id === annotation.id && "bg-accent" : "min-w-0 flex-1")}>
               <span className="min-w-0 flex-1">
                 <span className="block text-xs text-muted-foreground">{annotation.id} · PDF page {annotation.page}</span>
                 <span className="line-clamp-2">{annotation.claim}</span>
               </span>
               {showOutcomes ? <OutcomeBadge outcome={annotation.outcome} /> : null}
             </Button>
+            {!showOutcomes ? <ClaimChatTrigger claim={annotation} /> : null}
           </li>)}
         </ul> : <p role="status" className="text-xs text-muted-foreground">No claims have this outcome.</p>}
       </div> : <p className="text-sm text-muted-foreground">{showOutcomes ? "No claim outcomes were recorded." : "Claim annotations appear as JumpServe reads the paper."}</p>}

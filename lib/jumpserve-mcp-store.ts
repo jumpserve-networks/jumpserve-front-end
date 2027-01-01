@@ -12,7 +12,7 @@ import { canonicalJson, prepareAssessmentBundle, type AssessmentBundle } from "@
 import { ASSESSMENT_MATERIALS_BUCKET, assertMaterialsTarget, githubMaterialRepository, type MaterialFile, type Materials, type MaterialsReceipt, type MaterialsSnapshot } from "@/lib/assessment-materials";
 import { downloadRepositorySnapshot } from "@/lib/assessment-materials-github";
 import { parsePrimaryClaimInventory, preparePrimaryClaimCoverage, type PrimaryClaim } from "@/lib/assessment-primary-claims";
-import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
+import { clientInfo, credentialHash, isRegisteredClientId, MCP_DOWNLOAD_SCOPE, MCP_HOSTED_ASSESSMENT_SCOPE, MCP_SCOPE, MCP_TRAINING_SCOPE, opaqueCredential } from "@/lib/jumpserve-mcp-oauth";
 import { DEFAULT_EXPERIMENT_MINUTES, isExperimentMinutes, isPaperSha256, isUploadedAssessmentActivityKind, isUploadedAssessmentCheckpointStatus, isWorkerTelemetryTimestamp, localAssessmentSourceFilename, PAPER_UPLOAD_BUCKET, uploadedAssessmentStages, type AssessmentVisibility, type InProgressAssessment, type LocalAssessmentSource, type PublicInProgressAssessment, type UploadedAssessmentCheckpointStatus, type UploadedAssessmentRunProgress, type UploadedAssessmentStage, type UploadedAssessmentStatus, type UploadedAssessmentTelemetry } from "@/lib/local-assessment-source";
 import { LOCAL_ASSESSMENT_PDF_MAX_BYTES } from "@/lib/research-paper-upload";
 import { encodeAssessmentCursor, newestAssessmentFirst, type AssessmentCursor } from "@/lib/research-assessment-cursor";
@@ -166,10 +166,17 @@ async function sourceIdentity(db: ServiceDatabase, owner: string, assessmentId: 
   return data;
 }
 
+async function assessmentWasDeleted(db: ServiceDatabase, assessmentId: string) {
+  const { data, error } = await db.rpc("research_assessment_deleted", { p_study: assessmentId });
+  if (error && error.code !== "PGRST202") throw new Error("JumpServe could not verify that the assessment is active.");
+  return data === true;
+}
+
 export async function readLocalAssessmentSource(owner: string, assessmentId: string) {
   const db = await serviceDatabase();
   const source = await sourceIdentity(db, owner, assessmentId);
-  return source && await verifiedPdfObject(db.storage.from(PAPER_UPLOAD_BUCKET), sourceObject(owner, source.sha256), source.sha256, source.byte_count);
+  if (!source || await assessmentWasDeleted(db, assessmentId)) return null;
+  return verifiedPdfObject(db.storage.from(PAPER_UPLOAD_BUCKET), sourceObject(owner, source.sha256), source.sha256, source.byte_count);
 }
 
 export async function readLocalAssessmentSourceTitle(owner: string, assessmentId: string) {
@@ -206,7 +213,8 @@ export async function localAssessmentSourceTicket(owner: string, assessmentId: s
   const db = await serviceDatabase();
   const source = await sourceIdentity(db, owner, assessmentId);
   const storage = db.storage.from(PAPER_UPLOAD_BUCKET);
-  if (!source || !await verifiedPdfObject(storage, sourceObject(owner, source.sha256), source.sha256, source.byte_count)) return null;
+  if (!source || await assessmentWasDeleted(db, assessmentId) ||
+      !await verifiedPdfObject(storage, sourceObject(owner, source.sha256), source.sha256, source.byte_count)) return null;
   const filename = localAssessmentSourceFilename(assessmentId);
   const { data, error } = await storage.createSignedUrl(sourceObject(owner, source.sha256), expiresIn, { download: filename });
   if (error || !data) throw new Error("JumpServe could not prepare the private PDF download.");
@@ -830,6 +838,7 @@ async function attachStepOnePdf(db: ServiceDatabase, owner: string, id: string, 
 
 export async function createAuthorizationCode(owner: string, request: {
   clientId: string; redirectUri: string; challenge: string; readSources: boolean; startTraining: boolean;
+  runHostedAssessments?: boolean;
 }, resource: string) {
   const db = await serviceDatabase();
   const { error: cleanup } = await db.from("jumpserve_mcp_codes").delete().eq("owner_id", owner).lt("expires_at", new Date().toISOString());
@@ -839,6 +848,7 @@ export async function createAuthorizationCode(owner: string, request: {
     code_hash: credentialHash(code), owner_id: owner, client_id: request.clientId,
     redirect_uri: request.redirectUri, resource, challenge: request.challenge, read_sources: request.readSources,
     start_training: request.startTraining,
+    ...(request.runHostedAssessments && { run_hosted_assessments: true }),
   });
   if (error) throw new Error("Could not prepare connector sign-in.");
   return code;
@@ -848,24 +858,34 @@ export async function exchangeGrant(input: {
   grant: "authorization_code" | "refresh_token"; proof: string; client: string;
   resource: string; redirect: string | null; challenge: string | null; readSources: boolean | null;
   startTraining: boolean | null;
+  runHostedAssessments: boolean | null;
 }) {
   const db = await serviceDatabase();
   const access = opaqueCredential();
   const refresh = opaqueCredential();
-  const { data, error } = await db.rpc("jumpserve_mcp_exchange_training", {
+  const params = {
     p_grant: input.grant, p_proof_hash: credentialHash(input.proof), p_client: input.client,
     p_resource: input.resource, p_access: credentialHash(access), p_refresh: credentialHash(refresh),
     p_redirect: input.redirect, p_challenge: input.challenge, p_read_sources: input.readSources,
     p_start_training: input.startTraining,
+  };
+  const exchange = await db.rpc("jumpserve_mcp_exchange_hosted", {
+    ...params, p_run_hosted_assessments: input.runHostedAssessments,
   });
+  const { data, error } = exchange.error?.code === "PGRST202" && input.runHostedAssessments !== true
+    ? await db.rpc("jumpserve_mcp_exchange_training", params) : exchange;
   if (error) throw new Error("Could not verify connector sign-in.");
   const scopes = {
     share: MCP_SCOPE, source: MCP_DOWNLOAD_SCOPE,
     share_training: `${MCP_SCOPE} ${MCP_TRAINING_SCOPE}`,
     source_training: `${MCP_DOWNLOAD_SCOPE} ${MCP_TRAINING_SCOPE}`,
   };
-  const scope = typeof data === "string" && Object.hasOwn(scopes, data) ? scopes[data as keyof typeof scopes] : undefined;
-  return scope ? { access_token: access, refresh_token: refresh, scope } : null;
+  if (typeof data !== "string") return null;
+  const hosted = data.endsWith("_hosted");
+  const key = hosted ? data.slice(0, -"_hosted".length) : data;
+  if (!Object.hasOwn(scopes, key)) return null;
+  const scope = scopes[key as keyof typeof scopes];
+  return { access_token: access, refresh_token: refresh, scope: hosted ? `${scope} ${MCP_HOSTED_ASSESSMENT_SCOPE}` : scope };
 }
 
 export async function connectorActor(token: string, resource: string) {
@@ -886,6 +906,14 @@ export async function connectorMayStartTraining(token: string, resource: string)
   const db = await serviceDatabase();
   const { data, error } = await db.rpc("jumpserve_mcp_can_start_training", { p_access: credentialHash(token), p_resource: resource });
   if (error) throw new Error("Could not verify the connector’s batch start permission.");
+  return data === true;
+}
+
+export async function connectorMayRunHostedAssessments(token: string, resource: string) {
+  const db = await serviceDatabase();
+  const { data, error } = await db.rpc("jumpserve_mcp_can_run_hosted_assessments", { p_access: credentialHash(token), p_resource: resource });
+  if (error?.code === "PGRST202") return false;
+  if (error) throw new Error("Could not verify the connector’s hosted assessment permission.");
   return data === true;
 }
 
@@ -920,7 +948,7 @@ export async function readAssessmentPreview(owner: string, id: string) {
     .eq("owner_id", owner).eq("id", id)
     .or("completed_at.not.is.null,study_id.not.is.null").maybeSingle();
   if (error) throw new Error("JumpServe could not load the private assessment.");
-  if (!data) return null;
+  if (!data || (data.study_id && await assessmentWasDeleted(db, data.study_id))) return null;
   const { bundle } = prepareAssessmentBundle(data.bundle);
   const pdfReady = !!bundle.paper.pdf_copy && await verifiedPdf(db, owner, id);
   return { bundle, studyId: data.study_id as string | null, pdfReady };

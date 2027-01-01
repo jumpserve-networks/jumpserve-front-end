@@ -53,6 +53,7 @@ export default async function AuthorizePage({ searchParams }: {
     <p>{description}</p>
     {details.readSources ? <p>It can also download private research PDFs you uploaded to Step 1 when you give the client the assessment ID.</p> : null}
     {details.startTraining ? <p>It can start synthetic training batches for the configured batch owner. Running a batch uses AWS workers.</p> : null}
+    {details.runHostedAssessments ? <p>It can upload PDFs and start private hosted assessments in your account, review their progress and results, and approve each stage at your request. Running experiments may use AWS resources.</p> : null}
     <form className="flex gap-3" action={authorize.bind(null, values)}>
       <Button type="submit" name="decision" value="allow">Connect</Button>
       <Button type="submit" name="decision" value="deny" variant="outline">Decline</Button>

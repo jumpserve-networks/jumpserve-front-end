@@ -8,11 +8,15 @@ globalThis.__assessmentStepsReact=React;
 const hook=registerHooks({resolve(specifier,context,next){
  if(specifier==='next/link')return{shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent('export default function Link({prefetch,scroll,...props}){return globalThis.__assessmentStepsReact.createElement("a",props);}')} ;
  if(specifier==='next/navigation')return{shortCircuit:true,url:'data:text/javascript,export const usePathname=()=>"/research-verification/new-assessment";export const useSearchParams=()=>new URLSearchParams();export const useRouter=()=>({push(){}});'};
+ if(specifier==='@/app/components/user-preferences')return{shortCircuit:true,url:'data:text/javascript,export const useUserPreferences=()=>globalThis.__claimChatUser??null;'};
+ if(specifier==='@/lib/browser-auth')return{shortCircuit:true,url:'data:text/javascript,export const requireAccessToken=async()=>"claim-chat-fixture";'};
  return next(specifier,context);
 }});
 const {PaperAssessmentSteps}=await import('../app/components/research-workflow/paper-assessment-steps.tsx');
 const {SkillAssessment}=await import('../app/components/research-workflow/skill-assessment.tsx');
-const {SharedLocalPaperAssessment}=await import('../app/components/research-workflow/shared-local-paper-assessment.tsx');hook.deregister();
+const {SharedLocalPaperAssessment}=await import('../app/components/research-workflow/shared-local-paper-assessment.tsx');
+await import('../app/components/chat-panel.tsx');
+hook.deregister();
 afterEach(cleanup);
 
 function checkDisclosure(summary) {
@@ -25,7 +29,7 @@ function checkDisclosure(summary) {
  assert.equal(details.open,wasOpen);
 }
 
-function mockSourcePdf(t) {
+function mockSourcePdf(t, chatRequest) {
  const destroy=t.mock.fn(async()=>{});
  globalThis.__assessmentFigurePdf={
    numPages:4,
@@ -44,7 +48,8 @@ function mockSourcePdf(t) {
    return next(specifier,context);
  }});
  t.after(()=>{pdfModule.deregister();delete globalThis.__assessmentFigurePdf;});
- const download=t.mock.method(globalThis,'fetch',async path=>{
+ const download=t.mock.method(globalThis,'fetch',async (path, options)=>{
+   if(chatRequest && path==='/research-verification/api/assessment-chat') return chatRequest(path, options);
    assert.equal(path,'/research-verification/assessment/fixture/paper');
    return new Response(new Uint8Array([37,80,68,70]));
  });
@@ -149,6 +154,47 @@ test('Step 2 opens a linked claim in the annotated paper', async t => {
  assert.ok(paper.getByRole('heading', { name: 'Claim C1 · PDF page 2' }));
 });
 
+test('Step 2 claim buttons open the shared drawer and prefill editable questions without sending them', async t => {
+ globalThis.__claimChatUser = { userId: 'fixture-owner' };
+ const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+ Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value() {} });
+ t.after(() => {
+   delete globalThis.__claimChatUser;
+   if (scroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scroll);
+   else delete HTMLElement.prototype.scrollIntoView;
+ });
+ const send = t.mock.fn(async (_path, options) => {
+   assert.equal(options.method, 'POST');
+   assert.equal(options.headers.Authorization, 'Bearer claim-chat-fixture');
+   return Response.json({ response: 'Explanation of the saved claim.' });
+ });
+ mockSourcePdf(t, send);
+ const bundle = {
+   paper: { title: 'Claims and evidence', authors: [], pdf_copy: true },
+   claims: [
+     { id: 'C1', page: 1, claim: 'Pipelining reduces delay.', criterion: 'Compare paired delays.', outcome: 'untested' },
+     { id: 'C2', page: 2, claim: 'The result holds across placements.', criterion: 'Compare both placements.', outcome: 'untested' },
+   ],
+ };
+ render(React.createElement(SkillAssessment, { bundle, assessmentId: 'fixture', current: 'breakdown', query: {} }));
+ fireEvent.click(await screen.findByRole('button', { name: 'Ask AI about claim C2' }));
+ const dialog = await screen.findByRole('dialog', { name: 'Chat with AI' });
+ assert.equal(dialog.getAttribute('data-side'), 'right');
+ const chat = within(dialog);
+ const input = await chat.findByRole('textbox', { name: 'Chat message' });
+ assert.match(input.value, /claim C2 on PDF page 2.*\n\nClaim: The result holds across placements\./s);
+ assert.equal(send.mock.callCount(), 0);
+ fireEvent.change(input, { target: { value: 'What supports this claim?' } });
+ await act(async () => fireEvent.click(chat.getByRole('button', { name: 'Send message' })));
+ assert.deepEqual(JSON.parse(send.mock.calls[0].arguments[1].body), { assessment_id: 'fixture', step: 'breakdown',
+   claim_id: 'C2', messages: [{ role: 'user', content: 'What supports this claim?' }] });
+ fireEvent.click(chat.getByRole('button', { name: 'Close' }));
+ fireEvent.click(await screen.findByRole('button', { name: 'Ask AI about claim C1' }));
+ assert.match((await chat.findByRole('textbox', { name: 'Chat message' })).value, /Pipelining reduces delay/);
+ assert.ok(chat.getByText('Explanation of the saved claim.'));
+ assert.equal(send.mock.callCount(), 1);
+});
+
 test('Step 5 displays the annotated PDF automatically and browses all saved outcomes',async t=>{
  const {download,destroy}=mockSourcePdf(t);
  const claims=[
@@ -175,6 +221,7 @@ test('Step 5 displays the annotated PDF automatically and browses all saved outc
  assert.equal(limitations.nextElementSibling,null);
  assert.equal(screen.queryByRole('region',{name:'Experiment measurements'}),null);
  const viewer=within(section);
+ assert.equal(viewer.queryByRole('button',{name:/Ask AI about claim/}),null);
  assert.ok(await viewer.findByRole('img',{name:'Source paper, PDF page 1'}));
  assert.equal(viewer.queryByRole('button',{name:/^(Open|Close) annotated paper$/i}),null);
  const pageOne=within(viewer.getByRole('region',{name:'Annotations on PDF page 1'}));
@@ -269,10 +316,10 @@ test('the wizard keeps setup details on earlier steps and summarizes attributabl
  const page=step=>React.createElement(SkillAssessment,{bundle,assessmentId,current:step,query:{}});
  const view=render(page('breakdown'));
  const experiment=name=>within(screen.getByRole('region',{name}));
- function checkOutline(includeExperimentSteps) {
+ function checkOutline() {
    for (const [sectionTitle, subsectionTitles] of [
      ['1. Access',['Local shell']],
-     ['2. Experiment',['Paper testbed','Calibrate the topology','Baseline',...(includeExperimentSteps ? ['Capture counters'] : [])]],
+     ['2. Experiment',['Paper testbed','Calibrate the topology','Baseline','Capture counters']],
      ['3. Data',['Reported counters']],
      ['4. Validate',['Match the controls']],
    ]) {
@@ -285,20 +332,25 @@ test('the wizard keeps setup details on earlier steps and summarizes attributabl
      if (!wasOpen) fireEvent.click(summary);
    }
  }
- let baseline=experiment('2.2 Baseline');
- checkOutline(false);
- assert.equal(baseline.queryByText('Record the baseline counters.'),null);
+ function checkNoOutline() {
+   for (const title of ['1. Access','2. Experiment','3. Data','4. Validate','Paper testbed']) {
+     assert.equal(screen.queryByText(title,{exact:true,selector:'summary'}),null);
+   }
+ }
+ checkNoOutline();
+ assert.equal(screen.queryByRole('heading',{name:'Paper Breakdown'}),null);
+ assert.equal(screen.getByRole('button',{name:'Continue',exact:true}).getAttribute('href'),'/research-verification/assessment/fixture/step/3');
 
  view.rerender(page('implementation'));
- checkOutline(true);
- baseline=experiment('2.2 Baseline');
+ checkOutline();
+ let baseline=experiment('2.2 Baseline');
  const capture=()=>within(baseline.getByText('Capture counters',{exact:true}).closest('li'));
  assert.ok(capture().getByText('Record the baseline counters.'));
  assert.equal(capture().queryByText('printf 0'),null);
  assert.ok(screen.getByText('3. Data'));
 
  view.rerender(page('execution'));
- checkOutline(true);
+ checkOutline();
  baseline=experiment('2.2 Baseline');
  assert.ok(capture().getByText('Record the baseline counters.'));
  assert.equal(capture().getByLabelText('Commands for step 2.2.1').textContent,'printf 0');
@@ -308,9 +360,7 @@ test('the wizard keeps setup details on earlier steps and summarizes attributabl
  assert.equal(screen.queryByRole('table'),null);
 
  view.rerender(page('results'));
- for (const title of ['1. Access','2. Experiment','3. Data','4. Validate','Paper testbed']) {
-   assert.equal(screen.queryByText(title,{exact:true,selector:'summary'}),null);
- }
+ checkNoOutline();
  const overview=within(screen.getByRole('region',{name:'Reproducibility summary'}));
  assert.ok(overview.getByText('The assessment reproduced some of the recorded claims.'));
  assert.ok(overview.getByText('3 measurement runs recorded across 2 claims.'));

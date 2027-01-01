@@ -211,6 +211,8 @@
   --card-foreground: #202b38;
   --popover: #ffffff;
   --popover-foreground: #202b38;
+  --notification: #cbdcf1;
+  --notification-muted-foreground: #49596d;
   --primary: #294d72;
   --primary-foreground: #ffffff;
   --secondary: #eef1f4;
@@ -270,6 +272,7 @@
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
+  --color-notification: var(--notification);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
@@ -322,6 +325,8 @@
   --card-foreground: #e5edf7;
   --popover: #141f30;
   --popover-foreground: #e5edf7;
+  --notification: #20364f;
+  --notification-muted-foreground: var(--muted-foreground);
   --primary: #45ddf5;
   --primary-foreground: #061820;
   --secondary: #1a2739;

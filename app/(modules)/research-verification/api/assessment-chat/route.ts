@@ -40,10 +40,13 @@ export async function POST(request: Request) {
   try {
     const user = await getGoogleUser(token);
     if (!user) return json({ error: "Sign in to chat about this assessment." }, 401);
-    const bundle = await readAssessmentForChat(user.id, input.assessmentId);
-    if (!bundle) return json({ error: "This completed assessment is unavailable." }, 404);
+    const bundle = await readAssessmentForChat(user.id, input.assessmentId, input.step);
+    if (!bundle) return json({ error: input.step === "breakdown" ? "The paper breakdown is unavailable." : "This completed assessment is unavailable." }, 404);
+    if (input.claimId && !bundle.claims.some(claim => claim.id === input.claimId)) {
+      return json({ error: "This claim is unavailable." }, 404);
+    }
     const response = await answerAssessmentQuestion(bundle, input.step, input.messages, request.signal,
-      { id: user.id, assessmentId: input.assessmentId });
+      { id: user.id, assessmentId: input.assessmentId }, input.claimId);
     return json({ response });
   } catch {
     return json({ error: "Assessment chat is temporarily unavailable. Try again." }, 503);

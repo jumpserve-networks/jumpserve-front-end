@@ -68,10 +68,15 @@ const bundle = {
 async function verifyAssessmentWizard(page, url) {
   await page.goto(url);
   await page.getByRole('heading', { name: bundle.paper.title }).waitFor();
-  assert.equal(await page.getByRole('navigation', { name: 'Assessment steps' }).getByRole('listitem').count(), 5);
-  await page.getByRole('heading', { name: 'Paper Breakdown', exact: true }).waitFor();
+  const steps = page.getByRole('navigation', { name: 'Assessment steps' });
+  assert.equal(await steps.getByRole('listitem').count(), 5);
+  assert.equal(await page.getByRole('heading', { name: 'Paper Breakdown', exact: true }).count(), 0);
+  assert.equal(await page.locator('summary[id^="skill-breakdown-"]').count(), 0);
+  await steps.getByRole('button', { name: 'Step 3: Experiment Steps' }).click();
+  await page.waitForURL(url + '/step/3');
   const dataSummary = page.locator('#skill-breakdown-data');
   const data = dataSummary.locator('xpath=..');
+  await dataSummary.click();
   await data.getByText('Count events on the loopback fixture.').waitFor();
   await data.getByText('PDF pages 1, 2', { exact: true }).waitFor();
   const measurementsSummary = data.locator('summary').filter({ hasText: 'Record measurements' });
@@ -88,16 +93,13 @@ async function verifyAssessmentWizard(page, url) {
   await measurementsSummary.waitFor({ state: 'hidden' });
   await dataSummary.click();
   await units.getByText('PDF page 3', { exact: true }).waitFor();
-  const access = page.locator('#skill-breakdown-access').locator('xpath=..');
+  const accessSummary = page.locator('#skill-breakdown-access');
+  const access = accessSummary.locator('xpath=..');
+  await accessSummary.click();
   await access.getByText('1.1', { exact: true }).waitFor();
   await access.getByText('Use a local shell.').waitFor();
-  const steps = page.getByRole('navigation', { name: 'Assessment steps' });
   const experiment = page.getByRole('region', { name: '2.2 Matched counter test', exact: true });
   const action = experiment.getByText('2.2.1 Record the count', { exact: true }).locator('xpath=ancestor::li[1]');
-  await experiment.waitFor();
-  assert.equal(await action.count(), 0);
-  await steps.getByRole('button', { name: 'Step 3: Experiment Steps' }).click();
-  await page.waitForURL(url + '/step/3');
   const instructions = action.getByText('Compare two matched counter values.');
   const actionSummary = action.locator('summary').filter({ hasText: 'Record the count' });
   await instructions.waitFor();
@@ -108,9 +110,15 @@ async function verifyAssessmentWizard(page, url) {
   assert.equal(await action.getByText('Commands for step 2.2.1', { exact: true }).count(), 0);
   await steps.getByRole('button', { name: 'Step 4: Experiment Setup' }).click();
   await page.waitForURL(url + '/step/4');
+  const experimentSummary = experiment.locator('summary').filter({ hasText: 'Matched counter test' });
+  const paperSummary = page.getByText('2.1 Paper counter test', { exact: true });
+  const headingStyle = locator => locator.evaluate(element => {
+    const { fontSize, fontWeight } = getComputedStyle(element);
+    return { fontSize, fontWeight };
+  });
+  assert.deepEqual(await headingStyle(paperSummary), await headingStyle(experimentSummary));
   await page.getByText('Setup commands', { exact: true }).click();
   await page.getByText('mkdir -p fixture-samples', { exact: true }).waitFor();
-  const experimentSummary = experiment.locator('summary').filter({ hasText: 'Matched counter test' });
   await experimentSummary.click();
   await actionSummary.waitFor({ state: 'hidden' });
   await experimentSummary.click();
@@ -130,21 +138,10 @@ async function verifyAssessmentWizard(page, url) {
   await steps.getByRole('button', { name: 'Step 5: Experiment Results' }).click();
   await page.waitForURL(url + '/step/5');
   await page.getByRole('heading', { name: 'Experiment Results', exact: true }).waitFor();
-  const paperSummary = page.getByText('2.1 Paper counter test', { exact: true });
-  const headingStyle = locator => locator.evaluate(element => {
-    const { fontSize, fontWeight } = getComputedStyle(element);
-    return { fontSize, fontWeight };
-  });
-  assert.deepEqual(await headingStyle(paperSummary), await headingStyle(experimentSummary));
-  await experimentSummary.click();
-  await experiment.getByText('Both counters measured zero.').waitFor({ state: 'hidden' });
-  await page.evaluate(() => location.replace('#skill-experiment-0'));
-  await experiment.getByText('Both counters measured zero.').waitFor();
-  await experiment.getByRole('cell', { name: '0', exact: true }).first().waitFor();
-  assert.equal(await experiment.getByRole('cell', { name: '0', exact: true }).count(), 2);
-  assert.equal(await action.getByText('Commands for step 2.2.1', { exact: true }).count(), 1);
-  assert.equal(await experiment.getByText('Setup commands', { exact: true }).count(), 1);
-  assert.equal(await experiment.getByRole('button', { name: `Download ${script.path}` }).count(), 1);
+  const results = page.getByRole('region', { name: 'Reproducibility summary' });
+  await results.getByText('Both counters measured zero.').waitFor();
+  await results.getByRole('region', { name: 'Experiments that ran' }).getByText('Matched counter test', { exact: true }).waitFor();
+  assert.equal(await experiment.count(), 0);
   await page.goBack();
   await page.getByRole('heading', { name: 'Experiment Setup', exact: true }).waitFor();
   await page.goBack();
@@ -252,6 +249,7 @@ const fixture = createServer(async (req, res) => {
     return send(200, record?.study_id && !record.deleted ? record.bundle : null);
   }
   if (!service) return send(403, { message: 'Fixture service only' });
+  if (path === 'rpc/research_assessment_deleted') return send(200, previews.get(input.p_study)?.deleted ?? false);
   if (path === 'research_assessment_chat_prompts') {
     assert.equal(req.method, 'GET');
     assert.equal(url.searchParams.get('select'), 'prompt');
@@ -278,21 +276,23 @@ const fixture = createServer(async (req, res) => {
     if (req.method === 'POST') codes.set(input.code_hash, input);
     return send(200, null);
   }
-  if (path === 'rpc/jumpserve_mcp_exchange_training') {
+  if (path === 'rpc/jumpserve_mcp_exchange_hosted' || path === 'rpc/jumpserve_mcp_exchange_training') {
     const refresh = input.p_grant === 'refresh_token';
     const previous = refresh && [...tokens].find(([, value]) => value.refresh_hash === input.p_proof_hash);
     const grant = refresh ? previous?.[1] : codes.get(input.p_proof_hash);
     if (!grant || grant.client_id !== input.p_client || grant.resource !== input.p_resource ||
         (!refresh && (grant.redirect_uri !== input.p_redirect || grant.challenge !== input.p_challenge)) ||
         (input.p_read_sources === true && !grant.read_sources) ||
-        (input.p_start_training === true && !grant.start_training)) return send(200, null);
+        (input.p_start_training === true && !grant.start_training) ||
+        (input.p_run_hosted_assessments === true && !grant.run_hosted_assessments)) return send(200, null);
     if (refresh) tokens.delete(previous[0]);
     else codes.delete(input.p_proof_hash);
     const read_sources = grant.read_sources && input.p_read_sources !== false;
     const start_training = grant.start_training && input.p_start_training !== false;
+    const run_hosted_assessments = path.endsWith('_hosted') && grant.run_hosted_assessments && input.p_run_hosted_assessments !== false;
     tokens.set(input.p_access, { owner_id: grant.owner_id, client_id: input.p_client, resource: input.p_resource,
-      refresh_hash: input.p_refresh, read_sources, start_training });
-    return send(200, (read_sources ? 'source' : 'share') + (start_training ? '_training' : ''));
+      refresh_hash: input.p_refresh, read_sources, start_training, run_hosted_assessments });
+    return send(200, (read_sources ? 'source' : 'share') + (start_training ? '_training' : '') + (run_hosted_assessments ? '_hosted' : ''));
   }
   if (path === 'rpc/jumpserve_mcp_actor' || path === 'rpc/jumpserve_mcp_can_read_sources') {
     const session = tokens.get(input.p_access);
@@ -744,7 +744,7 @@ try {
   const chatTrigger = uploadHeader.getByRole('button', { name: 'Chat with AI' });
   const chatDrawer = page.getByRole('dialog', { name: 'Chat with AI' });
   await chatTrigger.click();
-  await chatDrawer.getByText('Chat uses the saved paper details.', { exact: true }).waitFor();
+  await chatDrawer.waitFor();
   assert.equal(await chatDrawer.getAttribute('data-side'), 'right');
   assert.equal(page.url(), stepOneUrl);
   const message = chatDrawer.getByRole('textbox', { name: 'Chat message' });
@@ -876,6 +876,7 @@ try {
   await notices.getByText(/no PDF signature/i).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Copy assessment prompt' }).count(), 0);
   await page.goto(uploadPage);
+  await page.getByText('Advanced options', { exact: true }).click();
   await page.getByRole('radio', { name: /^Private/ }).check();
   await fileInput.setInputFiles({ name: 'paper.pdf', mimeType: 'application/octet-stream', buffer: sourcePdf });
   await page.getByRole('button', { name: 'Upload and start assessment' }).click();
@@ -888,7 +889,7 @@ try {
   assert.equal(activeRun?.assessment_id, assessmentId);
   assert.equal(await page.locator('[aria-label="assessment prompt"]').count(), 0);
   await page.reload();
-  await page.getByText('Queued for a worker', { exact: true }).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Waiting for a worker.' }).waitFor();
   const downloaded = await context.request.get(sourceDownload);
   assert.deepEqual(await downloaded.body(), sourcePdf);
   assert.equal(downloaded.headers()['content-disposition'], `attachment; filename="paper-${assessmentId}.pdf"`);

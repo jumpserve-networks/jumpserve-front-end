@@ -64,7 +64,7 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
   experiments: Experiment[];
   prefix: string;
   sourceCount: number;
-  stage: "breakdown" | "implementation" | "execution";
+  stage: "implementation" | "execution";
 }) {
   const showCommands = stage === "execution";
   return <ol role="list" aria-label="Planned experiments" className="space-y-4">
@@ -76,7 +76,7 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
       const content = <>
         <p className="text-sm text-muted-foreground">Claims {experiment.claim_ids.join(", ")}</p>
         {showCommands ? <ExperimentResources experiment={experiment} /> : null}
-        {stage !== "breakdown" ? <ol role="list" className="space-y-4 border-l pl-3 text-sm sm:pl-5">
+        <ol role="list" className="space-y-4 border-l pl-3 text-sm sm:pl-5">
           {experiment.steps.map((step, stepIndex) => {
             const stepNumber = `${number}.${stepIndex + 1}`;
             const stepTitle = <><span className="mr-2 tabular-nums text-muted-foreground">{stepNumber}</span> {step.title}</>;
@@ -93,7 +93,7 @@ export function SkillExperimentOutline({ experiments, prefix, sourceCount, stage
               </details>
             </li>;
           })}
-        </ol> : null}
+        </ol>
         {showCommands && experiment.cleanup ? <SharedCommands label="Cleanup commands" commands={experiment.cleanup} /> : null}
       </>;
       return <li key={experiment.id ? `id:${experiment.id}` : number} id={experiment.id ? `experiment-${experiment.id}` : undefined}

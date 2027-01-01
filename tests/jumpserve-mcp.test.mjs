@@ -353,6 +353,10 @@ test('OAuth requests require a registered loopback callback, PKCE and the JumpSe
     assert.equal(parseAuthorizationRequest(expanded, resource)?.startTraining, false);
     expanded.set('scope', 'training-batches:start assessments:read-source assessments:share');
     assert.equal(parseAuthorizationRequest(expanded, resource)?.startTraining, true);
+    assert.equal(parseAuthorizationRequest(expanded, resource)?.runHostedAssessments, undefined);
+    expanded.set('scope', 'assessments:run-hosted assessments:share');
+    assert.equal(parseAuthorizationRequest(expanded, resource)?.runHostedAssessments, true);
+    assert.equal(parseAuthorizationRequest(expanded, resource)?.startTraining, false);
     assert.equal(parseAuthorizationRequest(values, origin + '/different'), null);
     for (const url of [callback + '/extra', 'https://attacker.example.test/callback', 'http://localhost:1/callback']) {
       const copy = new URLSearchParams(values); copy.set('redirect_uri', url);
@@ -557,25 +561,53 @@ test('the connector reads one published guidance version and validates the retur
 test('the HTTP route challenges missing tokens and rejects untrusted origins and oversized bodies', async () => {
   const scope = registerHooks({ resolve(name, context, next) {
     if (name === '@/lib/jumpserve-mcp-store') return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(
-      `export async function connectorActor(token){return token.startsWith("n") ? "other-viewer" : "fixture-owner"}; export async function connectorMayStartTraining(token){return token.startsWith("s")}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}
+      `export async function connectorActor(token){return /^[no]/.test(token) ? "other-viewer" : "fixture-owner"}; export async function connectorMayStartTraining(token){return token.startsWith("s")}; export async function connectorMayRunHostedAssessments(token){return /^[ho]/.test(token)}; export async function connectorMayDownloadSource(){return false}; export function localAssessmentSourceTicket(){throw Error("Must not download")}; export function previewAssessment(){throw Error("Must not preview")}; export function submitAssessment(){throw Error("Must not submit")}; export function saveGeneratorResult(){throw Error("Must not save")}; export function saveVerifierResult(){throw Error("Must not save")}; export function saveCoachReport(){throw Error("Must not save")}; export function getSkillInstructions(role){return {role,instructions:"fixture"};}
       export const uploadedAssessmentCoordinator = () => 'fixture-owner';
+      export const uploadedAssessmentStartsEnabled = () => true;
       const uploads = new Map();
       const runs = new Map();
+      const stages = new Map();
       const key = (owner, assessment) => owner + '/' + assessment;
       export function reserveLocalAssessmentSource(owner, assessment, source) {
         uploads.set(key(owner, assessment), source);
         return { status: 'pending', uploadUrl: 'https://storage.example.test/signed-upload' };
       }
       export function readLocalAssessmentSource(owner, assessment) { return uploads.get(key(owner, assessment)); }
-      export function queueUploadedAssessment(owner, assessment) {
+      export function queueUploadedAssessment(owner, assessment, visibility, minutes) {
         const run = key(owner, assessment);
         if (!runs.has(run)) runs.set(run, 'queued');
+        if (visibility === 'private' && minutes === 45 && !stages.has(run)) stages.set(run, 2);
         return runs.get(run);
       }
+      export function continueHostedAssessment(owner, assessment, from) {
+        const run = key(owner, assessment), current = stages.get(run);
+        if (!current || current < from) return false;
+        if (current === from) stages.set(run, from + 1);
+        return true;
+      }
+      export function readHostedAssessmentWizard(owner, assessment) {
+        if (!stages.has(key(owner, assessment))) return null;
+        return { state: { answers: {}, overview: { text: 'A fixture overview.', pages: [1] } },
+          claims: [{id:'H1', page:1, claim:'Delay changes.', scope:'One path.', criterion:'Compare both settings.'}] };
+      }
+      export async function readUploadedWorkerHistory(owner, assessment) {
+        return stages.has(key(owner, assessment)) ? { entries: [{ id: 1, at: new Date().toISOString(), status: 'checkpoint_saved' }] } : null;
+      }
+      export function answerHostedAssessmentQuestion(owner, assessment, question, text) {
+        return stages.has(key(owner, assessment)) && question === 'fixture-question' && text === null ? { answered_at: new Date().toISOString() } : null;
+      }
+      export function answerUploadedAssessmentExtension(owner, assessment, _at, minutes) {
+        return stages.get(key(owner, assessment)) === 4 && minutes === 0 ? 'accepted' : 'unavailable';
+      }
+      export function readAssessmentPreview(owner, assessment) {
+        return stages.get(key(owner, assessment)) === 4 ? { bundle: { paper: { title:'Fixture paper' },
+          summary:'Verified fixture.', claims: [], runs: [], limitations: [] } } : null;
+      }
       export function readUploadedAssessmentProgress(owner, assessment) {
-        if (!runs.has(key(owner, assessment))) return null;
+        const run = key(owner, assessment);
+        if (!runs.has(run)) return null;
         const at = new Date().toISOString();
-        return { status: 'running', requested_at: at, started_at: at, finished_at: null, milestones: { generating: at },
+        return { status: 'running', wizard_step: stages.get(run), requested_at: at, started_at: at, finished_at: null, milestones: { generating: at },
           worker_heartbeat_at: at, latest_activity: { kind: 'command_started', at }, worker_summary_current: true,
           worker_summary: { at, task: 'generating', claims_identified: 3, claims_identified_at: at, protocol_frozen_at: null, campaigns: [] } };
       }`
@@ -638,6 +670,33 @@ test('the HTTP route challenges missing tokens and rejects untrusted origins and
     assert.equal(progressRecord.progress.worker_summary_current, true);
     const foreignProgress = await batchCall('n', 'get_uploaded_assessment', { assessment_id: id });
     assert.equal((await foreignProgress.json()).result.isError, true);
+
+    const newId = '24ebc419-f797-4193-a43b-4a5aac9b32c2';
+    const hostedArgs = { assessment_id: newId };
+    const hostedCall = async (name, args = {}, token = 'h') => (await (await batchCall(token, name, { ...hostedArgs, ...args })).json()).result;
+    const forbiddenHosted = await batchCall('s', 'prepare_hosted_assessment', { ...hostedArgs, source_assessment_id: id });
+    assert.equal(forbiddenHosted.status, 403);
+    assert.match(forbiddenHosted.headers.get('www-authenticate'), /assessments:run-hosted/);
+    assert.equal((await hostedCall('prepare_hosted_assessment', { source_assessment_id: id }, 'o')).isError, true);
+    assert.equal((await hostedCall('prepare_hosted_assessment', { source_assessment_id: id })).structuredContent.status, 'pending');
+    assert.equal((await hostedCall('continue_hosted_assessment', { from_step: 2 })).isError, true);
+    assert.equal((await hostedCall('start_hosted_assessment', { max_experiment_minutes: 45 })).structuredContent.status, 'queued');
+    assert.equal((await hostedCall('continue_hosted_assessment', { from_step: 3 })).isError, true);
+    assert.equal((await hostedCall('continue_hosted_assessment', { from_step: 2 }, 'o')).isError, true);
+    const recordedProgress = await hostedCall('get_hosted_assessment');
+    assert.equal(recordedProgress.isError, undefined, JSON.stringify(recordedProgress.content));
+    const hostedProgress = recordedProgress.structuredContent;
+    assert.equal(hostedProgress.wizard_step, 2);
+    assert.equal(hostedProgress.claims[0].id, 'H1');
+    assert.equal(hostedProgress.recent_worker_activity[0].label, 'Saved a checkpoint');
+    assert.equal((await hostedCall('answer_hosted_assessment_question', { question_id: 'fixture-question', reply: null })).structuredContent.status, 'saved');
+    for (const from_step of [2, 2, 3]) {
+      assert.equal((await hostedCall('continue_hosted_assessment', { from_step })).structuredContent.next_step, from_step + 1);
+    }
+    assert.equal((await hostedCall('answer_hosted_assessment_extension', { requested_at: new Date().toISOString(), additional_minutes: 0 })).structuredContent.status, 'accepted');
+    assert.equal((await hostedCall('get_hosted_assessment_results')).structuredContent.summary, 'Verified fixture.');
+    assert.equal((await hostedCall('get_hosted_assessment_results', {}, 'o')).isError, true);
+    assert.equal((await batchCall('h', 'start_training_batch', { request_id: id })).status, 403);
     const viewer = await batchCall('n', 'get_training_batch', { batch_id: 12 });
     assert.equal(viewer.status, 200);
     const viewerData = (await viewer.json()).result.structuredContent;
